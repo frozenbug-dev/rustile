@@ -150,7 +150,8 @@ pub(crate) fn dam_pier_lines(f: &SourceFeature<'_>, out: &mut FeatureCollector) 
 }
 
 /// Country and state borders: ways that are members of administrative boundary relations.
-pub(crate) fn boundaries(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
+/// Country borders start at `countries_from`.
+pub(crate) fn boundaries(f: &SourceFeature<'_>, out: &mut FeatureCollector, countries_from: u8) {
     let admin_level = f
         .relations
         .iter()
@@ -163,7 +164,7 @@ pub(crate) fn boundaries(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
         )
         .min();
     let (level, min_zoom) = match admin_level {
-        Some(2) => (2, 0),
+        Some(2) => (2, countries_from),
         Some(4) => (4, 7),
         _ => return,
     };

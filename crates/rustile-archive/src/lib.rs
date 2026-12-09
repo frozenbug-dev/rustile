@@ -15,8 +15,10 @@ pub struct ArchiveInfo<'a> {
     pub mlt: bool,
     pub min_zoom: u8,
     pub max_zoom: u8,
-    /// `[min_lon, min_lat, max_lon, max_lat]`.
+    /// `[min_lon, min_lat, max_lon, max_lat]`: where clients may request tiles.
     pub bounds: [f64; 4],
+    /// `[lon, lat]` to open the map at.
+    pub center: [f64; 2],
     pub layers: &'a [LayerSchema],
 }
 
@@ -51,10 +53,7 @@ impl PmTilesSink {
             .min_zoom(info.min_zoom)
             .max_zoom(info.max_zoom)
             .bounds(min_lon, min_lat, max_lon, max_lat)
-            .center(
-                f64::midpoint(min_lon, max_lon),
-                f64::midpoint(min_lat, max_lat),
-            )
+            .center(info.center[0], info.center[1])
             .center_zoom(info.max_zoom.min(12))
             .metadata(metadata(info))
             .create(File::create(path)?)?;

@@ -3,9 +3,10 @@
 use rustile_core::{FeatureCollector, SourceFeature};
 
 use crate::{
-    area_sort_key, boundary_labels as bl, bridges, buildings, dam_polygons, is_bridge, is_tunnel,
-    land, names, pier_polygons, sites, street_polygons as sp, streets_polygons_labels as spl,
-    tables, water_polygons as wp, water_polygons_labels as wpl, zoom_for_area,
+    area_sort_key, boundary_label_zoom, boundary_labels as bl, bridges, buildings, dam_polygons,
+    is_bridge, is_tunnel, land, names, pier_polygons, sites, street_polygons as sp,
+    streets_polygons_labels as spl, tables, water_polygons as wp, water_polygons_labels as wpl,
+    zoom_for_area,
 };
 
 pub(crate) fn land(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
@@ -122,8 +123,13 @@ pub(crate) fn buildings(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
     }
 }
 
-/// Country (`admin_level=2`) and state (`admin_level=4`) labels from boundary relations.
-pub(crate) fn boundary_labels(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
+/// Country (`admin_level=2`) and state (`admin_level=4`) labels from boundary relations. Country
+/// labels start no earlier than `countries_from`.
+pub(crate) fn boundary_labels(
+    f: &SourceFeature<'_>,
+    out: &mut FeatureCollector,
+    countries_from: u8,
+) {
     if !f.is("boundary", "administrative") || !f.has("name") {
         return;
     }
@@ -133,13 +139,10 @@ pub(crate) fn boundary_labels(f: &SourceFeature<'_>, out: &mut FeatureCollector)
         _ => return,
     };
     let area = f.area();
-    let km2 = area / 1e6;
-    let min_zoom = match level {
-        2 if km2 >= 2e6 => 2,
-        _ if km2 >= 7e5 => 3,
-        _ if km2 >= 1e5 => 4,
-        _ => 5,
-    };
+    let mut min_zoom = boundary_label_zoom(level, area);
+    if level == 2 {
+        min_zoom = min_zoom.max(countries_from);
+    }
     let label = out
         .point(bl::ID)
         .min_zoom(min_zoom)

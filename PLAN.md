@@ -96,7 +96,15 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
   - `Profile::merge` also returns the tolerance in pixels. Merged polygons are simplified ring by ring after the union, and rings under 1 px² are dropped. Shortbread uses 1 px for `land` and `sites` below z13 (tilemaker's Shortbread config uses about the same) and 0.1 px elsewhere.
   - Merged layers skip the render-time size filter; after merging, connected line networks (lines sharing a vertex) shorter than the minimum and rings under it squared are dropped instead. Judging single lines was not enough: a piece between two junctions (where slip roads meet) cannot be joined and was dropped on its own. Before, every OSM way under 1 px was dropped first, which left gaps in roads at low zooms (a road is split into many short ways at bridges and tag changes).
   - With that, the Romania archive drops from 386.1 to 346.9 MB. z7 goes from 1385 to 254 KiB, z8 from 2668 to 698 KiB, z12 from 41.2 to 29.0 MB. The largest low-zoom tile is now 57 KiB (z10); every larger tile is a z14 tile of buildings and addresses. The build time is unchanged.
-- ⬜ Natural Earth for z0–6
+- ✅ Natural Earth for z0–5 (`--natural-earth data/in/natural-earth`, `mise run data:natural-earth`)
+  - 110m → z0–1, 50m → z2–3, 10m → z4–5, read in EPSG:4326 by `rustile_sources::read_shapes`.
+  - Fills Shortbread layers only: `ocean`, `water_polygons` (lakes, z0–3), `boundaries` (admin 2
+    land lines; disputed / indefinite / line of control → `disputed`), `boundary_labels`
+    (countries, at NE's label point). OSM's world-wide features (ocean, country borders and
+    labels) then start at z6. There is no "continents" layer in Shortbread: land is the
+    background wherever there is no ocean.
+  - With it, every tile at z0–5 is written for the whole world (not only the extract's bounds),
+    and the archive bounds are the world. Romania: +125 ms to read, z0–5 1.3 MB.
 - ✅ Diff harness against Planetiler's Shortbread output: `rustile diff A B` (and `mise run diff:romania`). Matching tiles feature by feature is not possible (clipping and merging differ), so it summarises each layer and compares the summaries: zoom range, features and vertices per zoom, geometry types, columns, and values with their counts and first zoom. Build with `--no-merge` for comparable counts.
   - Fixed: features reaching past the bounds got tiles there (the Constanța–Poti ferry put about 740 z14 tiles in the Black Sea). Tiles outside the bounds are now skipped, as Planetiler does.
   - Where we follow the spec and Planetiler's `shortbread.yml` does not: aerialway kind `rope-tow`, the `buildings.dummy` column, land zoom levels (farmland and residential from z10; park, grass and meadow from z11), `school` and `sports_centre` in `sites`, `path` from z13 in `streets` and z14 in `street_labels`, `river` as a water kind, empty strings for absent `surface`, `bicycle` and `horse`, and the `public_transport` kinds (Planetiler adds shelters, taxis and more).

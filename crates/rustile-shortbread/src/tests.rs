@@ -18,7 +18,7 @@ impl SourceGeometry for Area {
 
 fn run_feature(f: &SourceFeature<'_>) -> Vec<EmittedFeature> {
     let mut out = FeatureCollector::new(14);
-    Shortbread.process(f, &mut out);
+    Shortbread::default().process(f, &mut out);
     out.drain().collect()
 }
 
@@ -188,8 +188,13 @@ fn country_relation_gets_boundary_label() {
 
 #[test]
 fn keeps_only_relevant_relations() {
-    assert!(Shortbread.keep_relation(&[("type", "multipolygon")]));
-    assert!(Shortbread.keep_relation(&[("type", "boundary"), ("boundary", "administrative")]));
-    assert!(!Shortbread.keep_relation(&[("type", "boundary"), ("boundary", "postal_code")]));
-    assert!(!Shortbread.keep_relation(&[("type", "route")]));
+    assert!(Shortbread::default().keep_relation(&[("type", "multipolygon")]));
+    assert!(
+        Shortbread::default()
+            .keep_relation(&[("type", "boundary"), ("boundary", "administrative")])
+    );
+    assert!(
+        !Shortbread::default().keep_relation(&[("type", "boundary"), ("boundary", "postal_code")])
+    );
+    assert!(!Shortbread::default().keep_relation(&[("type", "route")]));
 }

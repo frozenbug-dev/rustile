@@ -66,6 +66,10 @@ enum Command {
         /// Node store layout. `auto` picks `dense` for inputs above 10 GB.
         #[arg(long, value_enum, default_value_t = Nodes::Auto)]
         nodes: Nodes,
+        /// Directory of Natural Earth shapefiles (`mise run data:natural-earth`): the whole world's
+        /// ocean, lakes, country borders and labels at z0-5.
+        #[arg(long)]
+        natural_earth: Option<PathBuf>,
         /// Do not merge features (for comparing feature counts with tools that do not merge).
         #[arg(long)]
         no_merge: bool,
@@ -162,6 +166,7 @@ fn main() -> anyhow::Result<()> {
             store,
             sort_budget,
             nodes,
+            natural_earth,
             no_merge,
         } => {
             let target = match mlt_target {
@@ -197,11 +202,15 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Sorted => Some(pipeline::NodeLayout::Sorted),
                     Nodes::Dense => Some(pipeline::NodeLayout::Dense),
                 },
+                natural_earth,
+            };
+            let profile = Shortbread {
+                natural_earth: config.natural_earth.is_some(),
             };
             if no_merge {
-                pipeline::build(&pipeline::NoMerge(Shortbread), &config)
+                pipeline::build(&pipeline::NoMerge(profile), &config)
             } else {
-                pipeline::build(&Shortbread, &config)
+                pipeline::build(&profile, &config)
             }
         }
         Command::Diff { a, b, zoom } => {

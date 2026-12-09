@@ -27,6 +27,21 @@ for f in simplified-water-polygons-split-3857 water-polygons-split-3857; do
 done
 """
 
+[tasks."data:natural-earth"]
+description = "Download the Natural Earth shapefiles for the world at z0-5 (18 MB)"
+run = """
+mkdir -p data/in/natural-earth && cd data/in/natural-earth
+for f in 110m_physical/ne_110m_ocean 50m_physical/ne_50m_ocean 10m_physical/ne_10m_ocean \
+  110m_physical/ne_110m_lakes 50m_physical/ne_50m_lakes \
+  110m_cultural/ne_110m_admin_0_boundary_lines_land 50m_cultural/ne_50m_admin_0_boundary_lines_land \
+  10m_cultural/ne_10m_admin_0_boundary_lines_land 50m_cultural/ne_50m_admin_0_countries; do
+  n=$(basename $f)
+  if [ ! -f $n.shp ]; then
+    curl -fL -o $n.zip https://naciscdn.org/naturalearth/$f.zip && unzip -q -o $n.zip && rm $n.zip
+  fi
+done
+"""
+
 [tasks."build:monaco"]
 description = "Build Monaco as MLT and MVT into data/out/"
 depends = ["data:monaco"]
@@ -37,11 +52,11 @@ run = [
 
 [tasks."build:planet"]
 description = "Build the planet as MLT (needs ~300 GB temp disk; ~128 GB RAM for full speed)"
-depends = ["data:planet", "data:water"]
+depends = ["data:planet", "data:water", "data:natural-earth"]
 run = """
 mkdir -p data/out
 /usr/bin/time -v cargo run --release -- build --osm data/in/planet.osm.pbf \
-  -o data/out/planet.pmtiles --nodes dense \
+  -o data/out/planet.pmtiles --nodes dense --natural-earth data/in/natural-earth \
   --water-polygons data/in/water-polygons-split-3857 \
   --simplified-water-polygons data/in/simplified-water-polygons-split-3857
 """

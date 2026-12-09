@@ -2,7 +2,8 @@
 //!
 //! Covers every layer except `ocean`, which comes from osmdata water polygons rather than OSM
 //! elements. Areas are closed ways and `multipolygon` relations alike; country and state
-//! boundaries come from `boundary` relations.
+//! boundaries come from `boundary` relations. Optionally, Natural Earth fills z0-5 for the whole
+//! world (see [`natural_earth`]).
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -11,6 +12,7 @@ use rustile_core::{
 
 mod areas;
 mod lines;
+pub mod natural_earth;
 mod points;
 mod tables;
 
@@ -203,7 +205,22 @@ const LAYERS: &[LayerSchema] = &[
 
 /// The Shortbread v1.0 profile.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Shortbread;
+pub struct Shortbread {
+    /// Natural Earth sources fill z0-5 (ocean, lakes, country borders and labels); the OSM and
+    /// osmdata features they replace start at [`natural_earth::OSM_FROM`].
+    pub natural_earth: bool,
+}
+
+impl Shortbread {
+    /// The first zoom of world-scale OSM features (the ocean, country borders and labels).
+    fn world_from(self) -> u8 {
+        if self.natural_earth {
+            natural_earth::OSM_FROM
+        } else {
+            0
+        }
+    }
+}
 
 impl Profile for Shortbread {
     fn name(&self) -> &'static str {
@@ -256,9 +273,12 @@ impl Profile for Shortbread {
     }
 
     fn process(&self, f: &SourceFeature<'_>, out: &mut FeatureCollector) {
+        if natural_earth::process(f, out) {
+            return;
+        }
         match f.source {
             "simplified_water_polygons" => {
-                out.polygon(ocean::ID).zooms(0, 9);
+                out.polygon(ocean::ID).zooms(self.world_from(), 9);
                 return;
             }
             "water_polygons" => {
@@ -273,7 +293,7 @@ impl Profile for Shortbread {
         let is_boundary_relation = f.kind == ElementKind::Relation && f.is("type", "boundary");
 
         if is_boundary_relation {
-            areas::boundary_labels(f, out);
+            areas::boundary_labels(f, out, self.world_from());
             return;
         }
         if f.kind == ElementKind::Node {
@@ -304,7 +324,7 @@ impl Profile for Shortbread {
             lines::street_labels(f, out);
             lines::water_lines(f, out);
             lines::dam_pier_lines(f, out);
-            lines::boundaries(f, out);
+            lines::boundaries(f, out, self.world_from());
             lines::aerialways(f, out);
             lines::ferries(f, out);
         }
@@ -348,6 +368,18 @@ fn layer_tag(f: &SourceFeature<'_>) -> i32 {
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(0)
         .clamp(-10, 10)
+}
+
+/// The first zoom of a country (`admin_level` 2) or state (4) label, by area in square Web
+/// Mercator meters.
+fn boundary_label_zoom(level: i32, area: f64) -> u8 {
+    let km2 = area / 1e6;
+    match level {
+        2 if km2 >= 2e6 => 2,
+        _ if km2 >= 7e5 => 3,
+        _ if km2 >= 1e5 => 4,
+        _ => 5,
+    }
 }
 
 /// Lowest zoom at which an area of `area_m2` square meters spans `px` pixels (square root).

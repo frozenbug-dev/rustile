@@ -39,13 +39,41 @@ pub(crate) struct BuildConfig {
     pub(crate) store: Backend,
     /// Node store layout; `None` picks one from the input size.
     pub(crate) nodes: Option<NodeLayout>,
+    /// Directory of Natural Earth shapefiles (`rustile_shortbread::natural_earth::SOURCES`), for
+    /// the whole world at low zooms. The profile must be built with Natural Earth turned on.
+    pub(crate) natural_earth: Option<PathBuf>,
 }
 
-/// Whether `tile` overlaps `world` (`[min_x, min_y, max_x, max_y]` in normalized Web Mercator).
-fn tile_in_bounds(tile: TileCoord, world: [f64; 4]) -> bool {
-    let n = f64::from(1u32 << tile.z);
-    let (x0, y0) = (f64::from(tile.x) / n, f64::from(tile.y) / n);
-    x0 + 1.0 / n > world[0] && x0 < world[2] && y0 + 1.0 / n > world[1] && y0 < world[3]
+/// Which tiles are written: those overlapping the bounds, and every tile up to an optional zoom.
+pub(crate) struct Coverage {
+    /// `[min_x, min_y, max_x, max_y]` in normalized Web Mercator.
+    world: [f64; 4],
+    everywhere_until: Option<u8>,
+}
+
+impl Coverage {
+    /// `bounds` is `[min_lon, min_lat, max_lon, max_lat]`.
+    pub(crate) fn new(bounds: [f64; 4], everywhere_until: Option<u8>) -> Self {
+        let [min_lon, min_lat, max_lon, max_lat] = bounds;
+        let ([x0, y0], [x1, y1]) = (
+            rustile_core::lon_lat_to_world(min_lon, max_lat),
+            rustile_core::lon_lat_to_world(max_lon, min_lat),
+        );
+        Self {
+            world: [x0, y0, x1, y1],
+            everywhere_until,
+        }
+    }
+
+    pub(crate) fn contains(&self, tile: TileCoord) -> bool {
+        if self.everywhere_until.is_some_and(|z| tile.z <= z) {
+            return true;
+        }
+        let n = f64::from(1u32 << tile.z);
+        let (x0, y0) = (f64::from(tile.x) / n, f64::from(tile.y) / n);
+        let w = self.world;
+        x0 + 1.0 / n > w[0] && x0 < w[2] && y0 + 1.0 / n > w[1] && y0 < w[3]
+    }
 }
 
 /// A profile with merging turned off.
@@ -190,7 +218,7 @@ fn read_shape_source<P: Profile>(
     polygons.into_par_iter().enumerate().for_each_init(
         || store.writer(),
         |out, (i, polygon)| {
-            let geometry = ShapeGeometry(vec![polygon]);
+            let geometry = ShapeGeometry::Polygons(vec![polygon], None);
             let source = SourceFeature {
                 source: name,
                 geometry: &geometry,
@@ -203,27 +231,97 @@ fn read_shape_source<P: Profile>(
     Ok(())
 }
 
-struct ShapeGeometry(Vec<rustile_geom::Polygon>);
+enum ShapeGeometry {
+    /// Polygons, and a point to put labels at instead of a point on the surface.
+    Polygons(Vec<rustile_geom::Polygon>, Option<rustile_core::WorldPoint>),
+    Line(Vec<rustile_core::WorldPoint>),
+    Point(rustile_core::WorldPoint),
+}
 
 impl rustile_core::SourceGeometry for ShapeGeometry {
     fn area(&self) -> f64 {
-        rustile_geom::polygons_area(&self.0)
-            * rustile_geom::WORLD_METERS
-            * rustile_geom::WORLD_METERS
+        match self {
+            Self::Polygons(p, _) => {
+                rustile_geom::polygons_area(p)
+                    * rustile_geom::WORLD_METERS
+                    * rustile_geom::WORLD_METERS
+            }
+            _ => 0.0,
+        }
     }
     fn length(&self) -> f64 {
-        0.0
+        match self {
+            Self::Line(l) => rustile_geom::line_length(l) * rustile_geom::WORLD_METERS,
+            _ => 0.0,
+        }
     }
 }
 
 impl Geometry for ShapeGeometry {
     fn build(&self, kind: GeomKind) -> Option<WorldGeom> {
-        match kind {
-            GeomKind::Polygon => Some(WorldGeom::Polygons(self.0.clone())),
-            GeomKind::Point => rustile_geom::point_on_surface(&self.0).map(WorldGeom::Point),
-            GeomKind::Line => None,
+        match (self, kind) {
+            (Self::Polygons(p, _), GeomKind::Polygon) => Some(WorldGeom::Polygons(p.clone())),
+            (Self::Polygons(_, Some(label)), GeomKind::Point) => Some(WorldGeom::Point(*label)),
+            (Self::Polygons(p, None), GeomKind::Point) => {
+                rustile_geom::point_on_surface(p).map(WorldGeom::Point)
+            }
+            (Self::Line(l), GeomKind::Line) => Some(WorldGeom::Line(l.clone())),
+            (Self::Point(p), GeomKind::Point) => Some(WorldGeom::Point(*p)),
+            _ => None,
         }
     }
+}
+
+/// Reads the Natural Earth shapefiles in `dir` and renders them into `store`.
+fn read_natural_earth<P: Profile>(
+    renderer: &Renderer<'_, P>,
+    store: &FeatureStore,
+    dir: &std::path::Path,
+) -> Result<()> {
+    use rustile_sources::{Projection, ShapeGeom};
+    let t = Instant::now();
+    let before = store.len();
+    for name in rustile_shortbread::natural_earth::SOURCES {
+        let path = dir.join(format!("{name}.shp"));
+        let shapes =
+            rustile_sources::read_shapes(&path, Projection::LonLat).with_context(|| {
+                format!(
+                    "reading {} (run `mise run data:natural-earth`)",
+                    path.display()
+                )
+            })?;
+        shapes.into_par_iter().enumerate().for_each_init(
+            || store.writer(),
+            |out, (i, shape)| {
+                let label = match (shape.attr("label_x"), shape.attr("label_y")) {
+                    (Some(x), Some(y)) => match (x.parse(), y.parse()) {
+                        (Ok(x), Ok(y)) => Some(rustile_core::lon_lat_to_world(x, y)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let geometry = match shape.geom {
+                    ShapeGeom::Polygons(p) => ShapeGeometry::Polygons(p, label),
+                    ShapeGeom::Line(l) => ShapeGeometry::Line(l),
+                    ShapeGeom::Point(p) => ShapeGeometry::Point(p),
+                };
+                let closed = matches!(geometry, ShapeGeometry::Polygons(..));
+                let tags: Vec<(&str, &str)> = shape
+                    .attrs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let source = SourceFeature {
+                    source: name,
+                    geometry: &geometry,
+                    ..SourceFeature::new(rustile_core::ElementKind::Shape, i as i64, &tags, closed)
+                };
+                renderer.process(&source, &geometry, out);
+            },
+        );
+    }
+    info!(source = "natural_earth", features = store.len() - before, elapsed = ?t.elapsed(), "shapes");
+    Ok(())
 }
 
 /// Runs a full build.
@@ -270,6 +368,23 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
             read_shape_source(&renderer, &store, name, path, bounds)?;
         }
     }
+    if let Some(dir) = &config.natural_earth {
+        read_natural_earth(&renderer, &store, dir)?;
+    }
+    // Natural Earth covers the whole world at low zooms, so tiles there are kept everywhere and
+    // clients may ask for any tile.
+    let coverage = Coverage::new(
+        bounds,
+        config
+            .natural_earth
+            .is_some()
+            .then_some(rustile_shortbread::natural_earth::MAX_ZOOM),
+    );
+    let archive_bounds = if config.natural_earth.is_some() {
+        [-180.0, -85.051_128, 180.0, 85.051_128]
+    } else {
+        bounds
+    };
     info!(
         features = store.len(),
         disk_mib = store.disk_space() / 1_048_576,
@@ -285,14 +400,19 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
             mlt: matches!(config.format, TileFormat::Mlt(_)),
             min_zoom: config.min_zoom,
             max_zoom,
-            bounds,
+            bounds: archive_bounds,
+            center: [
+                f64::midpoint(bounds[0], bounds[2]),
+                f64::midpoint(bounds[1], bounds[3]),
+            ],
             layers: profile.layers(),
         },
     )
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let (tile_count, bytes) = encode_tiles(profile, max_zoom, bounds, &store, &encoder, &mut sink)?;
+    let (tile_count, bytes) =
+        encode_tiles(profile, max_zoom, &coverage, &store, &encoder, &mut sink)?;
     sink.finish()?;
     info!(
         tiles = tile_count,
@@ -334,19 +454,13 @@ fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeSt
 fn encode_tiles(
     profile: &impl Profile,
     max_zoom: u8,
-    bounds: [f64; 4],
+    coverage: &Coverage,
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
 ) -> Result<(usize, usize)> {
     let mut bytes = 0usize;
     let mut tile_count = 0usize;
-    let [min_lon, min_lat, max_lon, max_lat] = bounds;
-    let ([x0, y0], [x1, y1]) = (
-        rustile_core::lon_lat_to_world(min_lon, max_lat),
-        rustile_core::lon_lat_to_world(max_lon, min_lat),
-    );
-    let world = [x0, y0, x1, y1];
     std::thread::scope(|scope| -> Result<()> {
         let (send, batches) = std::sync::mpsc::sync_channel::<Result<Vec<Tile>>>(1);
         scope.spawn(|| {
@@ -396,7 +510,7 @@ fn encode_tiles(
                     let tile = features[0].tile;
                     // Features reaching past the bounds (a ferry route out to sea) do not get
                     // tiles there.
-                    if !tile_in_bounds(tile, world) {
+                    if !coverage.contains(tile) {
                         return None;
                     }
                     // The max zoom keeps finer detail for overzooming, as in rendering.
@@ -435,18 +549,17 @@ mod tests {
 
     #[test]
     fn tiles_outside_bounds_are_skipped() {
-        use super::{TileCoord, tile_in_bounds};
-        // Romania-ish: about x 0.56-0.58, y 0.35-0.37 in normalized Web Mercator.
-        let [min_lon, min_lat, max_lon, max_lat] = [20.2, 43.6, 29.7, 48.3];
-        let ([x0, y0], [x1, y1]) = (
-            rustile_core::lon_lat_to_world(min_lon, max_lat),
-            rustile_core::lon_lat_to_world(max_lon, min_lat),
-        );
-        let world = [x0, y0, x1, y1];
-        assert!(tile_in_bounds(TileCoord::new(0, 0, 0), world));
-        assert!(tile_in_bounds(TileCoord::new(14, 9379, 5929), world)); // Bucharest
-        assert!(!tile_in_bounds(TileCoord::new(14, 9900, 6000), world)); // Black Sea, far east
-        assert!(!tile_in_bounds(TileCoord::new(7, 0, 0), world));
+        use super::{Coverage, TileCoord};
+        let romania = [20.2, 43.6, 29.7, 48.3];
+        let c = Coverage::new(romania, None);
+        assert!(c.contains(TileCoord::new(0, 0, 0)));
+        assert!(c.contains(TileCoord::new(14, 9379, 5929))); // Bucharest
+        assert!(!c.contains(TileCoord::new(14, 9900, 6000))); // Black Sea, far east
+        assert!(!c.contains(TileCoord::new(7, 0, 0)));
+        // With world coverage up to z5.
+        let c = Coverage::new(romania, Some(5));
+        assert!(c.contains(TileCoord::new(5, 0, 0)));
+        assert!(!c.contains(TileCoord::new(6, 0, 0)));
     }
 
     use rustile_mlt::MltTarget;
@@ -483,8 +596,9 @@ mod tests {
                 tmp_dir: None,
                 store: Backend::Spill { budget: 1 << 20 },
                 nodes: None,
+                natural_earth: None,
             };
-            build(&Shortbread, &config).unwrap();
+            build(&Shortbread::default(), &config).unwrap();
             layers.push(crate::inspect::inspect(&output).unwrap().layers);
         }
         std::fs::remove_dir_all(&dir).unwrap();
