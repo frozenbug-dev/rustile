@@ -24,6 +24,7 @@ rustile-sort.workspace = true
 rustile-mlt.workspace = true
 rustile-archive.workspace = true
 rustile-shortbread.workspace = true
+rustile-sources.workspace = true
 
 [lints]
 workspace = true

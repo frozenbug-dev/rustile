@@ -1,7 +1,7 @@
 //! OSM PBF reading, node store and multipolygon assembly.
 //!
 //! Reading is done in two passes over the file, each decoding blocks in parallel:
-//! 1. [`read_nodes`]: every node's location goes into a [`NodeStore`]; tagged nodes are handed
+//! 1. [`read_nodes_and_relations`]: every node's location goes into a [`NodeStore`]; tagged nodes are handed
 //!    to the caller.
 //! 2. [`read_ways`]: ways are handed to the caller, which resolves geometry via the store.
 
@@ -11,7 +11,10 @@ use osmpbf::{BlobDecode, BlobReader, Element, PrimitiveBlock};
 use rayon::prelude::*;
 use rustile_core::{WorldPoint, lon_lat_to_world};
 
+pub use multipolygon::{MemberWay, assemble_multipolygon};
 pub use osmpbf::Error;
+
+mod multipolygon;
 
 #[cfg(test)]
 mod tests;
@@ -32,37 +35,71 @@ pub enum OsmGeometry<'a> {
     Way { refs: &'a [i64] },
 }
 
-/// Node locations, sorted by id. Coordinates are stored as 1e-7 degrees (8 bytes per node).
+/// Node locations, sorted by id. Coordinates are stored as 1e-7 degrees (16 bytes per node with
+/// the id).
 ///
-/// Fine for country extracts; the planet will need a memory-mapped dense array (see `PLAN.md`).
+/// Nodes stay in the chunks they were decoded in (PBF blocks are sorted by id), so building the
+/// store copies nothing. Fine for country extracts; the planet will need a memory-mapped dense
+/// array (see `PLAN.md`).
 #[derive(Debug, Default)]
 pub struct NodeStore {
+    chunks: Vec<NodeChunk>,
+    /// First id of each chunk.
+    firsts: Vec<i64>,
+    len: usize,
+}
+
+/// Nodes of one PBF block, in file order.
+#[derive(Debug, Default)]
+struct NodeChunk {
     ids: Vec<i64>,
     coords: Vec<[i32; 2]>,
 }
 
 impl NodeStore {
-    fn from_unsorted(mut nodes: Vec<(i64, [i32; 2])>) -> Self {
-        nodes.par_sort_unstable_by_key(|n| n.0);
-        let (ids, coords) = nodes.into_iter().unzip();
-        Self { ids, coords }
+    /// Builds the store from decoded blocks. When the blocks are sorted inside and do not overlap
+    /// (the usual `Sort.Type_then_ID` files) they are used as they are; otherwise all nodes are
+    /// merged and sorted.
+    fn from_chunks(mut chunks: Vec<NodeChunk>) -> Self {
+        chunks.retain(|c| !c.ids.is_empty());
+        chunks.sort_unstable_by_key(|c| c.ids[0]);
+        let sorted = chunks.par_iter().all(|c| c.ids.is_sorted_by(|a, b| a < b))
+            && chunks
+                .windows(2)
+                .all(|w| w[0].ids.last() < w[1].ids.first());
+        if !sorted {
+            let mut nodes: Vec<(i64, [i32; 2])> = chunks
+                .into_iter()
+                .flat_map(|c| c.ids.into_iter().zip(c.coords))
+                .collect();
+            nodes.par_sort_unstable_by_key(|n| n.0);
+            nodes.dedup_by_key(|n| n.0);
+            let (ids, coords) = nodes.into_iter().unzip();
+            chunks = vec![NodeChunk { ids, coords }];
+        }
+        Self {
+            firsts: chunks.iter().map(|c| c.ids[0]).collect(),
+            len: chunks.iter().map(|c| c.ids.len()).sum(),
+            chunks,
+        }
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.len
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.len == 0
     }
 
     /// Location of node `id` in world space.
     #[must_use]
     pub fn get(&self, id: i64) -> Option<WorldPoint> {
-        let i = self.ids.binary_search(&id).ok()?;
-        let [lon, lat] = self.coords[i];
+        let chunk = &self.chunks[self.firsts.partition_point(|&f| f <= id).checked_sub(1)?];
+        let i = chunk.ids.binary_search(&id).ok()?;
+        let [lon, lat] = chunk.coords[i];
         Some(lon_lat_to_world(
             f64::from(lon) * 1e-7,
             f64::from(lat) * 1e-7,
@@ -73,8 +110,9 @@ impl NodeStore {
     #[must_use]
     pub fn bounds(&self) -> Option<[f64; 4]> {
         let (min, max) = self
-            .coords
+            .chunks
             .par_iter()
+            .flat_map_iter(|c| &c.coords)
             .fold_with(([i32::MAX; 2], [i32::MIN; 2]), |(min, max), c| {
                 (
                     [min[0].min(c[0]), min[1].min(c[1])],
@@ -94,33 +132,88 @@ impl NodeStore {
     }
 }
 
-/// Decodes the data blocks of `path` in parallel and collects what `f` pushes for each block.
-fn par_blocks<T: Send>(
+/// Decodes the data blocks of `path` in parallel and collects what `f` returns for each block.
+fn par_blocks<R: Send>(
     path: &Path,
-    f: impl Fn(&PrimitiveBlock, &mut Vec<T>) + Sync,
-) -> Result<Vec<T>, Error> {
-    let chunks = BlobReader::from_path(path)?
+    f: impl Fn(&PrimitiveBlock) -> R + Sync,
+) -> Result<Vec<R>, Error> {
+    BlobReader::from_path(path)?
         .par_bridge()
-        .map(|blob| {
-            let mut out = Vec::new();
-            if let BlobDecode::OsmData(block) = blob?.decode()? {
-                f(&block, &mut out);
+        .filter_map(|blob| {
+            let blob = match blob {
+                Ok(blob) => blob,
+                Err(e) => return Some(Err(e)),
+            };
+            match blob.decode() {
+                Ok(BlobDecode::OsmData(block)) => Some(Ok(f(&block))),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
             }
-            Ok(out)
         })
-        .collect::<Result<Vec<Vec<T>>, Error>>()?;
-    Ok(chunks.into_iter().flatten().collect())
+        .collect()
 }
 
-/// Pass 1: stores all node locations and calls `f` for every tagged node.
-pub fn read_nodes<T: Send>(
+/// A relation kept in pass 1, with owned tags and members.
+#[derive(Debug, Clone)]
+pub struct OsmRelation {
+    pub id: i64,
+    pub tags: Vec<(Box<str>, Box<str>)>,
+    pub members: Vec<Member>,
+}
+
+impl OsmRelation {
+    #[must_use]
+    pub fn tag(&self, key: &str) -> Option<&str> {
+        self.tags
+            .iter()
+            .find(|(k, _)| &**k == key)
+            .map(|(_, v)| &**v)
+    }
+}
+
+/// A relation member.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub kind: MemberKind,
+    pub id: i64,
+    pub role: Box<str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    Node,
+    Way,
+    Relation,
+}
+
+/// Output of pass 1.
+#[derive(Debug)]
+pub struct Pass1<R> {
+    pub nodes: NodeStore,
+    /// What `finish` returned for each block.
+    pub results: Vec<R>,
+    /// Relations `keep_relation` accepted, sorted by id.
+    pub relations: Vec<OsmRelation>,
+}
+
+/// Pass 1: stores all node locations, calls `f` for every tagged node, and keeps the relations
+/// `keep_relation` accepts.
+///
+/// Blocks are decoded in parallel. Each block gets fresh state from `init`, which `f` updates and
+/// `finish` turns into the block's result.
+pub fn read_nodes_and_relations<S, R: Send>(
     path: &Path,
-    f: impl Fn(&OsmElement<'_>, &mut Vec<T>) + Sync,
-) -> Result<(NodeStore, Vec<T>), Error> {
-    let results = par_blocks(path, |block, out: &mut Vec<NodeOrItem<T>>| {
-        let mut items = Vec::new();
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&OsmElement<'_>, &mut S) + Sync,
+    finish: impl Fn(S) -> R + Sync,
+    keep_relation: impl Fn(&[(&str, &str)]) -> bool + Sync,
+) -> Result<Pass1<R>, Error> {
+    let blocks = par_blocks(path, |block| {
+        let mut state = init();
+        let mut nodes = NodeChunk::default();
+        let mut relations = Vec::new();
         block.for_each_element(|element| {
-            let (id, lon, lat, element_tags): (i64, i32, i32, Vec<(&str, &str)>) = match element {
+            let (id, lon, lat, tags): (i64, i32, i32, Vec<(&str, &str)>) = match element {
                 Element::DenseNode(n) => (
                     n.id(),
                     n.decimicro_lon(),
@@ -133,54 +226,81 @@ pub fn read_nodes<T: Send>(
                     n.decimicro_lat(),
                     n.tags().collect(),
                 ),
-                Element::Way(_) | Element::Relation(_) => return,
+                Element::Relation(r) => {
+                    let tags: Vec<(&str, &str)> = r.tags().collect();
+                    if keep_relation(&tags) {
+                        let members = r
+                            .members()
+                            .map(|m| Member {
+                                kind: match m.member_type {
+                                    osmpbf::RelMemberType::Node => MemberKind::Node,
+                                    osmpbf::RelMemberType::Way => MemberKind::Way,
+                                    osmpbf::RelMemberType::Relation => MemberKind::Relation,
+                                },
+                                id: m.member_id,
+                                role: m.role().unwrap_or_default().into(),
+                            })
+                            .collect();
+                        relations.push(OsmRelation {
+                            id: r.id(),
+                            tags: tags.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+                            members,
+                        });
+                    }
+                    return;
+                }
+                Element::Way(_) => return,
             };
-            out.push(NodeOrItem::Node(id, [lon, lat]));
-            if !element_tags.is_empty() {
+            nodes.ids.push(id);
+            nodes.coords.push([lon, lat]);
+            if !tags.is_empty() {
                 let element = OsmElement {
                     id,
-                    tags: &element_tags,
+                    tags: &tags,
                     geometry: OsmGeometry::Node {
                         lon: f64::from(lon) * 1e-7,
                         lat: f64::from(lat) * 1e-7,
                     },
                 };
-                f(&element, &mut items);
+                f(&element, &mut state);
             }
         });
-        out.extend(items.into_iter().map(NodeOrItem::Item));
+        (nodes, relations, finish(state))
     })?;
-    let mut nodes = Vec::with_capacity(results.len());
-    let mut items = Vec::new();
-    for r in results {
-        match r {
-            NodeOrItem::Node(id, c) => nodes.push((id, c)),
-            NodeOrItem::Item(item) => items.push(item),
-        }
+
+    let mut nodes = Vec::with_capacity(blocks.len());
+    let mut relations = Vec::new();
+    let mut results = Vec::with_capacity(blocks.len());
+    for (block_nodes, block_relations, result) in blocks {
+        nodes.push(block_nodes);
+        relations.extend(block_relations);
+        results.push(result);
     }
-    Ok((NodeStore::from_unsorted(nodes), items))
+    relations.sort_unstable_by_key(|r| r.id);
+    Ok(Pass1 {
+        nodes: NodeStore::from_chunks(nodes),
+        results,
+        relations,
+    })
 }
 
-enum NodeOrItem<T> {
-    Node(i64, [i32; 2]),
-    Item(T),
-}
-
-/// Pass 2: calls `f` for every tagged way.
-pub fn read_ways<T: Send>(
+/// Pass 2: calls `f` for every way, tagged or not (untagged ways may be relation members).
+///
+/// Per-block state works as in [`read_nodes_and_relations`].
+pub fn read_ways<S, R: Send>(
     path: &Path,
-    f: impl Fn(&OsmElement<'_>, &mut Vec<T>) + Sync,
-) -> Result<Vec<T>, Error> {
-    par_blocks(path, |block, out| {
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&OsmElement<'_>, &mut S) + Sync,
+    finish: impl Fn(S) -> R + Sync,
+) -> Result<Vec<R>, Error> {
+    par_blocks(path, |block| {
+        let mut state = init();
         let mut refs: Vec<i64> = Vec::new();
         block.for_each_element(|element| {
             let Element::Way(way) = element else {
                 return;
             };
             let tags: Vec<(&str, &str)> = way.tags().collect();
-            if tags.is_empty() {
-                return;
-            }
             refs.clear();
             refs.extend(way.refs());
             let element = OsmElement {
@@ -188,7 +308,8 @@ pub fn read_ways<T: Send>(
                 tags: &tags,
                 geometry: OsmGeometry::Way { refs: &refs },
             };
-            f(&element, out);
+            f(&element, &mut state);
         });
+        finish(state)
     })
 }

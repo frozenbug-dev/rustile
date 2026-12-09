@@ -7,7 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-rayon.workspace = true
+fjall.workspace = true
+rustile-core.workspace = true
 
 [lints]
 workspace = true

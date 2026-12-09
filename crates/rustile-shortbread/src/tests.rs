@@ -1,0 +1,195 @@
+use rustile_core::{
+    ElementKind, EmittedFeature, FeatureCollector, GeomKind, Profile, RelationRef, SourceFeature,
+    SourceGeometry, Value,
+};
+
+use crate::*;
+
+struct Area(f64);
+
+impl SourceGeometry for Area {
+    fn area(&self) -> f64 {
+        self.0
+    }
+    fn length(&self) -> f64 {
+        0.0
+    }
+}
+
+fn run_feature(f: &SourceFeature<'_>) -> Vec<EmittedFeature> {
+    let mut out = FeatureCollector::new(14);
+    Shortbread.process(f, &mut out);
+    out.drain().collect()
+}
+
+fn run(kind: ElementKind, closed: bool, tags: &[(&str, &str)]) -> Vec<EmittedFeature> {
+    run_feature(&SourceFeature::new(kind, 1, tags, closed))
+}
+
+fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
+    f.attrs_at(z).collect()
+}
+
+#[test]
+fn layer_ids_match_schema_order() {
+    assert_eq!(LAYERS.len(), 26);
+    assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
+    assert_eq!(LAYERS[usize::from(addresses::ID.0)].name, "addresses");
+    assert_eq!(LAYERS[usize::from(place_labels::ID.0)].name, "place_labels");
+    assert_eq!(pois::SCHEMA.columns[usize::from(pois::ATM.0)].name, "atm");
+    let mut names: Vec<_> = LAYERS.iter().map(|l| l.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), LAYERS.len(), "layer names are unique");
+}
+
+#[test]
+fn motorway_link_is_street_with_link() {
+    let fs = run(
+        ElementKind::Way,
+        false,
+        &[("highway", "motorway_link"), ("bridge", "yes")],
+    );
+    assert_eq!(fs.len(), 1);
+    assert_eq!((fs[0].layer, fs[0].min_zoom), (streets::ID, 5));
+    let a = attrs(&fs[0], 11);
+    assert!(a.contains(&(streets::KIND, Value::from("motorway"))));
+    assert!(a.contains(&(streets::LINK, Value::Bool(true))));
+    assert!(!attrs(&fs[0], 10).iter().any(|(c, _)| *c == streets::LINK));
+}
+
+#[test]
+fn named_street_gets_label_with_ref_rows() {
+    let fs = run(
+        ElementKind::Way,
+        false,
+        &[
+            ("highway", "primary"),
+            ("name", "Bd. Unirii"),
+            ("ref", "DN1;E60"),
+        ],
+    );
+    let label = fs.iter().find(|f| f.layer == street_labels::ID).unwrap();
+    assert_eq!(label.min_zoom, 12);
+    let a = attrs(label, 14);
+    assert!(a.contains(&(street_labels::REF, Value::from("DN1\nE60"))));
+    assert!(a.contains(&(street_labels::REF_ROWS, Value::I32(2))));
+    assert!(a.contains(&(street_labels::REF_COLS, Value::I32(3))));
+}
+
+#[test]
+fn closed_building_way_and_relation_are_polygons() {
+    for kind in [ElementKind::Way, ElementKind::Relation] {
+        let fs = run(kind, true, &[("building", "yes")]);
+        assert_eq!(fs.len(), 1, "{kind:?}");
+        assert_eq!(
+            (fs[0].layer, fs[0].kind),
+            (buildings::ID, GeomKind::Polygon)
+        );
+    }
+    assert!(run(ElementKind::Way, false, &[("building", "yes")]).is_empty());
+}
+
+#[test]
+fn pois_come_from_nodes_and_areas_without_duplicate_addresses() {
+    let tags = [
+        ("amenity", "cafe"),
+        ("cuisine", "coffee"),
+        ("addr:housenumber", "3"),
+    ];
+    let fs = run(ElementKind::Node, false, &tags);
+    assert_eq!(fs.len(), 1);
+    assert!(attrs(&fs[0], 14).contains(&(pois::CUISINE, Value::from("coffee"))));
+
+    let fs = run(
+        ElementKind::Way,
+        true,
+        &[("amenity", "school"), ("name", "Liceu")],
+    );
+    let layers: Vec<_> = fs.iter().map(|f| (f.layer, f.kind)).collect();
+    assert!(layers.contains(&(sites::ID, GeomKind::Polygon)));
+    assert!(layers.contains(&(pois::ID, GeomKind::Point)));
+
+    let fs = run(ElementKind::Node, false, &[("addr:housenumber", "12")]);
+    assert_eq!(fs[0].layer, addresses::ID);
+}
+
+#[test]
+fn named_lake_gets_area_and_label() {
+    let tags = [("natural", "water"), ("name", "Lacul Snagov")];
+    let f = SourceFeature {
+        geometry: &Area(5_750_000.0),
+        ..SourceFeature::new(ElementKind::Relation, 1, &tags, true)
+    };
+    let fs = run_feature(&f);
+    let water = fs.iter().find(|f| f.layer == water_polygons::ID).unwrap();
+    assert!(attrs(water, 14).contains(&(water_polygons::WAY_AREA, Value::F64(5_750_000.0))));
+    let label = fs
+        .iter()
+        .find(|f| f.layer == water_polygons_labels::ID)
+        .unwrap();
+    assert_eq!(label.kind, GeomKind::Point);
+    assert!(label.min_zoom >= 4);
+}
+
+#[test]
+fn boundary_ways_take_admin_level_from_relations() {
+    let state = [
+        ("type".into(), "boundary".into()),
+        ("boundary".into(), "administrative".into()),
+        ("admin_level".into(), "4".into()),
+    ];
+    let country = [
+        ("type".into(), "boundary".into()),
+        ("boundary".into(), "administrative".into()),
+        ("admin_level".into(), "2".into()),
+    ];
+    let relations = [
+        RelationRef {
+            id: 1,
+            role: "outer",
+            tags: &state,
+        },
+        RelationRef {
+            id: 2,
+            role: "outer",
+            tags: &country,
+        },
+    ];
+    let f = SourceFeature {
+        relations: &relations,
+        ..SourceFeature::new(ElementKind::Way, 1, &[("maritime", "yes")], false)
+    };
+    let fs = run_feature(&f);
+    assert_eq!(fs.len(), 1);
+    assert_eq!((fs[0].layer, fs[0].min_zoom), (boundaries::ID, 0));
+    let a = attrs(&fs[0], 0);
+    assert!(a.contains(&(boundaries::ADMIN_LEVEL, Value::I32(2))));
+    assert!(a.contains(&(boundaries::MARITIME, Value::Bool(true))));
+}
+
+#[test]
+fn country_relation_gets_boundary_label() {
+    let tags = [
+        ("type", "boundary"),
+        ("boundary", "administrative"),
+        ("admin_level", "2"),
+        ("name", "România"),
+    ];
+    let f = SourceFeature {
+        geometry: &Area(238_397e6),
+        ..SourceFeature::new(ElementKind::Relation, 1, &tags, true)
+    };
+    let fs = run_feature(&f);
+    assert_eq!(fs.len(), 1);
+    assert_eq!((fs[0].layer, fs[0].min_zoom), (boundary_labels::ID, 4));
+    assert!(attrs(&fs[0], 4).contains(&(boundary_labels::WAY_AREA, Value::F64(238_397e2))));
+}
+
+#[test]
+fn keeps_only_relevant_relations() {
+    assert!(Shortbread.keep_relation(&[("type", "multipolygon")]));
+    assert!(Shortbread.keep_relation(&[("type", "boundary"), ("boundary", "administrative")]));
+    assert!(!Shortbread.keep_relation(&[("type", "boundary"), ("boundary", "postal_code")]));
+    assert!(!Shortbread.keep_relation(&[("type", "route")]));
+}

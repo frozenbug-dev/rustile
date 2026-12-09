@@ -22,6 +22,20 @@ pub(crate) fn highway_zoom_rank(kind: &str) -> Option<(u8, i32)> {
     })
 }
 
+/// Min zoom of `street_labels` by `highway` value (links keep their `_link` kind here).
+pub(crate) fn street_label_zoom(highway: &str) -> Option<u8> {
+    Some(match highway {
+        "motorway" => 10,
+        "trunk" | "primary" => 12,
+        "motorway_link" | "trunk_link" | "primary_link" | "secondary" | "secondary_link"
+        | "tertiary" => 13,
+        "tertiary_link" | "unclassified" | "residential" | "living_street" | "busway"
+        | "bus_guideway" | "service" | "pedestrian" | "track" | "footway" | "steps" | "path"
+        | "cycleway" => 14,
+        _ => return None,
+    })
+}
+
 /// `land` kind and min zoom.
 pub(crate) fn land_kind<'a>(f: &SourceFeature<'a>) -> Option<(&'a str, u8)> {
     if let Some(v) = f.tag("landuse") {

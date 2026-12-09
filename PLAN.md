@@ -81,15 +81,65 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
 - Learned: `mlt-core` 0.26's shared string dictionaries write non-nullable struct fields, which GL JS 5.24 rejects ("Currently only optional string fields are implemented for a struct"). They are off by default (`--mlt-shared-dict` turns them on). For M4: retest with newer GL JS, or upstream an option that always writes presence streams.
 - Learned: Martin rejects gzipped MLT, so MLT tiles are stored uncompressed (as the `pmtiles` writer does by default). Archive size comparisons should use the gzipped MVT size.
 
-### M2 — Shortbread correctness
-- Multipolygons, simplification, clip buffers, min-size filtering, line and polygon merging
-- Data sources: OSMData water and land polygons (shapefile), Natural Earth for low zooms
-- The full Shortbread v1.0 profile
-- **Done when** rustile's output matches Planetiler's Shortbread output on Monaco and Romania, checked with a tile diff tool that decodes both and compares features and attributes
+### M2 — Shortbread correctness (mostly done)
+- ✅ Full Shortbread v1.0 profile: 26 layers, in `rustile-shortbread` (`areas.rs`, `lines.rs`, `points.rs`)
+- ✅ Multipolygon assembly: rings joined by node id, nested by containment. Boundary relations give `boundaries` lines (parent relation tags) and `boundary_labels`
+- ✅ Ocean from OSMData water polygons (EPSG:3857 shapefiles, `rustile-sources`): simplified polygons for z0–9, full polygons for z10+, clipped to the extract bounds
+- ✅ Simplification, clip buffer, min-size filter, point-on-surface for area labels
+- ✅ `rustile inspect` prints stats per zoom and per layer, plus the largest tiles
+- ✅ Viewer style covers ocean, sites, boundaries, piers, dams, ferries, aerialways and labels
+- ⬜ Line and polygon merging at low zooms. The largest Romania tile is 7/72/45 at 510 KiB, holding 2.7k unmerged `land` polygons
+- ⬜ Natural Earth for z0–6
+- ⬜ Diff harness against Planetiler's Shortbread output (decode both, compare features and attributes)
+
+Romania results (Apple M5, `--format mlt`, web target, with ocean):
+
+| | MLT | MVT |
+|---|---|---|
+| Wall time | 12.1 s | 14.9 s |
+| Peak RSS | 4.8 GB | — |
+| Tiles | 279,700 | 279,700 |
+| Archive | 393 MiB (uncompressed) | 369 MiB (gzip) |
+
+Breakdown: pass 1 (nodes and relations) 2.9 s, pass 2 (ways) 3.3 s, relations 0.5 s, water 0.9 s, sort 0.3 s, encode and write 2.5 s.
+**Finding:** uncompressed MLT is larger than gzipped MVT. This drives M4: tune per-column encodings, shared dictionaries once GL JS supports them, and possibly brotli once Martin allows compressed MLT.
 
 ### M3 — Performance
 - External sort with disk spill, a memory-mapped node store, a parallel pipeline (rayon plus bounded channels), buffer reuse
 - **Done when** a Romania build beats Planetiler (Shortbread, same machine) on wall time and peak RSS, and we have a projection for the full planet
+
+Baseline, 2026-12-09. Romania, Shortbread with the ocean, the same bounds (`--bounds 20.24181,43.612466,30.27896,48.269483`, Planetiler's bounds from the PBF header). Planetiler 0.10.3-SNAPSHOT (image `latest`, 26.04) runs its bundled `shortbread.yml`. Both run in the Docker VM (4 CPUs, 8 GB) with temp and output files inside the container; peak RSS is sampled from `/proc/<pid>/status` VmHWM.
+
+| | Planetiler MVT | rustile MVT | Planetiler MLT | rustile MLT |
+|---|---|---|---|---|
+| Wall time | 40.7 s | 21.4 s | 51.9 s | 17–19 s |
+| Peak RSS | 2.27 GiB | 7.1 GiB | 2.39 GiB | 6.7–7.0 GiB |
+| Tiles | 128,024 | 129,941 | 128,024 | 129,941 |
+| Features | 11.29M | 10.83M | 11.29M | 10.83M |
+| Archive | 430 MB | 385 MB | 366 MB | 410 MB |
+
+Natively on the Apple M5 (10 cores), rustile takes 11.6 s for MLT and 15.3 s for MVT. macOS reports 4.8 to 5.2 GB peak RSS there, which memory compression understates.
+
+- **Wall time:** rustile is already 2–3× faster.
+- **Memory:** rustile uses about 3× more. It keeps every rendered feature on the heap as nested `Vec`s. Planetiler serializes features compactly (840 MB) into memory-mapped temp storage.
+- **First fix:** a compact feature encoding (an arena of zigzag and varint geometry per thread, with only `(key, offset)` pairs sorted), freeing the node and way stores before encoding, and spilling to disk above a budget.
+- **Parity gap:** Planetiler has 4.01M `streets` features to our 3.57M. Planetiler's MLT is 11% smaller than ours, even with its `mlt_*` encoding options off. Both feed into M2's diff harness and M4.
+
+**Step 1, fjall feature store (2026-12-09).** Rendered features are encoded compactly (`rustile_core::encode_feature`: zigzag varint delta coordinates and tagged attributes) and written to a temporary fjall keyspace under 24-byte keys: packed key, source key, writer id and sequence. Iterating the keyspace yields tiles in order. The node store is now built from the decoded blocks without copying. The output is byte-identical to the in-memory build.
+
+| Same VM, same bounds | Planetiler MVT | rustile MVT | Planetiler MLT | rustile MLT |
+|---|---|---|---|---|
+| Wall time | 40.7 s | 24.5–25.1 s | 51.9 s | 20.4–21.4 s |
+| Peak RSS | 2.27 GiB | 1.37–1.41 GiB | 2.39 GiB | 1.40–1.43 GiB |
+
+- **Native (M5):** 12.7 s; macOS reports 1.67 GB peak RSS.
+- **Cost:** pass 2 is slower in the VM (about 10 s against roughly 6 s natively), because of fjall's journal, memtable inserts and leveled compaction. The data on disk is about 710 MiB, LZ4-compressed.
+- **Remaining memory:** node store about 670 MB, fjall memtables (writers stall at 4 sealed tables of 64 MiB each), encode batches.
+- **FIFO compaction is not usable:** it dropped data in a test, and FIFO would also hit fjall's 30-run L0 write halt at planet scale.
+- **Next:**
+  - Compare against a custom sort-and-spill (one write and one read, no journal).
+  - Memory-mapped node store for the planet.
+  - Try mimalloc, to cut fragmentation and allocation cost in the encode phase.
 
 ### M4 — MLT optimization
 - Encoder profiles exposed (`--mlt-target web|native|min-size|diffable`)

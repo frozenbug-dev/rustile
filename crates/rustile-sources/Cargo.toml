@@ -1,0 +1,15 @@
+[package]
+name = "rustile-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustile-core.workspace = true
+rustile-geom.workspace = true
+shapefile.workspace = true
+
+[lints]
+workspace = true

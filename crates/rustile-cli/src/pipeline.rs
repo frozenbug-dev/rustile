@@ -8,13 +8,12 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rustile_archive::{ArchiveInfo, PmTilesSink};
 use rustile_core::{
-    ColId, EXTENT, ElementKind, FeatureCollector, GeomKind, Profile, RenderedFeature,
-    SourceFeature, TileCoord, Value, lon_lat_to_world,
+    ColId, EXTENT, FeatureCollector, GeomKind, Profile, RenderedFeature, SourceFeature, TileCoord,
+    Value,
 };
 use rustile_geom::{RenderOptions, WorldGeom, render};
 use rustile_mlt::{TileEncoder, TileFormat};
-use rustile_osm::{NodeStore, OsmElement, OsmGeometry, read_nodes, read_ways};
-use rustile_sort::Entry;
+use rustile_sort::{FeatureStore, Writer};
 use tracing::info;
 
 /// Settings of one build.
@@ -26,34 +25,61 @@ pub(crate) struct BuildConfig {
     pub(crate) mlt_shared_dict: bool,
     pub(crate) min_zoom: u8,
     pub(crate) max_zoom: u8,
+    /// osmdata `water-polygons-split-3857` (directory or `.shp`), for the ocean at high zooms.
+    pub(crate) water_polygons: Option<PathBuf>,
+    /// osmdata `simplified-water-polygons-split-3857`, for the ocean at low zooms.
+    pub(crate) simplified_water_polygons: Option<PathBuf>,
+    /// `[min_lon, min_lat, max_lon, max_lat]`; defaults to the bounding box of the OSM nodes.
+    pub(crate) bounds: Option<[f64; 4]>,
+    /// Directory for temporary data; defaults to `<output>.tmp`.
+    pub(crate) tmp_dir: Option<PathBuf>,
 }
 
-/// Simplification tolerance and buffer, in tile units (1 px = 16 units at extent 4096).
+/// Simplification tolerance, buffer and minimum feature size, in tile units
+/// (1 px of a 256 px tile = 16 units at extent 4096).
 const PX: f64 = EXTENT as f64 / 256.0;
 const BUFFER: f64 = 4.0 * PX;
 const TOLERANCE: f64 = 0.1 * PX;
 const TOLERANCE_AT_MAX_ZOOM: f64 = 0.0625 * PX;
+const MIN_SIZE_PX: f64 = 1.0;
+const MIN_SIZE_PX_AT_MAX_ZOOM: f64 = 0.0625;
 
-type Entries = Vec<Entry<RenderedFeature>>;
+/// Tiles encoded per parallel batch, and the encoded feature bytes after which a batch is cut.
+const TILE_BATCH: usize = 8192;
+const BATCH_BYTES: usize = 256 << 20;
+
 type Attrs = Arc<[(ColId, Value)]>;
 
-struct Renderer<'p, P> {
-    profile: &'p P,
+/// Builds the geometry a profile asked for, from whatever the source holds.
+pub(crate) trait Geometry {
+    fn build(&self, kind: GeomKind) -> Option<WorldGeom>;
+}
+
+/// Runs the profile on source features and renders what it emits into sortable entries.
+pub(crate) struct Renderer<'p, P> {
+    pub(crate) profile: &'p P,
     min_zoom: u8,
     max_zoom: u8,
 }
 
 impl<P: Profile> Renderer<'_, P> {
-    fn process(
+    pub(crate) fn process(
         &self,
         source: &SourceFeature<'_>,
-        geometry: impl Fn(GeomKind) -> Option<WorldGeom>,
-        out: &mut Entries,
+        geometry: &dyn Geometry,
+        out: &mut Writer<'_>,
     ) {
         let mut collector = FeatureCollector::new(self.max_zoom);
         self.profile.process(source, &mut collector);
+        // Geometry of each kind is built at most once per source feature.
+        let mut built: [Option<Option<WorldGeom>>; 3] = [None, None, None];
         for (seq, feature) in collector.drain().enumerate() {
-            let Some(geom) = geometry(feature.kind) else {
+            let slot = match feature.kind {
+                GeomKind::Point => 0,
+                GeomKind::Line => 1,
+                GeomKind::Polygon => 2,
+            };
+            let Some(geom) = built[slot].get_or_insert_with(|| geometry.build(feature.kind)) else {
                 continue;
             };
             let source_key = (source.source_key() << 8) | (seq as u64 & 0xff);
@@ -68,77 +94,88 @@ impl<P: Profile> Renderer<'_, P> {
                         a
                     }
                 };
+                let at_max = z == self.max_zoom;
+                let min_size_px = if at_max {
+                    MIN_SIZE_PX_AT_MAX_ZOOM
+                } else {
+                    feature.min_pixel_size.unwrap_or(MIN_SIZE_PX)
+                };
                 let opts = RenderOptions {
                     extent: EXTENT,
                     buffer: BUFFER,
-                    tolerance: if z == self.max_zoom {
+                    tolerance: if at_max {
                         TOLERANCE_AT_MAX_ZOOM
                     } else {
                         TOLERANCE
                     },
+                    min_size: min_size_px * PX,
                 };
-                render(&geom, z, &opts, |tile, geom| {
-                    out.push(Entry {
-                        key: rustile_sort::pack_key(
-                            tile.tile_id(),
-                            feature.layer.0,
-                            feature.sort_key,
-                        ),
-                        source: source_key,
-                        item: RenderedFeature {
+                render(geom, z, &opts, |tile, geom| {
+                    out.add(
+                        rustile_sort::pack_key(tile.tile_id(), feature.layer.0, feature.sort_key),
+                        source_key,
+                        &RenderedFeature {
                             tile,
                             layer: feature.layer,
                             geom,
                             attrs: z_attrs.clone(),
                         },
-                    });
+                    );
                 });
             }
         }
     }
+}
 
-    fn process_node(&self, node: &OsmElement<'_>, out: &mut Entries) {
-        let OsmGeometry::Node { lon, lat } = node.geometry else {
-            return;
-        };
-        let source = SourceFeature {
-            kind: ElementKind::Node,
-            id: node.id,
-            tags: node.tags,
-            closed: false,
-        };
-        let point = lon_lat_to_world(lon, lat);
-        self.process(
-            &source,
-            |kind| (kind == GeomKind::Point).then_some(WorldGeom::Point(point)),
-            out,
-        );
+/// Reads the polygons of a shapefile source within `bounds` and renders them into `store`.
+fn read_shape_source<P: Profile>(
+    renderer: &Renderer<'_, P>,
+    store: &FeatureStore,
+    name: &str,
+    path: &std::path::Path,
+    bounds: [f64; 4],
+) -> Result<()> {
+    let t = Instant::now();
+    let before = store.len();
+    let polygons = rustile_sources::read_polygons(path, bounds)
+        .with_context(|| format!("reading {name} from {}", path.display()))?;
+    let count = polygons.len();
+    polygons.into_par_iter().enumerate().for_each_init(
+        || store.writer(),
+        |out, (i, polygon)| {
+            let geometry = ShapeGeometry(vec![polygon]);
+            let source = SourceFeature {
+                source: name,
+                geometry: &geometry,
+                ..SourceFeature::new(rustile_core::ElementKind::Shape, i as i64, &[], true)
+            };
+            renderer.process(&source, &geometry, out);
+        },
+    );
+    info!(source = name, polygons = count, features = store.len() - before, elapsed = ?t.elapsed(), "shapes");
+    Ok(())
+}
+
+struct ShapeGeometry(Vec<rustile_geom::Polygon>);
+
+impl rustile_core::SourceGeometry for ShapeGeometry {
+    fn area(&self) -> f64 {
+        rustile_geom::polygons_area(&self.0)
+            * rustile_geom::WORLD_METERS
+            * rustile_geom::WORLD_METERS
     }
+    fn length(&self) -> f64 {
+        0.0
+    }
+}
 
-    fn process_way(&self, way: &OsmElement<'_>, store: &NodeStore, out: &mut Entries) {
-        let OsmGeometry::Way { refs } = way.geometry else {
-            return;
-        };
-        let closed = refs.len() >= 4 && refs.first() == refs.last();
-        let source = SourceFeature {
-            kind: ElementKind::Way,
-            id: way.id,
-            tags: way.tags,
-            closed,
-        };
-        let points = || -> Vec<_> { refs.iter().filter_map(|id| store.get(*id)).collect() };
-        self.process(
-            &source,
-            |kind| match kind {
-                GeomKind::Line => Some(points()).filter(|p| p.len() >= 2).map(WorldGeom::Line),
-                GeomKind::Polygon if closed => Some(points())
-                    .filter(|p| p.len() >= 4)
-                    .map(|ring| WorldGeom::Polygon(vec![ring])),
-                // Points from ways (label points, POIs of areas) come in M2.
-                GeomKind::Polygon | GeomKind::Point => None,
-            },
-            out,
-        );
+impl Geometry for ShapeGeometry {
+    fn build(&self, kind: GeomKind) -> Option<WorldGeom> {
+        match kind {
+            GeomKind::Polygon => Some(WorldGeom::Polygons(self.0.clone())),
+            GeomKind::Point => rustile_geom::point_on_surface(&self.0).map(WorldGeom::Point),
+            GeomKind::Line => None,
+        }
     }
 }
 
@@ -152,26 +189,38 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         max_zoom,
     };
 
-    let t = Instant::now();
-    let (store, mut entries) = read_nodes(&config.osm, |n, out| renderer.process_node(n, out))
-        .with_context(|| format!("reading nodes from {}", config.osm.display()))?;
-    info!(nodes = store.len(), features = entries.len(), elapsed = ?t.elapsed(), "pass 1: nodes");
+    let tmp = config.tmp_dir.clone().unwrap_or_else(|| {
+        let mut name = config.output.as_os_str().to_owned();
+        name.push(".tmp");
+        PathBuf::from(name)
+    });
+    let store = FeatureStore::create(&tmp)
+        .with_context(|| format!("creating the feature store in {}", tmp.display()))?;
+
+    let bounds = crate::osm_source::read(&config.osm, &renderer, &store)?;
+    let bounds = config
+        .bounds
+        .or(bounds)
+        .unwrap_or([-180.0, -85.0, 180.0, 85.0]);
+    for (name, path) in [
+        (
+            "simplified_water_polygons",
+            &config.simplified_water_polygons,
+        ),
+        ("water_polygons", &config.water_polygons),
+    ] {
+        if let Some(path) = path {
+            read_shape_source(&renderer, &store, name, path, bounds)?;
+        }
+    }
+    info!(
+        features = store.len(),
+        disk_mib = store.disk_space() / 1_048_576,
+        elapsed = ?started.elapsed(),
+        "rendered"
+    );
 
     let t = Instant::now();
-    let ways = read_ways(&config.osm, |w, out| renderer.process_way(w, &store, out))
-        .with_context(|| format!("reading ways from {}", config.osm.display()))?;
-    info!(features = ways.len(), elapsed = ?t.elapsed(), "pass 2: ways");
-    entries.extend(ways);
-
-    let t = Instant::now();
-    rustile_sort::sort(&mut entries);
-    let features: Vec<RenderedFeature> = entries.into_iter().map(|e| e.item).collect();
-    let tiles: Vec<&[RenderedFeature]> = features.chunk_by(|a, b| a.tile == b.tile).collect();
-    info!(features = features.len(), tiles = tiles.len(), elapsed = ?t.elapsed(), "sorted");
-
-    let t = Instant::now();
-    let bounds = store.bounds().unwrap_or([-180.0, -85.0, 180.0, 85.0]);
-    drop(store);
     let mut sink = PmTilesSink::create(
         &config.output,
         &ArchiveInfo {
@@ -187,19 +236,38 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
     let mut bytes = 0usize;
-    for batch in tiles.chunks(8192) {
+    let mut tile_count = 0usize;
+    let mut tiles = store.tiles()?.peekable();
+    while tiles.peek().is_some() {
+        // A batch of tiles, decoded and encoded in parallel, then written in order.
+        let mut batch = Vec::with_capacity(TILE_BATCH);
+        let mut batch_bytes = 0usize;
+        while batch.len() < TILE_BATCH && batch_bytes < BATCH_BYTES {
+            let Some(tile) = tiles.next() else { break };
+            let tile = tile?;
+            batch_bytes += tile.features.iter().map(|f| f.len()).sum::<usize>();
+            batch.push(tile);
+        }
         let encoded: Vec<(TileCoord, Vec<u8>)> = batch
             .par_iter()
-            .map(|features| Ok((features[0].tile, encoder.encode(features)?)))
-            .collect::<Result<_, rustile_mlt::MltError>>()?;
+            .map(|tile| {
+                let features = tile
+                    .features
+                    .iter()
+                    .map(|f| rustile_core::decode_feature(f))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((features[0].tile, encoder.encode(&features)?))
+            })
+            .collect::<Result<_>>()?;
         for (tile, data) in encoded {
             bytes += data.len();
             sink.add(tile, &data)?;
         }
+        tile_count += batch.len();
     }
     sink.finish()?;
     info!(
-        tiles = tiles.len(),
+        tiles = tile_count,
         raw_mib = format!("{:.2}", bytes as f64 / 1_048_576.0),
         elapsed = ?t.elapsed(),
         "encoded and written"
@@ -247,6 +315,10 @@ mod tests {
                 mlt_shared_dict: false,
                 min_zoom: 0,
                 max_zoom: 14,
+                water_polygons: None,
+                simplified_water_polygons: None,
+                bounds: None,
+                tmp_dir: None,
             };
             build(&Shortbread, &config).unwrap();
             layers.push(crate::inspect::inspect(&output).unwrap().layers);

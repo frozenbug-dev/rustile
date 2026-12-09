@@ -43,12 +43,15 @@ rustile-sort = { path = "crates/rustile-sort" }
 rustile-mlt = { path = "crates/rustile-mlt" }
 rustile-archive = { path = "crates/rustile-archive" }
 rustile-shortbread = { path = "crates/rustile-shortbread" }
+rustile-sources = { path = "crates/rustile-sources" }
 
 mlt-core = "0.26"
 pmtiles = { version = "0.28", default-features = false, features = ["write"] }
+fjall = "3.1.13"
 osmpbf = "0.3"
 rayon = "1"
 serde_json = "1"
+shapefile = { version = "0.9", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"

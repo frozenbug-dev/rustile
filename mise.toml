@@ -9,7 +9,19 @@ run = "mkdir -p data/in && test -f data/in/monaco.osm.pbf || curl -fL -o data/in
 
 [tasks."data:romania"]
 description = "Download the Romania OSM extract"
-run = "mkdir -p data/in && curl -fL -o data/in/romania.osm.pbf https://download.geofabrik.de/europe/romania-latest.osm.pbf"
+run = "mkdir -p data/in && test -f data/in/romania.osm.pbf || curl -fL -o data/in/romania.osm.pbf https://download.geofabrik.de/europe/romania-latest.osm.pbf"
+
+[tasks."data:water"]
+description = "Download osmdata water polygons (for the ocean layer): simplified (24 MB) and full (935 MB)"
+run = """
+mkdir -p data/in
+for f in simplified-water-polygons-split-3857 water-polygons-split-3857; do
+  if [ ! -d data/in/$f ]; then
+    curl -fL -o data/in/$f.zip https://osmdata.openstreetmap.de/download/$f.zip
+    unzip -q -o data/in/$f.zip -d data/in && rm data/in/$f.zip
+  fi
+done
+"""
 
 [tasks."build:monaco"]
 description = "Build Monaco as MLT and MVT into data/out/"

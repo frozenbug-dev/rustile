@@ -20,6 +20,9 @@ pub struct EmittedFeature {
     /// Order of features inside a layer of a tile (ascending).
     pub sort_key: i32,
     pub attrs: Vec<Attr>,
+    /// Lines shorter and polygons smaller (square root of area) than this, in pixels of a
+    /// 256 px tile, are dropped below the max zoom. `None` uses the pipeline default.
+    pub min_pixel_size: Option<f64>,
 }
 
 /// An attribute value, included from `min_zoom` up.
@@ -39,6 +42,11 @@ impl EmittedFeature {
 
     pub fn min_zoom(&mut self, min_zoom: u8) -> &mut Self {
         self.min_zoom = min_zoom;
+        self
+    }
+
+    pub fn min_pixel_size(&mut self, px: f64) -> &mut Self {
+        self.min_pixel_size = Some(px);
         self
     }
 
@@ -115,6 +123,7 @@ impl FeatureCollector {
             max_zoom: self.max_zoom,
             sort_key: 0,
             attrs: Vec::new(),
+            min_pixel_size: None,
         });
         self.features.last_mut().expect("just pushed")
     }
@@ -146,9 +155,9 @@ impl FeatureCollector {
 pub enum TileGeom {
     Points(Vec<[i32; 2]>),
     Lines(Vec<Vec<[i32; 2]>>),
-    /// Rings of one polygon: the exterior first (clockwise in y-down tile space), then holes.
-    /// Rings are open: the closing point is not repeated.
-    Polygon(Vec<Vec<[i32; 2]>>),
+    /// Polygons, each a list of rings: the exterior first (clockwise in y-down tile space), then
+    /// holes. Rings are open: the closing point is not repeated.
+    Polygons(Vec<Vec<Vec<[i32; 2]>>>),
 }
 
 /// A feature cut to one tile, ready for encoding.

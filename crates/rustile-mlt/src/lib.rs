@@ -140,12 +140,19 @@ impl<'s> TileEncoder<'s> {
                     }
                     fw
                 }
-                TileGeom::Polygon(rings) => {
-                    let mut fw = writer.feature(GeometryType::Polygon);
-                    let (exterior, holes) = rings.split_first().expect("polygon has a ring");
-                    fw.exterior_ring(exterior.iter().copied().map(coord))?;
-                    for hole in holes {
-                        fw.hole(hole.iter().copied().map(coord))?;
+                TileGeom::Polygons(polygons) => {
+                    let ty = if polygons.len() == 1 {
+                        GeometryType::Polygon
+                    } else {
+                        GeometryType::MultiPolygon
+                    };
+                    let mut fw = writer.feature(ty);
+                    for rings in polygons {
+                        let (exterior, holes) = rings.split_first().expect("polygon has a ring");
+                        fw.exterior_ring(exterior.iter().copied().map(coord))?;
+                        for hole in holes {
+                            fw.hole(hole.iter().copied().map(coord))?;
+                        }
                     }
                     fw
                 }
@@ -217,7 +224,10 @@ mod tests {
         v.push(RenderedFeature {
             tile,
             layer: LayerId(1),
-            geom: TileGeom::Polygon(vec![vec![[0, 0], [100, 0], [100, 100], [0, 100]]]),
+            geom: TileGeom::Polygons(vec![
+                vec![vec![[0, 0], [100, 0], [100, 100], [0, 100]]],
+                vec![vec![[200, 200], [300, 200], [300, 300], [200, 300]]],
+            ]),
             attrs: Arc::from(vec![(ColId(0), Value::from("forest"))]),
         });
         v

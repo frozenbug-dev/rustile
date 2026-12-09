@@ -1,6 +1,7 @@
 //! `rustile`: an MLT-first vector tile generator.
 
 mod inspect;
+mod osm_source;
 mod pipeline;
 
 use std::path::PathBuf;
@@ -39,6 +40,19 @@ enum Command {
         min_zoom: u8,
         #[arg(long, default_value_t = 14)]
         max_zoom: u8,
+        /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
+        #[arg(long)]
+        water_polygons: Option<PathBuf>,
+        /// osmdata `simplified-water-polygons-split-3857`: the ocean at z0-9.
+        #[arg(long)]
+        simplified_water_polygons: Option<PathBuf>,
+        /// Map bounds `min_lon,min_lat,max_lon,max_lat` (default: bounding box of the OSM nodes).
+        /// Shape sources such as the ocean are clipped to it.
+        #[arg(long, value_parser = parse_bounds)]
+        bounds: Option<[f64; 4]>,
+        /// Directory for temporary data (deleted after the build). Default: `<output>.tmp`.
+        #[arg(long)]
+        tmp_dir: Option<PathBuf>,
     },
     /// Decode every tile of a .pmtiles archive (MLT or MVT) and print statistics.
     Inspect {
@@ -67,6 +81,15 @@ enum Target {
     Fast,
 }
 
+fn parse_bounds(s: &str) -> Result<[f64; 4], String> {
+    let v: Vec<f64> = s
+        .split(',')
+        .map(|p| p.trim().parse().map_err(|e| format!("{p:?}: {e}")))
+        .collect::<Result<_, _>>()?;
+    v.try_into()
+        .map_err(|_| "expected min_lon,min_lat,max_lon,max_lat".to_owned())
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -83,6 +106,10 @@ fn main() -> anyhow::Result<()> {
             mlt_shared_dict,
             min_zoom,
             max_zoom,
+            water_polygons,
+            simplified_water_polygons,
+            bounds,
+            tmp_dir,
         } => {
             let target = match mlt_target {
                 Target::Web => MltTarget::Web,
@@ -102,6 +129,10 @@ fn main() -> anyhow::Result<()> {
                 mlt_shared_dict,
                 min_zoom,
                 max_zoom,
+                water_polygons,
+                simplified_water_polygons,
+                bounds,
+                tmp_dir,
             };
             pipeline::build(&Shortbread, &config)
         }

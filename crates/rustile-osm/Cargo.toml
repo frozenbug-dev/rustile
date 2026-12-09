@@ -10,6 +10,7 @@ publish.workspace = true
 osmpbf.workspace = true
 rayon.workspace = true
 rustile-core.workspace = true
+rustile-geom.workspace = true
 
 [lints]
 workspace = true
