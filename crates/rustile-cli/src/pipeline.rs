@@ -13,7 +13,7 @@ use rustile_core::{
 };
 use rustile_geom::{RenderOptions, WorldGeom, render};
 use rustile_mlt::{TileEncoder, TileFormat};
-use rustile_sort::{FeatureStore, Writer};
+use rustile_sort::{Backend, FeatureStore, Writer};
 use tracing::info;
 
 /// Settings of one build.
@@ -29,10 +29,13 @@ pub(crate) struct BuildConfig {
     pub(crate) water_polygons: Option<PathBuf>,
     /// osmdata `simplified-water-polygons-split-3857`, for the ocean at low zooms.
     pub(crate) simplified_water_polygons: Option<PathBuf>,
-    /// `[min_lon, min_lat, max_lon, max_lat]`; defaults to the bounding box of the OSM nodes.
+    /// `[min_lon, min_lat, max_lon, max_lat]`; defaults to the bbox in the OSM file header, then
+    /// to the bounding box of the nodes.
     pub(crate) bounds: Option<[f64; 4]>,
     /// Directory for temporary data; defaults to `<output>.tmp`.
     pub(crate) tmp_dir: Option<PathBuf>,
+    /// How rendered features are sorted.
+    pub(crate) store: Backend,
 }
 
 /// Simplification tolerance, buffer and minimum feature size, in tile units
@@ -194,13 +197,16 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         name.push(".tmp");
         PathBuf::from(name)
     });
-    let store = FeatureStore::create(&tmp)
+    let store = FeatureStore::create(&tmp, config.store)
         .with_context(|| format!("creating the feature store in {}", tmp.display()))?;
 
-    let bounds = crate::osm_source::read(&config.osm, &renderer, &store)?;
+    let header_bounds = rustile_osm::header_bounds(&config.osm)
+        .with_context(|| format!("reading the header of {}", config.osm.display()))?;
+    let node_bounds = crate::osm_source::read(&config.osm, &renderer, &store)?;
     let bounds = config
         .bounds
-        .or(bounds)
+        .or(header_bounds)
+        .or(node_bounds)
         .unwrap_or([-180.0, -85.0, 180.0, 85.0]);
     for (name, path) in [
         (
@@ -245,16 +251,15 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         while batch.len() < TILE_BATCH && batch_bytes < BATCH_BYTES {
             let Some(tile) = tiles.next() else { break };
             let tile = tile?;
-            batch_bytes += tile.features.iter().map(|f| f.len()).sum::<usize>();
+            batch_bytes += tile.bytes();
             batch.push(tile);
         }
         let encoded: Vec<(TileCoord, Vec<u8>)> = batch
             .par_iter()
             .map(|tile| {
                 let features = tile
-                    .features
-                    .iter()
-                    .map(|f| rustile_core::decode_feature(f))
+                    .features()
+                    .map(rustile_core::decode_feature)
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok((features[0].tile, encoder.encode(&features)?))
             })
@@ -319,6 +324,7 @@ mod tests {
                 simplified_water_polygons: None,
                 bounds: None,
                 tmp_dir: None,
+                store: Backend::Spill { budget: 1 << 20 },
             };
             build(&Shortbread, &config).unwrap();
             layers.push(crate::inspect::inspect(&output).unwrap().layers);

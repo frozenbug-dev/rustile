@@ -24,6 +24,10 @@ fn reads_monaco_when_available() {
     assert!(store.len() > 10_000);
     assert_ne!(tagged, [] as [i64; 0]);
     let [min_lon, min_lat, max_lon, max_lat] = store.bounds().unwrap();
+    // The header bbox is the extract's clip area; nodes of ways crossing it lie outside.
+    let [h_min_lon, h_min_lat, h_max_lon, h_max_lat] = header_bounds(&path).unwrap().unwrap();
+    assert!(h_min_lon > 7.0 && h_max_lon < 8.0 && h_min_lat > 43.0 && h_max_lat < 44.0);
+    assert!(h_min_lon < h_max_lon && h_min_lat < h_max_lat);
     assert!(min_lon > 7.0 && max_lon < 8.0 && min_lat > 43.0 && max_lat < 44.0);
 
     let missing = AtomicUsize::new(0);

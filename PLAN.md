@@ -105,8 +105,13 @@ Breakdown: pass 1 (nodes and relations) 2.9 s, pass 2 (ways) 3.3 s, relations 0.
 **Finding:** uncompressed MLT is larger than gzipped MVT. This drives M4: tune per-column encodings, shared dictionaries once GL JS supports them, and possibly brotli once Martin allows compressed MLT.
 
 ### M3 — Performance
-- External sort with disk spill, a memory-mapped node store, a parallel pipeline (rayon plus bounded channels), buffer reuse
-- **Done when** a Romania build beats Planetiler (Shortbread, same machine) on wall time and peak RSS, and we have a projection for the full planet
+- ✅ External sort with disk spill (`rustile-sort`, `--store spill`, `--sort-budget` in MiB)
+- ✅ Benchmark harness: `mise run bench:romania` (`bench/compare.sh`) runs rustile and Planetiler in the same Docker VM and writes results to `data/bench/`
+- ✅ mimalloc as the global allocator
+- ⬜ Memory-mapped node store for the planet: a dense array by node id. Not for extracts, whose ids are spread over the whole id space.
+- ⬜ Spill large relation member ways (`MemberWay`) for the planet
+- ⬜ Overlap tile encoding with reading the sorted runs (a reader thread and a bounded channel)
+- **Done when** a Romania build beats Planetiler (Shortbread, same machine) on wall time and peak RSS ✅, and we have a projection for the full planet
 
 Baseline, 2026-12-09. Romania, Shortbread with the ocean, the same bounds (`--bounds 20.24181,43.612466,30.27896,48.269483`, Planetiler's bounds from the PBF header). Planetiler 0.10.3-SNAPSHOT (image `latest`, 26.04) runs its bundled `shortbread.yml`. Both run in the Docker VM (4 CPUs, 8 GB) with temp and output files inside the container; peak RSS is sampled from `/proc/<pid>/status` VmHWM.
 
@@ -140,6 +145,25 @@ Natively on the Apple M5 (10 cores), rustile takes 11.6 s for MLT and 15.3 s for
   - Compare against a custom sort-and-spill (one write and one read, no journal).
   - Memory-mapped node store for the planet.
   - Try mimalloc, to cut fragmentation and allocation cost in the encode phase.
+
+**Step 2, spill sort, mimalloc, header bounds (2026-12-09).**
+- **Spill sort:** writers buffer 4 MiB, then append to a shared chunk. A full chunk (256 MiB) is sorted in parallel and written as a run: key, source, length, feature bytes. Reading k-way merges the runs with the last chunk, which stays in memory. Each feature is written once and read once.
+- **Results:**
+  - Natively, an MLT build takes 8.1 s against fjall's 12.2 s; with mimalloc, 6.3–6.9 s.
+  - The output is byte-identical to the in-memory and fjall builds.
+  - The budget barely matters: 64 MiB gives 12.2 s and 1.14 GiB; 1 GiB gives 10.8 s and 1.85 GiB, in the VM.
+- **Default bounds:** they now come from the PBF header bbox, as in Planetiler.
+
+`bench/compare.sh romania`, 4 CPU / 8 GB Docker VM:
+
+| | wall time | peak RSS | cgroup peak | archive |
+|---|---|---|---|---|
+| rustile MLT | 10.5 s | 1.58 GiB | 3.1 GiB | 390 MiB |
+| Planetiler MLT | 54.0 s | 2.32 GiB | 4.3 GiB | 348 MiB |
+| rustile MVT | 14.6 s | 1.51 GiB | 3.1 GiB | 367 MiB |
+| Planetiler MVT | 38.3 s | 2.15 GiB | 4.1 GiB | 410 MiB |
+
+fjall stays available as `--store fjall`. It may suit the persistent store for M6 diff updates.
 
 ### M4 — MLT optimization
 - Encoder profiles exposed (`--mlt-target web|native|min-size|diffable`)

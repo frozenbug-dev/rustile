@@ -31,6 +31,11 @@ run = [
   "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco-mvt.pmtiles --format mvt",
 ]
 
+[tasks."bench:romania"]
+description = "Benchmark rustile against Planetiler on Romania in Docker (2 runs each, MLT and MVT)"
+depends = ["data:romania", "data:water"]
+run = "bench/compare.sh romania 2"
+
 [tasks.serve]
 description = "Serve data/out/*.pmtiles with Martin on :3000 and the viewer on :8080"
 run = "mkdir -p data/out && docker compose up"

@@ -132,6 +132,19 @@ impl NodeStore {
     }
 }
 
+/// `[min_lon, min_lat, max_lon, max_lat]` from the file header, when the file declares a bbox.
+///
+/// # Errors
+/// When the file cannot be read or its header block cannot be decoded.
+pub fn header_bounds(path: &Path) -> Result<Option<[f64; 4]>, Error> {
+    for blob in BlobReader::from_path(path)? {
+        if let BlobDecode::OsmHeader(header) = blob?.decode()? {
+            return Ok(header.bbox().map(|b| [b.left, b.bottom, b.right, b.top]));
+        }
+    }
+    Ok(None)
+}
+
 /// Decodes the data blocks of `path` in parallel and collects what `f` returns for each block.
 fn par_blocks<R: Send>(
     path: &Path,

@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 fjall.workspace = true
+rayon.workspace = true
 rustile-core.workspace = true
 
 [lints]

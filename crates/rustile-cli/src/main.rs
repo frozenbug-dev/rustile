@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use rustile_mlt::{MltTarget, TileFormat};
 use rustile_shortbread::Shortbread;
+use rustile_sort::Backend;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -46,13 +47,20 @@ enum Command {
         /// osmdata `simplified-water-polygons-split-3857`: the ocean at z0-9.
         #[arg(long)]
         simplified_water_polygons: Option<PathBuf>,
-        /// Map bounds `min_lon,min_lat,max_lon,max_lat` (default: bounding box of the OSM nodes).
+        /// Map bounds `min_lon,min_lat,max_lon,max_lat` (default: the bbox in the OSM file header, else
+        /// the bounding box of the nodes).
         /// Shape sources such as the ocean are clipped to it.
         #[arg(long, value_parser = parse_bounds)]
         bounds: Option<[f64; 4]>,
         /// Directory for temporary data (deleted after the build). Default: `<output>.tmp`.
         #[arg(long)]
         tmp_dir: Option<PathBuf>,
+        /// How rendered features are sorted on disk.
+        #[arg(long, value_enum, default_value_t = Store::Spill)]
+        store: Store,
+        /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this.
+        #[arg(long, default_value_t = 256)]
+        sort_budget: usize,
     },
     /// Decode every tile of a .pmtiles archive (MLT or MVT) and print statistics.
     Inspect {
@@ -68,6 +76,14 @@ enum Format {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum Store {
+    /// External merge sort: sorted runs on disk, merged when reading.
+    Spill,
+    /// A temporary fjall LSM tree.
+    Fjall,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Target {
     /// `MapLibre` GL JS.
     Web,
@@ -80,6 +96,11 @@ enum Target {
     /// Quickest encoding.
     Fast,
 }
+
+/// mimalloc copes better than the system allocators with many threads allocating and freeing
+/// small geometry buffers.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn parse_bounds(s: &str) -> Result<[f64; 4], String> {
     let v: Vec<f64> = s
@@ -110,6 +131,8 @@ fn main() -> anyhow::Result<()> {
             simplified_water_polygons,
             bounds,
             tmp_dir,
+            store,
+            sort_budget,
         } => {
             let target = match mlt_target {
                 Target::Web => MltTarget::Web,
@@ -133,6 +156,12 @@ fn main() -> anyhow::Result<()> {
                 simplified_water_polygons,
                 bounds,
                 tmp_dir,
+                store: match store {
+                    Store::Spill => Backend::Spill {
+                        budget: sort_budget << 20,
+                    },
+                    Store::Fjall => Backend::Fjall,
+                },
             };
             pipeline::build(&Shortbread, &config)
         }
