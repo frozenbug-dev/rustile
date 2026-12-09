@@ -41,6 +41,31 @@ pub(crate) struct BuildConfig {
     pub(crate) nodes: Option<NodeLayout>,
 }
 
+/// Whether `tile` overlaps `world` (`[min_x, min_y, max_x, max_y]` in normalized Web Mercator).
+fn tile_in_bounds(tile: TileCoord, world: [f64; 4]) -> bool {
+    let n = f64::from(1u32 << tile.z);
+    let (x0, y0) = (f64::from(tile.x) / n, f64::from(tile.y) / n);
+    x0 + 1.0 / n > world[0] && x0 < world[2] && y0 + 1.0 / n > world[1] && y0 < world[3]
+}
+
+/// A profile with merging turned off.
+pub(crate) struct NoMerge<P>(pub(crate) P);
+
+impl<P: Profile> Profile for NoMerge<P> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn layers(&self) -> &[rustile_core::LayerSchema] {
+        self.0.layers()
+    }
+    fn process(&self, feature: &SourceFeature<'_>, out: &mut FeatureCollector) {
+        self.0.process(feature, out);
+    }
+    fn keep_relation(&self, tags: &[(&str, &str)]) -> bool {
+        self.0.keep_relation(tags)
+    }
+}
+
 /// Node store layout (see `rustile_osm::NodeStoreKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeLayout {
@@ -267,7 +292,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let (tile_count, bytes) = encode_tiles(profile, max_zoom, &store, &encoder, &mut sink)?;
+    let (tile_count, bytes) = encode_tiles(profile, max_zoom, bounds, &store, &encoder, &mut sink)?;
     sink.finish()?;
     info!(
         tiles = tile_count,
@@ -309,12 +334,19 @@ fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeSt
 fn encode_tiles(
     profile: &impl Profile,
     max_zoom: u8,
+    bounds: [f64; 4],
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
 ) -> Result<(usize, usize)> {
     let mut bytes = 0usize;
     let mut tile_count = 0usize;
+    let [min_lon, min_lat, max_lon, max_lat] = bounds;
+    let ([x0, y0], [x1, y1]) = (
+        rustile_core::lon_lat_to_world(min_lon, max_lat),
+        rustile_core::lon_lat_to_world(max_lon, min_lat),
+    );
+    let world = [x0, y0, x1, y1];
     std::thread::scope(|scope| -> Result<()> {
         let (send, batches) = std::sync::mpsc::sync_channel::<Result<Vec<Tile>>>(1);
         scope.spawn(|| {
@@ -352,12 +384,21 @@ fn encode_tiles(
             let batch = batch?;
             let encoded: Vec<(TileCoord, Vec<u8>)> = batch
                 .par_iter()
-                .map(|tile| {
-                    let features = tile
+                .filter_map(|tile| {
+                    let features = match tile
                         .features()
                         .map(rustile_core::decode_feature)
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<Vec<_>, _>>()
+                    {
+                        Ok(features) => features,
+                        Err(e) => return Some(Err(e.into())),
+                    };
                     let tile = features[0].tile;
+                    // Features reaching past the bounds (a ferry route out to sea) do not get
+                    // tiles there.
+                    if !tile_in_bounds(tile, world) {
+                        return None;
+                    }
                     // The max zoom keeps finer detail for overzooming, as in rendering.
                     let (min_px, max_tolerance_px) = if tile.z == max_zoom {
                         (MIN_SIZE_PX_AT_MAX_ZOOM, TOLERANCE_AT_MAX_ZOOM / PX)
@@ -369,14 +410,19 @@ fn encode_tiles(
                             .merge(l, tile.z)
                             .map(|px| px.min(max_tolerance_px) * PX)
                     });
-                    Ok((tile, encoder.encode(&features)?))
+                    Some(
+                        encoder
+                            .encode(&features)
+                            .map(|data| (tile, data))
+                            .map_err(Into::into),
+                    )
                 })
                 .collect::<Result<_>>()?;
+            tile_count += encoded.len();
             for (tile, data) in encoded {
                 bytes += data.len();
                 sink.add(tile, &data)?;
             }
-            tile_count += batch.len();
         }
         Ok(())
     })?;
@@ -386,6 +432,22 @@ fn encode_tiles(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn tiles_outside_bounds_are_skipped() {
+        use super::{TileCoord, tile_in_bounds};
+        // Romania-ish: about x 0.56-0.58, y 0.35-0.37 in normalized Web Mercator.
+        let [min_lon, min_lat, max_lon, max_lat] = [20.2, 43.6, 29.7, 48.3];
+        let ([x0, y0], [x1, y1]) = (
+            rustile_core::lon_lat_to_world(min_lon, max_lat),
+            rustile_core::lon_lat_to_world(max_lon, min_lat),
+        );
+        let world = [x0, y0, x1, y1];
+        assert!(tile_in_bounds(TileCoord::new(0, 0, 0), world));
+        assert!(tile_in_bounds(TileCoord::new(14, 9379, 5929), world)); // Bucharest
+        assert!(!tile_in_bounds(TileCoord::new(14, 9900, 6000), world)); // Black Sea, far east
+        assert!(!tile_in_bounds(TileCoord::new(7, 0, 0), world));
+    }
 
     use rustile_mlt::MltTarget;
     use rustile_shortbread::Shortbread;

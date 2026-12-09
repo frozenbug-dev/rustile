@@ -97,7 +97,16 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
   - Merged layers skip the render-time size filter; after merging, connected line networks (lines sharing a vertex) shorter than the minimum and rings under it squared are dropped instead. Judging single lines was not enough: a piece between two junctions (where slip roads meet) cannot be joined and was dropped on its own. Before, every OSM way under 1 px was dropped first, which left gaps in roads at low zooms (a road is split into many short ways at bridges and tag changes).
   - With that, the Romania archive drops from 386.1 to 346.9 MB. z7 goes from 1385 to 254 KiB, z8 from 2668 to 698 KiB, z12 from 41.2 to 29.0 MB. The largest low-zoom tile is now 57 KiB (z10); every larger tile is a z14 tile of buildings and addresses. The build time is unchanged.
 - ⬜ Natural Earth for z0–6
-- ⬜ Diff harness against Planetiler's Shortbread output (decode both, compare features and attributes)
+- ✅ Diff harness against Planetiler's Shortbread output: `rustile diff A B` (and `mise run diff:romania`). Matching tiles feature by feature is not possible (clipping and merging differ), so it summarises each layer and compares the summaries: zoom range, features and vertices per zoom, geometry types, columns, and values with their counts and first zoom. Build with `--no-merge` for comparable counts.
+  - Fixed: features reaching past the bounds got tiles there (the Constanța–Poti ferry put about 740 z14 tiles in the Black Sea). Tiles outside the bounds are now skipped, as Planetiler does.
+  - Where we follow the spec and Planetiler's `shortbread.yml` does not: aerialway kind `rope-tow`, the `buildings.dummy` column, land zoom levels (farmland and residential from z10; park, grass and meadow from z11), `school` and `sports_centre` in `sites`, `path` from z13 in `streets` and z14 in `street_labels`, `river` as a water kind, empty strings for absent `surface`, `bicycle` and `horse`, and the `public_transport` kinds (Planetiler adds shelters, taxis and more).
+  - Judgement calls, where the spec is silent:
+    - `highway=service` polygons need `area=yes`. Planetiler also takes closed service ways, which are mostly parking-aisle loops.
+    - Closed `waterway=dam` and `man_made=pier` ways are polygons only. Planetiler also emits them as lines.
+    - The ocean uses simplified water polygons below z10. Planetiler uses full detail everywhere.
+    - Water labels start once the water body is about 32 px across. Planetiler puts nearly all of them at z14.
+    - `boundary_labels.way_area` is Web Mercator hectares, like `water_polygons.way_area` (the spec says Mercator for water and only "ha" for boundaries). Planetiler's is about half ours at Romania's latitude, i.e. true area.
+  - Left open: about 7% more `boundaries` lines at admin level 2 than Planetiler (vertices +4%; admin level 4 matches). Clipping produces fewer multipolygons than Planetiler's (Sutherland–Hodgman keeps one ring with zero-width bridges in the buffer instead of splitting); feature counts and vertices match.
 
 Romania results (Apple M5, `--format mlt`, web target, with ocean):
 
@@ -212,7 +221,7 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
   - `vertex_sort`: gzip grows by 0.9%, and it may reverse lines.
   - Shared dictionaries: 0.1% larger. GL JS 6.19 decodes them; 5.24 did not.
 - Where the bytes are: vertex streams. A dense z14 tile spends 51.5 of 54.5 KB of `buildings` on vertices, at about 2 bytes per vertex. The v1 wire format has no cheaper vertex encoding for the web target, so further gains need v2 (`unstable-v2`) or fewer vertices.
-- Feature counts that differ from Planetiler, for the diff harness (M2): `ferries` (2,067 vs 860), `sites` (32,589 vs 27,308 before merging), `water_polygons_labels` (3,156 vs 2,113).
+- Feature counts that differed from Planetiler (`ferries`, `sites`, `water_polygons_labels`) are explained by the diff harness (M2).
 
 ### M5 — Planet
 - Planet run, tuning, robustness (resumability, progress reporting)

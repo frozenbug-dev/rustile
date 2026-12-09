@@ -51,6 +51,16 @@ description = "Benchmark rustile against Planetiler on Romania in Docker (2 runs
 depends = ["data:romania", "data:water"]
 run = "bench/compare.sh romania 2"
 
+[tasks."diff:romania"]
+description = "Diff an unmerged rustile Romania build against Planetiler's (data/bench/, from bench:romania)"
+depends = ["data:romania", "data:water"]
+run = """
+mkdir -p data/bench
+cargo run --release -- build --osm data/in/romania.osm.pbf -o data/bench/romania-rustile-nomerge.pmtiles --no-merge \
+  --water-polygons data/in/water-polygons-split-3857 --simplified-water-polygons data/in/simplified-water-polygons-split-3857
+cargo run --release -- diff data/bench/romania-rustile-nomerge.pmtiles data/bench/romania-planetiler-mvt.pmtiles | tee data/bench/romania-diff.txt
+"""
+
 [tasks.serve]
 description = "Serve data/out/*.pmtiles with Martin on :3000 and the viewer on :8080"
 run = "mkdir -p data/out && docker compose up"

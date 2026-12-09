@@ -1,5 +1,6 @@
 //! `rustile`: an MLT-first vector tile generator.
 
+mod diff;
 mod inspect;
 mod merge;
 mod osm_source;
@@ -65,11 +66,25 @@ enum Command {
         /// Node store layout. `auto` picks `dense` for inputs above 10 GB.
         #[arg(long, value_enum, default_value_t = Nodes::Auto)]
         nodes: Nodes,
+        /// Do not merge features (for comparing feature counts with tools that do not merge).
+        #[arg(long)]
+        no_merge: bool,
     },
     /// Decode every tile of a .pmtiles archive (MLT or MVT) and print statistics.
     Inspect {
         /// Archive to inspect.
         path: PathBuf,
+    },
+    /// Compare two archives layer by layer: zoom ranges, feature counts, geometry types, columns
+    /// and their values. Build with `--no-merge` when the reference does not merge.
+    Diff {
+        /// Archive to check.
+        a: PathBuf,
+        /// Reference archive.
+        b: PathBuf,
+        /// Zoom at which values and geometry types are counted.
+        #[arg(long, default_value_t = 14)]
+        zoom: u8,
     },
 }
 
@@ -147,6 +162,7 @@ fn main() -> anyhow::Result<()> {
             store,
             sort_budget,
             nodes,
+            no_merge,
         } => {
             let target = match mlt_target {
                 Target::Web => MltTarget::Web,
@@ -182,7 +198,20 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Dense => Some(pipeline::NodeLayout::Dense),
                 },
             };
-            pipeline::build(&Shortbread, &config)
+            if no_merge {
+                pipeline::build(&pipeline::NoMerge(Shortbread), &config)
+            } else {
+                pipeline::build(&Shortbread, &config)
+            }
+        }
+        Command::Diff { a, b, zoom } => {
+            let report = diff::diff(&a, &b, zoom)?;
+            // Stdout is the command's output.
+            #[expect(clippy::print_stdout)]
+            {
+                print!("{report}");
+            }
+            Ok(())
         }
         Command::Inspect { path } => {
             let stats = inspect::inspect(&path)?;

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use pmtiles::{PmTilesReader, TileCoord, TileType};
-use rustile_mlt::mlt_core::{self, Decoder, Parser, geo_types};
+use rustile_mlt::mlt_core::{self, Decoder, Parser, TileLayer, geo_types};
 
 #[derive(Default)]
 struct ZoomStats {
@@ -37,11 +37,15 @@ pub(crate) struct Stats {
 const MAX_DECODED_BYTES: u32 = 1 << 30;
 const LARGEST: usize = 5;
 
-pub(crate) fn inspect(path: &Path) -> Result<Stats> {
+/// Decodes every tile of an archive (MLT or MVT) and calls `f` with its coordinates, raw
+/// (decompressed) bytes, the archive's tile type and the decoded layers.
+pub(crate) fn for_each_tile(
+    path: &Path,
+    mut f: impl FnMut(TileCoord, &[u8], TileType, &[TileLayer]) -> Result<()>,
+) -> Result<()> {
     let reader = PmTilesReader::new_with_path(path)
         .with_context(|| format!("opening {}", path.display()))?;
     let tile_type = reader.get_header().tile_type;
-    let mut stats = Stats::default();
     for entry in reader.entries() {
         let entry = entry?;
         for id in entry.iter_coords() {
@@ -49,12 +53,6 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
             let data = reader
                 .get_tile_decompressed(id)?
                 .with_context(|| format!("missing tile {coord:?}"))?;
-            let zoom = stats.zooms.entry(coord.z()).or_default();
-            zoom.tiles += 1;
-            zoom.bytes += data.len();
-            zoom.gzip_bytes += gzip_len(&data);
-            zoom.max_bytes = zoom.max_bytes.max(data.len());
-
             let layers = match tile_type {
                 TileType::Mlt => Parser::with_max_size(MAX_DECODED_BYTES)
                     .parse_layers(&data)?
@@ -66,33 +64,47 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
                 other => bail!("unsupported tile type {other:?}"),
             }
             .with_context(|| format!("decoding tile {}/{}/{}", coord.z(), coord.x(), coord.y()))?;
-            for layer in &layers {
-                *stats.layers.entry(layer.name().to_owned()).or_default() += layer.feature_count();
-            }
-            if tile_type == TileType::Mlt {
-                for (layer, bytes) in layers.iter().zip(mlt_layer_sizes(&data)) {
-                    *stats
-                        .layer_bytes
-                        .entry(layer.name().to_owned())
-                        .or_default() += bytes;
-                }
-            }
-            if stats.largest.len() < LARGEST || data.len() > stats.largest[LARGEST - 1].0 {
-                let per_layer = layers
-                    .iter()
-                    .map(|l| {
-                        let vertices = l.features().iter().map(|f| vertices(f.geometry())).sum();
-                        (l.name().to_owned(), l.feature_count(), vertices)
-                    })
-                    .collect();
-                stats
-                    .largest
-                    .push((data.len(), coord.z(), coord.x(), coord.y(), per_layer));
-                stats.largest.sort_by_key(|t| std::cmp::Reverse(t.0));
-                stats.largest.truncate(LARGEST);
-            }
+            f(coord, &data, tile_type, &layers)?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn inspect(path: &Path) -> Result<Stats> {
+    let mut stats = Stats::default();
+    for_each_tile(path, |coord, data, tile_type, layers| {
+        let zoom = stats.zooms.entry(coord.z()).or_default();
+        zoom.tiles += 1;
+        zoom.bytes += data.len();
+        zoom.gzip_bytes += gzip_len(data);
+        zoom.max_bytes = zoom.max_bytes.max(data.len());
+        for layer in layers {
+            *stats.layers.entry(layer.name().to_owned()).or_default() += layer.feature_count();
+        }
+        if tile_type == TileType::Mlt {
+            for (layer, bytes) in layers.iter().zip(mlt_layer_sizes(data)) {
+                *stats
+                    .layer_bytes
+                    .entry(layer.name().to_owned())
+                    .or_default() += bytes;
+            }
+        }
+        if stats.largest.len() < LARGEST || data.len() > stats.largest[LARGEST - 1].0 {
+            let per_layer = layers
+                .iter()
+                .map(|l| {
+                    let vertices = l.features().iter().map(|f| vertices(f.geometry())).sum();
+                    (l.name().to_owned(), l.feature_count(), vertices)
+                })
+                .collect();
+            stats
+                .largest
+                .push((data.len(), coord.z(), coord.x(), coord.y(), per_layer));
+            stats.largest.sort_by_key(|t| std::cmp::Reverse(t.0));
+            stats.largest.truncate(LARGEST);
+        }
+        Ok(())
+    })?;
     Ok(stats)
 }
 
@@ -123,7 +135,7 @@ fn gzip_len(data: &[u8]) -> usize {
     gz.finish().expect("writing to a Vec").len()
 }
 
-fn vertices(geometry: &geo_types::Geometry<i32>) -> usize {
+pub(crate) fn vertices(geometry: &geo_types::Geometry<i32>) -> usize {
     use geo_types::Geometry as G;
     let polygon = |p: &geo_types::Polygon<i32>| {
         p.exterior().0.len() + p.interiors().iter().map(|r| r.0.len()).sum::<usize>()
