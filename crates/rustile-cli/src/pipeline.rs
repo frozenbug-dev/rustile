@@ -262,7 +262,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let (tile_count, bytes) = encode_tiles(&store, &encoder, &mut sink)?;
+    let (tile_count, bytes) = encode_tiles(profile, &store, &encoder, &mut sink)?;
     sink.finish()?;
     info!(
         tiles = tile_count,
@@ -296,11 +296,13 @@ fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeSt
     })
 }
 
-/// Encodes every tile of `store` into `sink`. Returns the tile count and encoded bytes.
+/// Merges (see `Profile::merge`) and encodes every tile of `store` into `sink`. Returns the tile
+/// count and encoded bytes.
 ///
 /// A reader thread merges the sorted features into batches of tiles while the rayon pool
 /// decodes and encodes the previous batch; batches are written in order.
 fn encode_tiles(
+    profile: &impl Profile,
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
@@ -349,7 +351,10 @@ fn encode_tiles(
                         .features()
                         .map(rustile_core::decode_feature)
                         .collect::<Result<Vec<_>, _>>()?;
-                    Ok((features[0].tile, encoder.encode(&features)?))
+                    let tile = features[0].tile;
+                    let features =
+                        crate::merge::merge_tile(features, TOLERANCE, |l| profile.merge(l, tile.z));
+                    Ok((tile, encoder.encode(&features)?))
                 })
                 .collect::<Result<_>>()?;
             for (tile, data) in encoded {

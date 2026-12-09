@@ -8,7 +8,7 @@ mod source;
 mod tile;
 mod value;
 
-pub use codec::{DecodeError, decode_feature, encode_feature};
+pub use codec::{DecodeError, decode_feature, encode_attrs, encode_feature};
 pub use feature::{Attr, EmittedFeature, FeatureCollector, GeomKind, RenderedFeature, TileGeom};
 pub use profile::Profile;
 pub use schema::{ColId, ColumnDef, ColumnType, LayerId, LayerSchema};

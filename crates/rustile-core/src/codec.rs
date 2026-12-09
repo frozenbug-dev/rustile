@@ -65,8 +65,14 @@ pub fn encode_feature(feature: &RenderedFeature, out: &mut Vec<u8>) {
         }
     }
 
-    put_len(out, feature.attrs.len());
-    for (col, value) in feature.attrs.iter() {
+    encode_attrs(&feature.attrs, out);
+}
+
+/// Appends the encoding of `attrs`; equal attributes encode to equal bytes, so this also serves
+/// as a hashable key.
+pub fn encode_attrs(attrs: &[(ColId, Value)], out: &mut Vec<u8>) {
+    put_len(out, attrs.len());
+    for (col, value) in attrs {
         put_varint(out, u64::from(col.0));
         match value {
             Value::Bool(b) => out.push(if *b { BOOL_TRUE } else { BOOL_FALSE }),

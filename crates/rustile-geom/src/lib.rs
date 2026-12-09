@@ -5,6 +5,7 @@
 
 mod clip;
 mod measure;
+mod merge;
 mod simplify;
 
 use rustile_core::{TileCoord, TileGeom, WorldPoint};
@@ -13,6 +14,7 @@ pub use clip::{clip_line, clip_ring};
 pub use measure::{
     WORLD_METERS, line_length, point_in_ring, point_on_surface, polygons_area, ring_signed_area,
 };
+pub use merge::{merge_lines, union_polygons};
 pub use simplify::simplify;
 
 /// A ring of world points; may be open or closed.

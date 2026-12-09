@@ -1319,6 +1319,7 @@ version = "0.1.0"
 name = "rustile-geom"
 version = "0.1.0"
 dependencies = [
+ "i_overlay",
  "rustile-core",
 ]
 

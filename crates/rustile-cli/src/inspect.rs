@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use pmtiles::{PmTilesReader, TileCoord, TileType};
-use rustile_mlt::mlt_core::{self, Decoder, Parser};
+use rustile_mlt::mlt_core::{self, Decoder, Parser, geo_types};
 
 #[derive(Default)]
 struct ZoomStats {
@@ -15,15 +15,15 @@ struct ZoomStats {
 }
 
 /// Decoded statistics of an archive.
-/// `(bytes, z, x, y, features per layer)`.
-type LargeTile = (usize, u8, u32, u32, Vec<(String, usize)>);
+/// `(bytes, z, x, y, (layer, features, vertices) per layer)`.
+type LargeTile = (usize, u8, u32, u32, Vec<(String, usize, usize)>);
 
 #[derive(Default)]
 pub(crate) struct Stats {
     zooms: BTreeMap<u8, ZoomStats>,
     /// Feature count per layer name.
     pub(crate) layers: BTreeMap<String, usize>,
-    /// The largest tiles: `(bytes, z, x, y, features per layer)`.
+    /// The largest tiles.
     largest: Vec<LargeTile>,
 }
 
@@ -65,7 +65,10 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
             if stats.largest.len() < LARGEST || data.len() > stats.largest[LARGEST - 1].0 {
                 let per_layer = layers
                     .iter()
-                    .map(|l| (l.name().to_owned(), l.feature_count()))
+                    .map(|l| {
+                        let vertices = l.features().iter().map(|f| vertices(f.geometry())).sum();
+                        (l.name().to_owned(), l.feature_count(), vertices)
+                    })
                     .collect();
                 stats
                     .largest
@@ -76,6 +79,22 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
         }
     }
     Ok(stats)
+}
+
+fn vertices(geometry: &geo_types::Geometry<i32>) -> usize {
+    use geo_types::Geometry as G;
+    let polygon = |p: &geo_types::Polygon<i32>| {
+        p.exterior().0.len() + p.interiors().iter().map(|r| r.0.len()).sum::<usize>()
+    };
+    match geometry {
+        G::Point(_) => 1,
+        G::MultiPoint(p) => p.0.len(),
+        G::LineString(l) => l.0.len(),
+        G::MultiLineString(l) => l.0.iter().map(|l| l.0.len()).sum(),
+        G::Polygon(p) => polygon(p),
+        G::MultiPolygon(p) => p.0.iter().map(polygon).sum(),
+        _ => 0,
+    }
 }
 
 pub(crate) fn print(path: &Path, stats: &Stats) {
@@ -95,14 +114,14 @@ pub(crate) fn print(path: &Path, stats: &Stats) {
     for (name, count) in &stats.layers {
         let _ = writeln!(out, " {name:<18} {count:>9}");
     }
-    out += "\n largest tiles\n";
+    out += "\n largest tiles (top layers by vertices: features f / vertices v)\n";
     for (bytes, z, x, y, layers) in &stats.largest {
         let mut layers = layers.clone();
-        layers.sort_by_key(|l| std::cmp::Reverse(l.1));
+        layers.sort_by_key(|l| std::cmp::Reverse(l.2));
         let top: Vec<String> = layers
             .iter()
             .take(4)
-            .map(|(n, c)| format!("{n}={c}"))
+            .map(|(n, f, v)| format!("{n}={f}f/{v}v"))
             .collect();
         let _ = writeln!(
             out,

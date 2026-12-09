@@ -223,6 +223,30 @@ impl Profile for Shortbread {
         }
     }
 
+    /// Below z14, merge features whose attributes repeat a lot: areas by kind, line networks.
+    /// Not `water_polygons` (`way_area` differs per feature), labels and points.
+    fn merge(&self, layer: LayerId, zoom: u8) -> bool {
+        zoom < 14
+            && [
+                ocean::ID,
+                land::ID,
+                sites::ID,
+                water_lines::ID,
+                dam_lines::ID,
+                dam_polygons::ID,
+                pier_lines::ID,
+                pier_polygons::ID,
+                boundaries::ID,
+                street_polygons::ID,
+                streets::ID,
+                street_labels::ID,
+                bridges::ID,
+                aerialways::ID,
+                ferries::ID,
+            ]
+            .contains(&layer)
+    }
+
     fn process(&self, f: &SourceFeature<'_>, out: &mut FeatureCollector) {
         match f.source {
             "simplified_water_polygons" => {

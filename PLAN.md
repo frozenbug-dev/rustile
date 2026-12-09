@@ -88,7 +88,12 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
 - ✅ Simplification, clip buffer, min-size filter, point-on-surface for area labels
 - ✅ `rustile inspect` prints stats per zoom and per layer, plus the largest tiles
 - ✅ Viewer style covers ocean, sites, boundaries, piers, dams, ferries, aerialways and labels
-- ⬜ Line and polygon merging at low zooms. The largest Romania tile is 7/72/45 at 510 KiB, holding 2.7k unmerged `land` polygons
+- ✅ Line and polygon merging below z14, chosen per layer by `Profile::merge`. Features with equal attributes are grouped per tile.
+  - Lines are joined head to tail, never reversed (oneway streets, river flow), only where exactly two ends meet, then re-simplified.
+  - Polygons are unioned with `i_overlay` (non-zero fill), which drops shared edges.
+  - Romania: the archive drops from 409.9 to 386.1 MB, and z7–z13 totals drop 10–17%. The largest tile, 7/72/45, goes from 510 to 431 KiB: `land` falls from 2,707 features / 249k vertices to 1 / 211k. The build still takes about 7 s.
+  - Planetiler's shortbread.yml does no merging. Its 7/72/45 is 659 KiB (MVT).
+  - Still open: a coarser low-zoom tolerance for area layers. `land` vertices still dominate z7–z9.
 - ⬜ Natural Earth for z0–6
 - ⬜ Diff harness against Planetiler's Shortbread output (decode both, compare features and attributes)
 
@@ -186,7 +191,7 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
 - **RAM:**
   - Heap: about 8–12 GB, mostly kept relations, the member way index and `MemberIndex`, plus 2 × 256 MiB of sort chunks and the encode batches.
   - The node store should fit in the page cache for pass 2's random lookups. That means about 128 GB of RAM for full speed; less works but page faults slow pass 2.
-- **Time:** Romania's 10 s on 4 vCPUs × 270 ≈ 45 min of 4-vCPU work. That is about 6–10 min of CPU on 32 vCPUs. Add the reads (2 × 90 GB) and the spill traffic (2 × 190 GB) on NVMe: **an estimated 15–25 min on 32 vCPUs, 128 GB RAM and NVMe.** Low-zoom tiles without line and polygon merging (an open M2 item) may be large and slow to encode.
+- **Time:** Romania's 10 s on 4 vCPUs × 270 ≈ 45 min of 4-vCPU work. That is about 6–10 min of CPU on 32 vCPUs. Add the reads (2 × 90 GB) and the spill traffic (2 × 190 GB) on NVMe: **an estimated 15–25 min on 32 vCPUs, 128 GB RAM and NVMe.**
 
 ### M4 — MLT optimization
 - Encoder profiles exposed (`--mlt-target web|native|min-size|diffable`)

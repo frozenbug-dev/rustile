@@ -1,6 +1,7 @@
 //! `rustile`: an MLT-first vector tile generator.
 
 mod inspect;
+mod merge;
 mod osm_source;
 mod pipeline;
 
