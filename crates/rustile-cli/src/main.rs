@@ -61,6 +61,9 @@ enum Command {
         /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this.
         #[arg(long, default_value_t = 256)]
         sort_budget: usize,
+        /// Node store layout. `auto` picks `dense` for inputs above 10 GB.
+        #[arg(long, value_enum, default_value_t = Nodes::Auto)]
+        nodes: Nodes,
     },
     /// Decode every tile of a .pmtiles archive (MLT or MVT) and print statistics.
     Inspect {
@@ -73,6 +76,15 @@ enum Command {
 enum Format {
     Mlt,
     Mvt,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Nodes {
+    Auto,
+    /// Sorted arrays on the heap (16 bytes per node): extracts.
+    Sorted,
+    /// A memory-mapped array indexed by node id (8 bytes per id, sparse file): the planet.
+    Dense,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -133,6 +145,7 @@ fn main() -> anyhow::Result<()> {
             tmp_dir,
             store,
             sort_budget,
+            nodes,
         } => {
             let target = match mlt_target {
                 Target::Web => MltTarget::Web,
@@ -161,6 +174,11 @@ fn main() -> anyhow::Result<()> {
                         budget: sort_budget << 20,
                     },
                     Store::Fjall => Backend::Fjall,
+                },
+                nodes: match nodes {
+                    Nodes::Auto => None,
+                    Nodes::Sorted => Some(pipeline::NodeLayout::Sorted),
+                    Nodes::Dense => Some(pipeline::NodeLayout::Dense),
                 },
             };
             pipeline::build(&Shortbread, &config)

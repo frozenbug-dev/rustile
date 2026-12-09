@@ -108,9 +108,11 @@ Breakdown: pass 1 (nodes and relations) 2.9 s, pass 2 (ways) 3.3 s, relations 0.
 - ✅ External sort with disk spill (`rustile-sort`, `--store spill`, `--sort-budget` in MiB)
 - ✅ Benchmark harness: `mise run bench:romania` (`bench/compare.sh`) runs rustile and Planetiler in the same Docker VM and writes results to `data/bench/`
 - ✅ mimalloc as the global allocator
-- ⬜ Memory-mapped node store for the planet: a dense array by node id. Not for extracts, whose ids are spread over the whole id space.
-- ⬜ Spill large relation member ways (`MemberWay`) for the planet
-- ⬜ Overlap tile encoding with reading the sorted runs (a reader thread and a bounded channel)
+- ✅ Memory-mapped dense node store (`--nodes dense`; `auto` picks it for inputs above 10 GB). Tested only on Monaco so far: on an extract it touches most pages of the sparse file.
+- ✅ Relation member ways kept as node ids in a memory-mapped temp file and resolved in pass 3, instead of coordinates on the heap
+- ✅ Tile encoding overlaps with reading the sorted runs (a reader thread and a channel of one batch)
+- ⬜ Flatten `MemberIndex` (way → relations) into sorted arrays; it is a `HashMap` of `Vec`s, several GB on the planet
+- ⬜ A planet run on a server, to validate the projection below
 - **Done when** a Romania build beats Planetiler (Shortbread, same machine) on wall time and peak RSS ✅, and we have a projection for the full planet
 
 Baseline, 2026-12-09. Romania, Shortbread with the ocean, the same bounds (`--bounds 20.24181,43.612466,30.27896,48.269483`, Planetiler's bounds from the PBF header). Planetiler 0.10.3-SNAPSHOT (image `latest`, 26.04) runs its bundled `shortbread.yml`. Both run in the Docker VM (4 CPUs, 8 GB) with temp and output files inside the container; peak RSS is sampled from `/proc/<pid>/status` VmHWM.
@@ -164,6 +166,27 @@ Natively on the Apple M5 (10 cores), rustile takes 11.6 s for MLT and 15.3 s for
 | Planetiler MVT | 38.3 s | 2.15 GiB | 4.1 GiB | 410 MiB |
 
 fjall stays available as `--store fjall`. It may suit the persistent store for M6 diff updates.
+
+**Step 3, the planet path (2026-12-09).** Dense node store, member ways on disk, encoding overlapped with reading. Romania stays byte-identical. Native M5: 5.2–6.6 s. Same VM as above:
+
+| | wall time | peak RSS | archive |
+|---|---|---|---|
+| rustile MLT | 10.2 s | 1.39 GiB | 390 MiB |
+| Planetiler MLT | 52.7 s | 2.23 GiB | 348 MiB |
+| rustile MVT | 15.6 s | 1.52 GiB | 367 MiB |
+| Planetiler MVT | 38.3 s | 2.22 GiB | 410 MiB |
+
+**Planet projection.** Not run yet: this machine has 32 GB of free disk.
+- **Input:** the planet PBF is about 90 GB, roughly 270× Romania: about 10B nodes, 1.1B ways, 13M relations.
+- **Temp disk:**
+  - Sorted features: about 700 MiB × 270 ≈ 190 GB, in about 740 runs of 256 MiB. The k-way merge uses 1 MiB of buffer per run.
+  - Dense node store: about 110 GB of sparse file, mostly touched.
+  - Member way ids: a few GB.
+  - Total: about 300 GB plus the archive.
+- **RAM:**
+  - Heap: about 8–12 GB, mostly kept relations, the member way index and `MemberIndex`, plus 2 × 256 MiB of sort chunks and the encode batches.
+  - The node store should fit in the page cache for pass 2's random lookups. That means about 128 GB of RAM for full speed; less works but page faults slow pass 2.
+- **Time:** Romania's 10 s on 4 vCPUs × 270 ≈ 45 min of 4-vCPU work. That is about 6–10 min of CPU on 32 vCPUs. Add the reads (2 × 90 GB) and the spill traffic (2 × 190 GB) on NVMe: **an estimated 15–25 min on 32 vCPUs, 128 GB RAM and NVMe.** Low-zoom tiles without line and polygon merging (an open M2 item) may be large and slow to encode.
 
 ### M4 — MLT optimization
 - Encoder profiles exposed (`--mlt-target web|native|min-size|diffable`)

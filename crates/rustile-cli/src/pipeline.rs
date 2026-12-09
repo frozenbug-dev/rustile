@@ -13,7 +13,8 @@ use rustile_core::{
 };
 use rustile_geom::{RenderOptions, WorldGeom, render};
 use rustile_mlt::{TileEncoder, TileFormat};
-use rustile_sort::{Backend, FeatureStore, Writer};
+use rustile_osm::NodeStoreKind;
+use rustile_sort::{Backend, FeatureStore, Tile, Writer};
 use tracing::info;
 
 /// Settings of one build.
@@ -36,7 +37,19 @@ pub(crate) struct BuildConfig {
     pub(crate) tmp_dir: Option<PathBuf>,
     /// How rendered features are sorted.
     pub(crate) store: Backend,
+    /// Node store layout; `None` picks one from the input size.
+    pub(crate) nodes: Option<NodeLayout>,
 }
+
+/// Node store layout (see `rustile_osm::NodeStoreKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeLayout {
+    Sorted,
+    Dense,
+}
+
+/// Inputs above this size use the dense node store.
+const DENSE_NODES_ABOVE: u64 = 10 << 30;
 
 /// Simplification tolerance, buffer and minimum feature size, in tile units
 /// (1 px of a 256 px tile = 16 units at extent 4096).
@@ -48,8 +61,9 @@ const MIN_SIZE_PX: f64 = 1.0;
 const MIN_SIZE_PX_AT_MAX_ZOOM: f64 = 0.0625;
 
 /// Tiles encoded per parallel batch, and the encoded feature bytes after which a batch is cut.
-const TILE_BATCH: usize = 8192;
-const BATCH_BYTES: usize = 256 << 20;
+/// Up to three batches are alive at once: being read, queued, being encoded.
+const TILE_BATCH: usize = 4096;
+const BATCH_BYTES: usize = 64 << 20;
 
 type Attrs = Arc<[(ColId, Value)]>;
 
@@ -202,7 +216,14 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
 
     let header_bounds = rustile_osm::header_bounds(&config.osm)
         .with_context(|| format!("reading the header of {}", config.osm.display()))?;
-    let node_bounds = crate::osm_source::read(&config.osm, &renderer, &store)?;
+    let node_store = node_store_kind(config, &tmp)?;
+    let node_bounds = crate::osm_source::read(
+        &config.osm,
+        &renderer,
+        &store,
+        &node_store,
+        &tmp.join("osm"),
+    )?;
     let bounds = config
         .bounds
         .or(header_bounds)
@@ -241,35 +262,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let mut bytes = 0usize;
-    let mut tile_count = 0usize;
-    let mut tiles = store.tiles()?.peekable();
-    while tiles.peek().is_some() {
-        // A batch of tiles, decoded and encoded in parallel, then written in order.
-        let mut batch = Vec::with_capacity(TILE_BATCH);
-        let mut batch_bytes = 0usize;
-        while batch.len() < TILE_BATCH && batch_bytes < BATCH_BYTES {
-            let Some(tile) = tiles.next() else { break };
-            let tile = tile?;
-            batch_bytes += tile.bytes();
-            batch.push(tile);
-        }
-        let encoded: Vec<(TileCoord, Vec<u8>)> = batch
-            .par_iter()
-            .map(|tile| {
-                let features = tile
-                    .features()
-                    .map(rustile_core::decode_feature)
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((features[0].tile, encoder.encode(&features)?))
-            })
-            .collect::<Result<_>>()?;
-        for (tile, data) in encoded {
-            bytes += data.len();
-            sink.add(tile, &data)?;
-        }
-        tile_count += batch.len();
-    }
+    let (tile_count, bytes) = encode_tiles(&store, &encoder, &mut sink)?;
     sink.finish()?;
     info!(
         tiles = tile_count,
@@ -286,6 +279,88 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         "done"
     );
     Ok(())
+}
+
+/// Picks the node store layout: as configured, else dense for inputs above
+/// [`DENSE_NODES_ABOVE`].
+fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeStoreKind> {
+    let layout = match config.nodes {
+        Some(layout) => layout,
+        None if std::fs::metadata(&config.osm)?.len() > DENSE_NODES_ABOVE => NodeLayout::Dense,
+        None => NodeLayout::Sorted,
+    };
+    info!(?layout, "node store");
+    Ok(match layout {
+        NodeLayout::Sorted => NodeStoreKind::Sorted,
+        NodeLayout::Dense => NodeStoreKind::Dense(tmp.join("nodes")),
+    })
+}
+
+/// Encodes every tile of `store` into `sink`. Returns the tile count and encoded bytes.
+///
+/// A reader thread merges the sorted features into batches of tiles while the rayon pool
+/// decodes and encodes the previous batch; batches are written in order.
+fn encode_tiles(
+    store: &FeatureStore,
+    encoder: &TileEncoder<'_>,
+    sink: &mut PmTilesSink,
+) -> Result<(usize, usize)> {
+    let mut bytes = 0usize;
+    let mut tile_count = 0usize;
+    std::thread::scope(|scope| -> Result<()> {
+        let (send, batches) = std::sync::mpsc::sync_channel::<Result<Vec<Tile>>>(1);
+        scope.spawn(|| {
+            let send = send;
+            let mut tiles = match store.tiles() {
+                Ok(tiles) => tiles,
+                Err(e) => {
+                    let _ = send.send(Err(e.into()));
+                    return;
+                }
+            };
+            loop {
+                let mut batch = Vec::with_capacity(TILE_BATCH);
+                let mut batch_bytes = 0usize;
+                while batch.len() < TILE_BATCH && batch_bytes < BATCH_BYTES {
+                    match tiles.next() {
+                        Some(Ok(tile)) => {
+                            batch_bytes += tile.bytes();
+                            batch.push(tile);
+                        }
+                        Some(Err(e)) => {
+                            let _ = send.send(Err(e.into()));
+                            return;
+                        }
+                        None => break,
+                    }
+                }
+                // Stop when the batch is empty or the receiver gave up after an error.
+                if batch.is_empty() || send.send(Ok(batch)).is_err() {
+                    return;
+                }
+            }
+        });
+        for batch in batches {
+            let batch = batch?;
+            let encoded: Vec<(TileCoord, Vec<u8>)> = batch
+                .par_iter()
+                .map(|tile| {
+                    let features = tile
+                        .features()
+                        .map(rustile_core::decode_feature)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok((features[0].tile, encoder.encode(&features)?))
+                })
+                .collect::<Result<_>>()?;
+            for (tile, data) in encoded {
+                bytes += data.len();
+                sink.add(tile, &data)?;
+            }
+            tile_count += batch.len();
+        }
+        Ok(())
+    })?;
+    Ok((tile_count, bytes))
 }
 
 #[cfg(test)]
@@ -325,6 +400,7 @@ mod tests {
                 bounds: None,
                 tmp_dir: None,
                 store: Backend::Spill { budget: 1 << 20 },
+                nodes: None,
             };
             build(&Shortbread, &config).unwrap();
             layers.push(crate::inspect::inspect(&output).unwrap().layers);

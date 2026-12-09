@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rustile_core::lon_lat_to_world;
+
 use super::*;
 
 /// Reads the Monaco extract when present (`mise run data:monaco`).
@@ -12,6 +14,7 @@ fn reads_monaco_when_available() {
     }
     let pass1 = read_nodes_and_relations(
         &path,
+        &NodeStoreKind::Sorted,
         Vec::new,
         |n, out: &mut Vec<i64>| out.push(n.id),
         |out| out,
@@ -63,7 +66,7 @@ fn node_store_merges_unsorted_or_overlapping_chunks() {
         vec![chunk(&[3, 1]), chunk(&[2, 6, 5])],
         vec![chunk(&[1, 5]), chunk(&[2, 3, 6])],
     ] {
-        let store = NodeStore::from_chunks(chunks);
+        let store = NodeStore::sorted(chunks, None);
         assert_eq!(store.len(), 5);
         for id in [1, 2, 3, 5, 6] {
             let p = store.get(id).unwrap();
@@ -73,4 +76,40 @@ fn node_store_merges_unsorted_or_overlapping_chunks() {
             assert!(store.get(id).is_none());
         }
     }
+}
+
+#[test]
+fn dense_store_matches_sorted_on_monaco() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
+    if !path.exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rustile-dense-{}", std::process::id()));
+    let read = |kind: &NodeStoreKind| {
+        read_nodes_and_relations(&path, kind, || (), |_, ()| {}, |()| (), |_| false).unwrap()
+    };
+    let sorted = read(&NodeStoreKind::Sorted).nodes;
+    let dense = read(&NodeStoreKind::Dense(dir.clone())).nodes;
+    assert_eq!(sorted.len(), dense.len());
+    assert_eq!(sorted.bounds(), dense.bounds());
+    let ids = read_ways(
+        &path,
+        Vec::new,
+        |w, out: &mut Vec<i64>| {
+            if let OsmGeometry::Way { refs } = w.geometry {
+                out.extend_from_slice(refs);
+            }
+        },
+        |out| out,
+    )
+    .unwrap();
+    let mut checked = 0;
+    for id in ids.iter().flatten().copied().chain([0, 1, -5, i64::MAX]) {
+        assert_eq!(sorted.get(id), dense.get(id), "node {id}");
+        checked += 1;
+    }
+    assert!(checked > 10_000);
+    drop(dense);
+    assert!(!dir.join("nodes.bin").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

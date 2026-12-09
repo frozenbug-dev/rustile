@@ -48,6 +48,7 @@ rustile-sources = { path = "crates/rustile-sources" }
 mlt-core = "0.26"
 pmtiles = { version = "0.28", default-features = false, features = ["write"] }
 fjall = "3.1.13"
+memmap2 = "0.9"
 mimalloc = { version = "0.1", default-features = false }
 osmpbf = "0.3"
 rayon = "1"

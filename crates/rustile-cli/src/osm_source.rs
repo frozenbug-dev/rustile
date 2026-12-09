@@ -15,8 +15,9 @@ use rustile_geom::{
     Polygon, WORLD_METERS, WorldGeom, line_length, point_on_surface, polygons_area,
 };
 use rustile_osm::{
-    MemberKind, MemberWay, NodeStore, OsmElement, OsmGeometry, OsmRelation, assemble_multipolygon,
-    read_nodes_and_relations, read_ways,
+    MemberBuf, MemberKind, MemberWay, MemberWays, MemberWaysWriter, NodeStore, NodeStoreKind,
+    OsmElement, OsmGeometry, OsmRelation, assemble_multipolygon, read_nodes_and_relations,
+    read_ways,
 };
 use tracing::info;
 
@@ -30,10 +31,13 @@ pub(crate) fn read<P: Profile>(
     path: &Path,
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
+    node_store: &NodeStoreKind,
+    tmp_dir: &Path,
 ) -> Result<Option<[f64; 4]>> {
     let t = Instant::now();
     let pass1 = read_nodes_and_relations(
         path,
+        node_store,
         || store.writer(),
         |n, out| process_node(renderer, n, out),
         drop,
@@ -53,16 +57,20 @@ pub(crate) fn read<P: Profile>(
     let t = Instant::now();
     let before = store.len();
     let index = MemberIndex::new(&relations);
+    let member_writer = MemberWaysWriter::create(tmp_dir)
+        .with_context(|| format!("creating member way storage in {}", tmp_dir.display()))?;
     let blocks = read_ways(
         path,
-        || (store.writer(), Vec::new()),
+        || (store.writer(), MemberBuf::default()),
         |w, (out, members)| process_way(renderer, w, &nodes, &index, &relations, out, members),
-        |(_, members)| members,
+        |(_, members)| member_writer.append(&members),
     )
     .with_context(|| format!("reading ways from {}", path.display()))?;
-    let bounds = nodes.bounds();
-    drop(nodes);
-    let members: HashMap<i64, MemberWay> = blocks.into_iter().flatten().collect();
+    blocks
+        .into_iter()
+        .collect::<std::io::Result<()>>()
+        .context("writing member ways")?;
+    let members = member_writer.finish().context("mapping member ways")?;
     info!(features = store.len() - before, member_ways = members.len(), elapsed = ?t.elapsed(), "pass 2: ways");
 
     let t = Instant::now();
@@ -72,11 +80,11 @@ pub(crate) fn read<P: Profile>(
         .filter(|r| is_area_relation(r))
         .for_each_init(
             || store.writer(),
-            |out, rel| process_relation(renderer, rel, &members, out),
+            |out, rel| process_relation(renderer, rel, &members, &nodes, out),
         );
     info!(features = store.len() - before, elapsed = ?t.elapsed(), "pass 3: relations");
 
-    Ok(bounds)
+    Ok(nodes.bounds())
 }
 
 fn is_area_relation(rel: &OsmRelation) -> bool {
@@ -125,7 +133,7 @@ fn process_way<P: Profile>(
     index: &MemberIndex,
     relations: &[OsmRelation],
     out: &mut Writer<'_>,
-    members: &mut Vec<(i64, MemberWay)>,
+    members: &mut MemberBuf,
 ) {
     let OsmGeometry::Way { refs } = way.geometry else {
         return;
@@ -172,28 +180,23 @@ fn process_way<P: Profile>(
         .into_iter()
         .flatten()
         .any(|&(r, _)| is_area_relation(&relations[r as usize]));
-    if is_area_member && let (Some(&first), Some(&last)) = (refs.first(), refs.last()) {
-        members.push((
-            way.id,
-            MemberWay {
-                first,
-                last,
-                coords: geometry.points().clone(),
-            },
-        ));
+    if is_area_member && !refs.is_empty() {
+        members.push(way.id, refs);
     }
 }
 
 fn process_relation<P: Profile>(
     renderer: &Renderer<'_, P>,
     rel: &OsmRelation,
-    members: &HashMap<i64, MemberWay>,
+    members: &MemberWays,
+    nodes: &NodeStore,
     out: &mut Writer<'_>,
 ) {
     let tags: Vec<(&str, &str)> = rel.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
     let geometry = RelationGeometry {
         rel,
         members,
+        nodes,
         polygons: OnceCell::new(),
     };
     let source = SourceFeature {
@@ -274,20 +277,29 @@ impl Geometry for WayGeometry<'_> {
 
 struct RelationGeometry<'a> {
     rel: &'a OsmRelation,
-    members: &'a HashMap<i64, MemberWay>,
+    members: &'a MemberWays,
+    nodes: &'a NodeStore,
     polygons: OnceCell<Vec<Polygon>>,
 }
 
 impl RelationGeometry<'_> {
     fn polygons(&self) -> &Vec<Polygon> {
         self.polygons.get_or_init(|| {
-            let ways: Vec<&MemberWay> = self
+            let ways: Vec<MemberWay> = self
                 .rel
                 .members
                 .iter()
                 .filter(|m| m.kind == MemberKind::Way)
-                .filter_map(|m| self.members.get(&m.id))
+                .filter_map(|m| {
+                    let refs: Vec<i64> = self.members.get(m.id)?.collect();
+                    Some(MemberWay {
+                        first: *refs.first()?,
+                        last: *refs.last()?,
+                        coords: refs.iter().filter_map(|&id| self.nodes.get(id)).collect(),
+                    })
+                })
                 .collect();
+            let ways: Vec<&MemberWay> = ways.iter().collect();
             assemble_multipolygon(&ways)
         })
     }
