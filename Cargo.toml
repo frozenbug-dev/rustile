@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/rustile-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+# Pedantic lints that are noisy for numeric/geometry-heavy code:
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+must_use_candidate = "allow"
+many_single_char_names = "allow"
+
+[workspace.dependencies]
+rustile-core = { path = "crates/rustile-core" }
+rustile-geom = { path = "crates/rustile-geom" }
+rustile-osm = { path = "crates/rustile-osm" }
+rustile-sort = { path = "crates/rustile-sort" }
+rustile-mlt = { path = "crates/rustile-mlt" }
+rustile-archive = { path = "crates/rustile-archive" }
+rustile-shortbread = { path = "crates/rustile-shortbread" }
+
+mlt-core = "0.26"
+pmtiles = { version = "0.28", default-features = false, features = ["write"] }
+osmpbf = "0.3"
+rayon = "1"
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.profiling]
+inherits = "release"
+debug = true

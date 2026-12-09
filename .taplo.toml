@@ -1,0 +1,8 @@
+include = ["**/*.toml"]
+exclude = ["target/**", "mise.lock"]
+
+[formatting]
+align_comments = true
+column_width = 100
+array_auto_collapse = true
+reorder_keys = false

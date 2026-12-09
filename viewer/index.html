@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rustile viewer</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
+  <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+  <style>
+    html, body, #map { margin: 0; height: 100%; }
+    body { background: #f2efe9; font: 13px system-ui, sans-serif; }
+    #panel {
+      position: absolute; top: 10px; left: 10px; z-index: 1; padding: 8px 10px;
+      background: #fffe; border-radius: 6px; box-shadow: 0 1px 4px #0003;
+    }
+    #panel select { font: inherit; }
+    #info { margin-top: 4px; color: #555; }
+  </style>
+</head>
+<body>
+<div id="panel">
+  <label>Source <select id="source"></select></label>
+  <div id="info"></div>
+</div>
+<div id="map"></div>
+<script>
+  // Martin (compose.yaml) serves every archive in data/out/ as a source named after the file.
+  const MARTIN = `${location.protocol}//${location.hostname}:3000`;
+  const params = new URLSearchParams(location.search);
+
+  const lineColor = ['match', ['get', 'kind'],
+    ['motorway', 'trunk'], '#e892a2', 'primary', '#fcd6a4', ['secondary', 'tertiary'], '#f7fabf',
+    ['rail', 'narrow_gauge', 'tram', 'light_rail', 'subway', 'funicular', 'monorail'], '#707070',
+    ['footway', 'path', 'steps', 'cycleway', 'track', 'pedestrian'], '#c88', '#ffffff'];
+  // Zoom must be the top-level input, so the casing gets its own expression (`extra` px wider).
+  const lineWidth = (extra = 0) => ['interpolate', ['exponential', 1.6], ['zoom'],
+    5, ['+', extra, ['match', ['get', 'kind'], ['motorway', 'trunk'], 1, 0.3]],
+    14, ['+', extra, ['match', ['get', 'kind'], ['motorway', 'trunk', 'primary'], 8,
+      ['secondary', 'tertiary'], 6, ['footway', 'path', 'steps', 'cycleway'], 1.2, 4]]];
+
+  function style(source, encoding) {
+    return {
+      version: 8,
+      sources: { sb: { type: 'vector', url: `${MARTIN}/${source}`, encoding } },
+      layers: [
+        { id: 'bg', type: 'background', paint: { 'background-color': '#f2efe9' } },
+        { id: 'land', type: 'fill', source: 'sb', 'source-layer': 'land', paint: {
+          'fill-color': ['match', ['get', 'kind'],
+            ['forest', 'park', 'garden', 'grass', 'meadow', 'village_green', 'recreation_ground',
+             'golf_course', 'cemetery', 'grave_yard', 'scrub', 'heath', 'playground'], '#cdebb0',
+            ['residential'], '#e0dfdf', ['industrial', 'railway', 'garages'], '#ebdbe8',
+            ['commercial', 'retail'], '#f2dad9', ['beach', 'sand'], '#fff1ba', '#e8e4d8'] } },
+        { id: 'water', type: 'fill', source: 'sb', 'source-layer': 'water_polygons',
+          paint: { 'fill-color': '#aad3df' } },
+        { id: 'water-lines', type: 'line', source: 'sb', 'source-layer': 'water_lines',
+          paint: { 'line-color': '#aad3df', 'line-width': 1.5 } },
+        { id: 'buildings', type: 'fill', source: 'sb', 'source-layer': 'buildings',
+          paint: { 'fill-color': '#d9d0c9', 'fill-outline-color': '#c4b6ab' } },
+        { id: 'street-casing', type: 'line', source: 'sb', 'source-layer': 'streets',
+          filter: ['!', ['get', 'rail']],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#bbb', 'line-width': lineWidth(1.5) } },
+        { id: 'streets', type: 'line', source: 'sb', 'source-layer': 'streets',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': lineColor, 'line-width': lineWidth() } },
+        { id: 'pois', type: 'circle', source: 'sb', 'source-layer': 'pois',
+          paint: { 'circle-radius': 3, 'circle-color': '#734a08', 'circle-stroke-color': '#fff',
+                   'circle-stroke-width': 1 } },
+        { id: 'places', type: 'circle', source: 'sb', 'source-layer': 'place_labels',
+          paint: { 'circle-radius': 4, 'circle-color': '#333' } },
+      ],
+    };
+  }
+
+  const select = document.getElementById('source');
+  const info = document.getElementById('info');
+  let map;
+
+  async function load(id, entry) {
+    const encoding = entry.content_type === 'application/vnd.maplibre-tile' ? 'mlt' : 'mvt';
+    info.textContent = `${encoding.toUpperCase()} · ${entry.content_type}`;
+    const s = style(id, encoding);
+    const tj = await (await fetch(`${MARTIN}/${id}`)).json();
+    map = new maplibregl.Map({
+      container: 'map', style: s, hash: true,
+      center: tj.center ? [tj.center[0], tj.center[1]] : [0, 0], zoom: tj.center?.[2] ?? 2,
+    });
+    map.addControl(new maplibregl.NavigationControl());
+    map.showTileBoundaries = params.has('tiles');
+    map.on('click', (e) => {
+      const f = map.queryRenderedFeatures(e.point)[0];
+      if (f) console.log(f.sourceLayer, f.properties);
+    });
+  }
+
+  (async () => {
+    const catalog = (await (await fetch(`${MARTIN}/catalog`)).json()).tiles;
+    for (const id of Object.keys(catalog)) select.add(new Option(id, id));
+    const initial = params.get('source') ?? Object.keys(catalog)[0];
+    select.value = initial;
+    // Full reload: swapping the style in place can keep tiles of the previous source.
+    select.onchange = () => { location.search = `?source=${encodeURIComponent(select.value)}`; };
+    await load(initial, catalog[initial]);
+  })();
+</script>
+</body>
+</html>

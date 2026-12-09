@@ -1,0 +1,29 @@
+[package]
+name = "rustile-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rustile"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pmtiles = { workspace = true, features = ["iter"] }
+rayon.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rustile-core.workspace = true
+rustile-geom.workspace = true
+rustile-osm.workspace = true
+rustile-sort.workspace = true
+rustile-mlt.workspace = true
+rustile-archive.workspace = true
+rustile-shortbread.workspace = true
+
+[lints]
+workspace = true

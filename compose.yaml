@@ -1,0 +1,17 @@
+services:
+  martin:
+    image: ghcr.io/maplibre/martin:1.16.1
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data/out:/files:ro
+    command: ["--webui", "enable-for-all", "/files"]
+
+  viewer:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./viewer:/usr/share/nginx/html:ro

@@ -1,0 +1,46 @@
+[tools]
+rust = { version = "latest", components = "rustfmt,clippy" }
+taplo = "latest"
+cargo-deny = "latest"
+
+[tasks."data:monaco"]
+description = "Download the Monaco OSM extract"
+run = "mkdir -p data/in && test -f data/in/monaco.osm.pbf || curl -fL -o data/in/monaco.osm.pbf https://download.geofabrik.de/europe/monaco-latest.osm.pbf"
+
+[tasks."data:romania"]
+description = "Download the Romania OSM extract"
+run = "mkdir -p data/in && curl -fL -o data/in/romania.osm.pbf https://download.geofabrik.de/europe/romania-latest.osm.pbf"
+
+[tasks."build:monaco"]
+description = "Build Monaco as MLT and MVT into data/out/"
+depends = ["data:monaco"]
+run = [
+  "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco.pmtiles",
+  "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco-mvt.pmtiles --format mvt",
+]
+
+[tasks.serve]
+description = "Serve data/out/*.pmtiles with Martin on :3000 and the viewer on :8080"
+run = "mkdir -p data/out && docker compose up"
+
+[tasks.fmt]
+description = "Format Rust and TOML"
+run = ["cargo fmt --all", "taplo fmt"]
+
+[tasks.lint]
+description = "Check formatting, clippy, TOML and dependencies"
+run = [
+  "cargo fmt --all --check",
+  "taplo fmt --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo deny check",
+]
+
+[tasks.fix]
+description = "Auto-fix clippy lints, then format"
+run = ["cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged", "mise run fmt"]
+
+[tasks.check]
+description = "Lint and test"
+depends = ["lint"]
+run = "cargo test --workspace"
