@@ -112,7 +112,12 @@ impl<P: Profile> Renderer<'_, P> {
                     }
                 };
                 let at_max = z == self.max_zoom;
-                let min_size_px = if at_max {
+                // Features merged in this tile are filtered by size after merging instead, so
+                // short pieces of a long road or small pieces of a large forest are kept to join.
+                let merged = self.profile.merge(feature.layer, z).is_some();
+                let min_size_px = if merged && (at_max || feature.min_pixel_size.is_none()) {
+                    0.0
+                } else if at_max {
                     MIN_SIZE_PX_AT_MAX_ZOOM
                 } else {
                     feature.min_pixel_size.unwrap_or(MIN_SIZE_PX)
@@ -359,12 +364,11 @@ fn encode_tiles(
                     } else {
                         (MIN_SIZE_PX, f64::INFINITY)
                     };
-                    let features =
-                        crate::merge::merge_tile(features, min_px * min_px * PX * PX, |l| {
-                            profile
-                                .merge(l, tile.z)
-                                .map(|px| px.min(max_tolerance_px) * PX)
-                        });
+                    let features = crate::merge::merge_tile(features, min_px * PX, |l| {
+                        profile
+                            .merge(l, tile.z)
+                            .map(|px| px.min(max_tolerance_px) * PX)
+                    });
                     Ok((tile, encoder.encode(&features)?))
                 })
                 .collect::<Result<_>>()?;

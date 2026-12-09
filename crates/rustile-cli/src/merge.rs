@@ -7,12 +7,15 @@ use rustile_geom::{merge_lines, simplify_polygons, union_polygons};
 
 /// Merges the features of one tile, sorted by layer, for the layers `merge` selects at the tile's
 /// zoom, which also gives the layer's tolerance (tile units). Lines with equal attributes are
-/// joined end to end and the joins simplified; polygons with equal attributes are unioned into
-/// one multipolygon, simplified, and rings smaller than `min_area` (tile units squared) dropped;
-/// points are left alone.
+/// joined end to end, the joins simplified, and lines shorter than `min_size` (tile units)
+/// dropped; polygons with equal attributes are unioned into one multipolygon, simplified, and
+/// rings with an area under `min_size` squared dropped; points are left alone.
+///
+/// Rendering skips its size filter for merged features, so this is where small pieces go: only
+/// after they had the chance to join their neighbours.
 pub(crate) fn merge_tile(
     features: Vec<RenderedFeature>,
-    min_area: f64,
+    min_size: f64,
     merge: impl Fn(LayerId) -> Option<f64>,
 ) -> Vec<RenderedFeature> {
     if !features.iter().any(|f| merge(f.layer).is_some()) {
@@ -57,14 +60,16 @@ pub(crate) fn merge_tile(
         }
         for mut group in groups {
             match &mut group.geom {
-                TileGeom::Lines(lines) if lines.len() > 1 => {
-                    *lines = merge_lines(std::mem::take(lines), tolerance);
+                TileGeom::Lines(lines) => {
+                    let mut merged = merge_lines(std::mem::take(lines), tolerance);
+                    merged.retain(|line| line_length(line) >= min_size);
+                    *lines = merged;
                 }
                 TileGeom::Polygons(polygons) => {
                     let unioned = union_polygons(std::mem::take(polygons));
-                    *polygons = simplify_polygons(unioned, tolerance, min_area);
+                    *polygons = simplify_polygons(unioned, tolerance, min_size * min_size);
                 }
-                _ => {}
+                TileGeom::Points(_) => {}
             }
             if !group_is_empty(&group.geom) {
                 out.push(group);
@@ -72,6 +77,12 @@ pub(crate) fn merge_tile(
         }
     }
     out
+}
+
+fn line_length(line: &[[i32; 2]]) -> f64 {
+    line.windows(2)
+        .map(|w| f64::from(w[1][0] - w[0][0]).hypot(f64::from(w[1][1] - w[0][1])))
+        .sum()
 }
 
 fn group_is_empty(geom: &TileGeom) -> bool {
@@ -142,6 +153,25 @@ mod tests {
         assert_eq!(
             merged[2].geom,
             TileGeom::Lines(vec![vec![[0, 0], [5, 0], [9, 0]]])
+        );
+    }
+
+    #[test]
+    fn filters_by_size_after_merging() {
+        // Three 4-unit pieces of one road join into 12 units and survive a 10-unit minimum;
+        // a lone 4-unit road does not.
+        let line = |a: [i32; 2], b: [i32; 2]| TileGeom::Lines(vec![vec![a, b]]);
+        let features = vec![
+            feature(0, "primary", line([0, 0], [4, 0])),
+            feature(0, "primary", line([4, 0], [8, 0])),
+            feature(0, "primary", line([8, 0], [12, 0])),
+            feature(0, "track", line([0, 5], [4, 5])),
+        ];
+        let merged = merge_tile(features, 10.0, |_| Some(0.0));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].geom,
+            TileGeom::Lines(vec![vec![[0, 0], [4, 0], [8, 0], [12, 0]]])
         );
     }
 }
