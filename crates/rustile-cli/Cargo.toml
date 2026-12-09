@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+flate2.workspace = true
 mimalloc.workspace = true
 pmtiles = { workspace = true, features = ["iter"] }
 rayon.workspace = true

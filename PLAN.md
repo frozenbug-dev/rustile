@@ -195,9 +195,23 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
 - **Time:** Romania's 10 s on 4 vCPUs × 270 ≈ 45 min of 4-vCPU work. That is about 6–10 min of CPU on 32 vCPUs. Add the reads (2 × 90 GB) and the spill traffic (2 × 190 GB) on NVMe: **an estimated 15–25 min on 32 vCPUs, 128 GB RAM and NVMe.**
 
 ### M4 — MLT optimization
-- Encoder profiles exposed (`--mlt-target web|native|min-size|diffable`)
-- Per-layer schema hints, then experiments with cross-tile statistics and shared dictionaries
-- A size and speed comparison against Planetiler's `--tile-format=mlt`
+- ✅ Encoder profiles exposed (`--mlt-target web|native|min-size|diffable|fast`)
+- ✅ `rustile inspect` reports gzip size per zoom (what an HTTP server sends) and MLT bytes per layer
+- ✅ Merging also at z14, with the max-zoom tolerance (0.0625 px) and min size. z14 goes from 210.4 to 199.4 MB raw (166.7 to 158.8 MB gzip). Geometry is unchanged; only feature identity is lost.
+- ✅ Size comparison against Planetiler's `--tile-format=mlt` (Romania):
+
+  | | rustile (web) | Planetiler MLT |
+  |---|---|---|
+  | z14 raw / gzip | 199.4 / 158.8 MB | 237.3 / 183.1 MB |
+  | all raw / gzip | 328.0 / 266.1 MB | 450.9 / 357.5 MB |
+
+- Experiments that did not pay (Romania, all zooms, gzip):
+  - Targets: `native` 288.4 MB and `min-size` 286.3 MB lose to `web` 273.9 MB once gzipped (`min-size` is smallest raw, at 325 MB). `fast` is byte-identical to `web`.
+  - Feature order inside a layer (by attributes, by Morton position, or both): under 1%, and it breaks draw order.
+  - `vertex_sort`: gzip grows by 0.9%, and it may reverse lines.
+  - Shared dictionaries: 0.1% larger.
+- Where the bytes are: vertex streams. A dense z14 tile spends 51.5 of 54.5 KB of `buildings` on vertices, at about 2 bytes per vertex. The v1 wire format has no cheaper vertex encoding for the web target, so further gains need v2 (`unstable-v2`) or fewer vertices.
+- Feature counts that differ from Planetiler, for the diff harness (M2): `ferries` (2,067 vs 860), `sites` (32,589 vs 27,308 before merging), `water_polygons_labels` (3,156 vs 2,113).
 
 ### M5 — Planet
 - Planet run, tuning, robustness (resumability, progress reporting)

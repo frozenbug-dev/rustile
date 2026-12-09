@@ -1,9 +1,12 @@
 //! `rustile inspect`: decodes every tile of an archive and prints statistics.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use pmtiles::{PmTilesReader, TileCoord, TileType};
 use rustile_mlt::mlt_core::{self, Decoder, Parser, geo_types};
 
@@ -11,6 +14,7 @@ use rustile_mlt::mlt_core::{self, Decoder, Parser, geo_types};
 struct ZoomStats {
     tiles: usize,
     bytes: usize,
+    gzip_bytes: usize,
     max_bytes: usize,
 }
 
@@ -23,6 +27,8 @@ pub(crate) struct Stats {
     zooms: BTreeMap<u8, ZoomStats>,
     /// Feature count per layer name.
     pub(crate) layers: BTreeMap<String, usize>,
+    /// Encoded bytes per layer name (MLT only: MVT layers are not split out).
+    layer_bytes: BTreeMap<String, usize>,
     /// The largest tiles.
     largest: Vec<LargeTile>,
 }
@@ -46,6 +52,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
             let zoom = stats.zooms.entry(coord.z()).or_default();
             zoom.tiles += 1;
             zoom.bytes += data.len();
+            zoom.gzip_bytes += gzip_len(&data);
             zoom.max_bytes = zoom.max_bytes.max(data.len());
 
             let layers = match tile_type {
@@ -61,6 +68,14 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
             .with_context(|| format!("decoding tile {}/{}/{}", coord.z(), coord.x(), coord.y()))?;
             for layer in &layers {
                 *stats.layers.entry(layer.name().to_owned()).or_default() += layer.feature_count();
+            }
+            if tile_type == TileType::Mlt {
+                for (layer, bytes) in layers.iter().zip(mlt_layer_sizes(&data)) {
+                    *stats
+                        .layer_bytes
+                        .entry(layer.name().to_owned())
+                        .or_default() += bytes;
+                }
             }
             if stats.largest.len() < LARGEST || data.len() > stats.largest[LARGEST - 1].0 {
                 let per_layer = layers
@@ -79,6 +94,33 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
         }
     }
     Ok(stats)
+}
+
+/// Bytes of each layer in an MLT tile: a varint size, then that many bytes (tag and body).
+fn mlt_layer_sizes(mut data: &[u8]) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    while !data.is_empty() {
+        let (mut size, mut shift, mut header) = (0usize, 0, 0);
+        for &byte in data {
+            size |= usize::from(byte & 0x7f) << shift;
+            shift += 7;
+            header += 1;
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        let len = (header + size).min(data.len());
+        sizes.push(len);
+        data = &data[len..];
+    }
+    sizes
+}
+
+/// Gzipped size at the default level, as an HTTP server would send the tile.
+fn gzip_len(data: &[u8]) -> usize {
+    let mut gz = GzEncoder::new(Vec::with_capacity(data.len() / 2), Compression::default());
+    gz.write_all(data).expect("writing to a Vec");
+    gz.finish().expect("writing to a Vec").len()
 }
 
 fn vertices(geometry: &geo_types::Geometry<i32>) -> usize {
@@ -100,19 +142,36 @@ fn vertices(geometry: &geo_types::Geometry<i32>) -> usize {
 pub(crate) fn print(path: &Path, stats: &Stats) {
     use std::fmt::Write;
 
-    let mut out = format!("{}\n\n zoom  tiles   total KiB   max KiB\n", path.display());
+    let mut out = format!(
+        "{}\n\n zoom  tiles   total KiB    gzip KiB   max KiB\n",
+        path.display()
+    );
+    let (mut bytes, mut gzip) = (0, 0);
     for (z, s) in &stats.zooms {
         let _ = writeln!(
             out,
-            "{z:>5} {:>6} {:>11.1} {:>9.1}",
+            "{z:>5} {:>6} {:>11.1} {:>11.1} {:>9.1}",
             s.tiles,
             s.bytes as f64 / 1024.0,
+            s.gzip_bytes as f64 / 1024.0,
             s.max_bytes as f64 / 1024.0
         );
+        bytes += s.bytes;
+        gzip += s.gzip_bytes;
     }
-    out += "\n layer               features\n";
+    let _ = writeln!(
+        out,
+        "  all        {:>11.1} {:>11.1}",
+        bytes as f64 / 1024.0,
+        gzip as f64 / 1024.0
+    );
+    out += "\n layer                   features         KiB\n";
     for (name, count) in &stats.layers {
-        let _ = writeln!(out, " {name:<18} {count:>9}");
+        let kib = stats
+            .layer_bytes
+            .get(name)
+            .map_or_else(String::new, |b| format!("{:.1}", *b as f64 / 1024.0));
+        let _ = writeln!(out, " {name:<22} {count:>9} {kib:>11}");
     }
     out += "\n largest tiles (top layers by vertices: features f / vertices v)\n";
     for (bytes, z, x, y, layers) in &stats.largest {

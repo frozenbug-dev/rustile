@@ -243,7 +243,7 @@ impl Profile for Shortbread {
             aerialways::ID,
             ferries::ID,
         ];
-        if zoom >= 14 || !MERGED.contains(&layer) {
+        if !MERGED.contains(&layer) {
             return None;
         }
         // Land cover dominates low-zoom tiles; about 1 px is invisible once neighbouring

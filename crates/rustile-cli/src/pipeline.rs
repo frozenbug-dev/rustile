@@ -262,7 +262,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let (tile_count, bytes) = encode_tiles(profile, &store, &encoder, &mut sink)?;
+    let (tile_count, bytes) = encode_tiles(profile, max_zoom, &store, &encoder, &mut sink)?;
     sink.finish()?;
     info!(
         tiles = tile_count,
@@ -303,6 +303,7 @@ fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeSt
 /// decodes and encodes the previous batch; batches are written in order.
 fn encode_tiles(
     profile: &impl Profile,
+    max_zoom: u8,
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
@@ -352,11 +353,18 @@ fn encode_tiles(
                         .map(rustile_core::decode_feature)
                         .collect::<Result<Vec<_>, _>>()?;
                     let tile = features[0].tile;
-                    let features = crate::merge::merge_tile(
-                        features,
-                        MIN_SIZE_PX * MIN_SIZE_PX * PX * PX,
-                        |l| profile.merge(l, tile.z).map(|px| px * PX),
-                    );
+                    // The max zoom keeps finer detail for overzooming, as in rendering.
+                    let (min_px, max_tolerance_px) = if tile.z == max_zoom {
+                        (MIN_SIZE_PX_AT_MAX_ZOOM, TOLERANCE_AT_MAX_ZOOM / PX)
+                    } else {
+                        (MIN_SIZE_PX, f64::INFINITY)
+                    };
+                    let features =
+                        crate::merge::merge_tile(features, min_px * min_px * PX * PX, |l| {
+                            profile
+                                .merge(l, tile.z)
+                                .map(|px| px.min(max_tolerance_px) * PX)
+                        });
                     Ok((tile, encoder.encode(&features)?))
                 })
                 .collect::<Result<_>>()?;
@@ -415,7 +423,7 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(layers[0], layers[1]);
-        assert!(layers[0]["streets"] > 1000);
+        assert!(layers[0]["streets"] > 100); // merged at every zoom
         assert!(layers[0]["buildings"] > 1000);
     }
 }
