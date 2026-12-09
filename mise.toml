@@ -11,6 +11,10 @@ run = "mkdir -p data/in && test -f data/in/monaco.osm.pbf || curl -fL -o data/in
 description = "Download the Romania OSM extract"
 run = "mkdir -p data/in && test -f data/in/romania.osm.pbf || curl -fL -o data/in/romania.osm.pbf https://download.geofabrik.de/europe/romania-latest.osm.pbf"
 
+[tasks."data:planet"]
+description = "Download the latest planet PBF (~90 GB) from planet.openstreetmap.org"
+run = "mkdir -p data/in && test -f data/in/planet.osm.pbf || curl -fL -o data/in/planet.osm.pbf https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf"
+
 [tasks."data:water"]
 description = "Download osmdata water polygons (for the ocean layer): simplified (24 MB) and full (935 MB)"
 run = """
@@ -30,6 +34,17 @@ run = [
   "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco.pmtiles",
   "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco-mvt.pmtiles --format mvt",
 ]
+
+[tasks."build:planet"]
+description = "Build the planet as MLT (needs ~300 GB temp disk; ~128 GB RAM for full speed)"
+depends = ["data:planet", "data:water"]
+run = """
+mkdir -p data/out
+/usr/bin/time -v cargo run --release -- build --osm data/in/planet.osm.pbf \
+  -o data/out/planet.pmtiles --nodes dense \
+  --water-polygons data/in/water-polygons-split-3857 \
+  --simplified-water-polygons data/in/simplified-water-polygons-split-3857
+"""
 
 [tasks."bench:romania"]
 description = "Benchmark rustile against Planetiler on Romania in Docker (2 runs each, MLT and MVT)"

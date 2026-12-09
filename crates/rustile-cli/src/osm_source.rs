@@ -1,7 +1,6 @@
 //! Reading OSM elements into the pipeline: three passes over nodes, ways and relations.
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -92,24 +91,37 @@ fn is_area_relation(rel: &OsmRelation) -> bool {
 }
 
 /// Way id → `(relation index, member index)` of the kept relations it belongs to.
+///
+/// One flat array sorted by way id (16 bytes per membership, no allocation per way): on the
+/// planet this indexes tens of millions of member ways.
 struct MemberIndex {
-    by_way: HashMap<i64, Vec<(u32, u32)>>,
+    entries: Vec<(i64, u32, u32)>,
 }
 
 impl MemberIndex {
     fn new(relations: &[OsmRelation]) -> Self {
-        let mut by_way: HashMap<i64, Vec<(u32, u32)>> = HashMap::new();
-        for (r, rel) in relations.iter().enumerate() {
-            for (m, member) in rel.members.iter().enumerate() {
-                if member.kind == MemberKind::Way {
-                    by_way
-                        .entry(member.id)
-                        .or_default()
-                        .push((r as u32, m as u32));
-                }
-            }
-        }
-        Self { by_way }
+        let mut entries: Vec<(i64, u32, u32)> = relations
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(r, rel)| {
+                rel.members
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, member)| member.kind == MemberKind::Way)
+                    .map(move |(m, member)| (member.id, r as u32, m as u32))
+            })
+            .collect();
+        entries.par_sort_unstable();
+        Self { entries }
+    }
+
+    /// `(relation index, member index)` pairs of way `id`, in relation order.
+    fn get(&self, id: i64) -> impl Iterator<Item = (u32, u32)> + Clone + '_ {
+        let start = self.entries.partition_point(|e| e.0 < id);
+        self.entries[start..]
+            .iter()
+            .take_while(move |e| e.0 == id)
+            .map(|&(_, r, m)| (r, m))
     }
 }
 
@@ -138,8 +150,8 @@ fn process_way<P: Profile>(
     let OsmGeometry::Way { refs } = way.geometry else {
         return;
     };
-    let memberships = index.by_way.get(&way.id);
-    if way.tags.is_empty() && memberships.is_none() {
+    let memberships = index.get(way.id);
+    if way.tags.is_empty() && memberships.clone().next().is_none() {
         return;
     }
     let closed = refs.len() >= 4 && refs.first() == refs.last();
@@ -151,9 +163,8 @@ fn process_way<P: Profile>(
     };
 
     let parents: Vec<RelationRef<'_>> = memberships
-        .into_iter()
-        .flatten()
-        .map(|&(r, m)| {
+        .clone()
+        .map(|(r, m)| {
             let rel = &relations[r as usize];
             RelationRef {
                 id: rel.id,
@@ -177,9 +188,8 @@ fn process_way<P: Profile>(
     }
 
     let is_area_member = memberships
-        .into_iter()
-        .flatten()
-        .any(|&(r, _)| is_area_relation(&relations[r as usize]));
+        .clone()
+        .any(|(r, _)| is_area_relation(&relations[r as usize]));
     if is_area_member && !refs.is_empty() {
         members.push(way.id, refs);
     }

@@ -111,8 +111,8 @@ Breakdown: pass 1 (nodes and relations) 2.9 s, pass 2 (ways) 3.3 s, relations 0.
 - ✅ Memory-mapped dense node store (`--nodes dense`; `auto` picks it for inputs above 10 GB). Tested only on Monaco so far: on an extract it touches most pages of the sparse file.
 - ✅ Relation member ways kept as node ids in a memory-mapped temp file and resolved in pass 3, instead of coordinates on the heap
 - ✅ Tile encoding overlaps with reading the sorted runs (a reader thread and a channel of one batch)
-- ⬜ Flatten `MemberIndex` (way → relations) into sorted arrays; it is a `HashMap` of `Vec`s, several GB on the planet
-- ⬜ A planet run on a server, to validate the projection below
+- ✅ `MemberIndex` (way → relations) is one sorted array: 16 bytes per membership, no allocation per way
+- ⬜ A planet run on a server (`mise run build:planet`, Linux), to validate the projection below
 - **Done when** a Romania build beats Planetiler (Shortbread, same machine) on wall time and peak RSS ✅, and we have a projection for the full planet
 
 Baseline, 2026-12-09. Romania, Shortbread with the ocean, the same bounds (`--bounds 20.24181,43.612466,30.27896,48.269483`, Planetiler's bounds from the PBF header). Planetiler 0.10.3-SNAPSHOT (image `latest`, 26.04) runs its bundled `shortbread.yml`. Both run in the Docker VM (4 CPUs, 8 GB) with temp and output files inside the container; peak RSS is sampled from `/proc/<pid>/status` VmHWM.
