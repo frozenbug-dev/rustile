@@ -65,8 +65,8 @@ impl<'s> TileEncoder<'s> {
 
     /// Lets the MLT encoder group string columns into shared dictionaries. Off by default:
     /// `mlt-core` 0.26 writes shared-dictionary fields without a presence stream when no value is
-    /// missing, and `MapLibre GL JS` 5.24 rejects those tiles ("Currently only optional string
-    /// fields are implemented for a struct").
+    /// missing, which `MapLibre GL JS` 5 rejects ("Currently only optional string fields are
+    /// implemented for a struct") and 6 accepts; and on Shortbread they save nothing.
     #[must_use]
     pub fn with_shared_dict(mut self, enabled: bool) -> Self {
         self.shared_dict = enabled;

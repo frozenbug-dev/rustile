@@ -4,8 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>rustile viewer</title>
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-  <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.css">
   <style>
     html, body, #map { margin: 0; height: 100%; }
     body { background: #f2efe9; font: 13px system-ui, sans-serif; }
@@ -23,7 +22,9 @@
   <div id="info"></div>
 </div>
 <div id="map"></div>
-<script>
+<script type="module">
+  import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.mjs';
+
   // Martin (compose.yaml) serves every archive in data/out/ as a source named after the file.
   const MARTIN = `${location.protocol}//${location.hostname}:3000`;
   const params = new URLSearchParams(location.search);

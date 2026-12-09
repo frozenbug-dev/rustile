@@ -35,7 +35,7 @@ enum Command {
         /// What the MLT encoding is tuned for (ignored for MVT).
         #[arg(long, value_enum, default_value_t = Target::Web)]
         mlt_target: Target,
-        /// Allow MLT shared string dictionaries (smaller, but `MapLibre GL JS` 5.24 rejects them).
+        /// Allow MLT shared string dictionaries (needs `MapLibre GL JS` 6; no smaller on Shortbread).
         #[arg(long)]
         mlt_shared_dict: bool,
         #[arg(long, default_value_t = 0)]

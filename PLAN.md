@@ -78,7 +78,7 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
 - [x] Martin (pinned 1.16.1) and `viewer/` (MapLibre GL JS 5.24.0) in `compose.yaml`
 - Monaco: about 30 ms for the whole build. MLT 0.18 MiB raw against MVT 0.47 MiB raw (0.21 MiB gzipped)
 - Checked in the browser (MapLibre GL JS 5.24.0 through Martin): the MLT and MVT archives render the same image, with the same features decoded per layer
-- Learned: `mlt-core` 0.26's shared string dictionaries write non-nullable struct fields, which GL JS 5.24 rejects ("Currently only optional string fields are implemented for a struct"). They are off by default (`--mlt-shared-dict` turns them on). For M4: retest with newer GL JS, or upstream an option that always writes presence streams.
+- Learned: `mlt-core` 0.26's shared string dictionaries write non-nullable struct fields, which GL JS 5.24 rejects ("Currently only optional string fields are implemented for a struct"). They are off by default (`--mlt-shared-dict` turns them on). GL JS 6.19 decodes them (checked in M4), but they gain nothing on Romania, so they stay off.
 - Learned: Martin rejects gzipped MLT, so MLT tiles are stored uncompressed (as the `pmtiles` writer does by default). Archive size comparisons should use the gzipped MVT size.
 
 ### M2 — Shortbread correctness (mostly done)
@@ -209,7 +209,7 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
   - Targets: `native` 288.4 MB and `min-size` 286.3 MB lose to `web` 273.9 MB once gzipped (`min-size` is smallest raw, at 325 MB). `fast` is byte-identical to `web`.
   - Feature order inside a layer (by attributes, by Morton position, or both): under 1%, and it breaks draw order.
   - `vertex_sort`: gzip grows by 0.9%, and it may reverse lines.
-  - Shared dictionaries: 0.1% larger.
+  - Shared dictionaries: 0.1% larger. GL JS 6.19 decodes them; 5.24 did not.
 - Where the bytes are: vertex streams. A dense z14 tile spends 51.5 of 54.5 KB of `buildings` on vertices, at about 2 bytes per vertex. The v1 wire format has no cheaper vertex encoding for the web target, so further gains need v2 (`unstable-v2`) or fewer vertices.
 - Feature counts that differ from Planetiler, for the diff harness (M2): `ferries` (2,067 vs 860), `sites` (32,589 vs 27,308 before merging), `water_polygons_labels` (3,156 vs 2,113).
 
@@ -223,6 +223,6 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
 
 ## Risks and open questions
 - `mlt-core` moves fast (0.x). Pin the version, wrap it in `rustile-mlt`, and track releases.
-- Martin's own web UI may not render MLT. We keep `viewer/index.html` (MapLibre GL JS 5.24.0) that points at Martin. GL JS 6.x is ESM-only; move the viewer to it later.
+- Martin's own web UI may not render MLT. We keep `viewer/index.html` (MapLibre GL JS 6.19.0, loaded as an ES module) that points at Martin. GL JS 6 logs an error for each style layer whose source layer is missing from the archive's TileJSON (Monaco has no `ocean`, for example); the map still renders.
 - Polygon robustness at scale. `i_overlay` versus custom clipping is to be benchmarked in M2.
 - Equivalence with Planetiler's Shortbread output: Planetiler has a Shortbread profile (`planetiler-shortbread`), which serves as the reference.
