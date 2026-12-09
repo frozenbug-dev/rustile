@@ -3,28 +3,29 @@
 use std::collections::HashMap;
 
 use rustile_core::{LayerId, RenderedFeature, TileGeom, encode_attrs};
-use rustile_geom::{merge_lines, union_polygons};
+use rustile_geom::{merge_lines, simplify_polygons, union_polygons};
 
 /// Merges the features of one tile, sorted by layer, for the layers `merge` selects at the tile's
-/// zoom. Lines with equal attributes are joined end to end and simplified with `tolerance` (tile
-/// units); polygons with equal attributes are unioned into one multipolygon; points are left
-/// alone.
+/// zoom, which also gives the layer's tolerance (tile units). Lines with equal attributes are
+/// joined end to end and the joins simplified; polygons with equal attributes are unioned into
+/// one multipolygon, simplified, and rings smaller than `min_area` (tile units squared) dropped;
+/// points are left alone.
 pub(crate) fn merge_tile(
     features: Vec<RenderedFeature>,
-    tolerance: f64,
-    merge: impl Fn(LayerId) -> bool,
+    min_area: f64,
+    merge: impl Fn(LayerId) -> Option<f64>,
 ) -> Vec<RenderedFeature> {
-    if !features.iter().any(|f| merge(f.layer)) {
+    if !features.iter().any(|f| merge(f.layer).is_some()) {
         return features;
     }
     let mut out = Vec::with_capacity(features.len());
     let mut features = features.into_iter().peekable();
     while let Some(first) = features.next() {
         let layer = first.layer;
-        if !merge(layer) {
+        let Some(tolerance) = merge(layer) else {
             out.push(first);
             continue;
-        }
+        };
         // Groups of this layer by (geometry kind, attributes), in order of first appearance.
         let mut groups: Vec<RenderedFeature> = Vec::new();
         let mut index: HashMap<(u8, Vec<u8>), usize> = HashMap::new();
@@ -59,8 +60,9 @@ pub(crate) fn merge_tile(
                 TileGeom::Lines(lines) if lines.len() > 1 => {
                     *lines = merge_lines(std::mem::take(lines), tolerance);
                 }
-                TileGeom::Polygons(polygons) if polygons.len() > 1 => {
-                    *polygons = union_polygons(std::mem::take(polygons));
+                TileGeom::Polygons(polygons) => {
+                    let unioned = union_polygons(std::mem::take(polygons));
+                    *polygons = simplify_polygons(unioned, tolerance, min_area);
                 }
                 _ => {}
             }
@@ -111,7 +113,7 @@ mod tests {
             feature(2, "x", square(0)),
             feature(2, "x", square(3)),
         ];
-        let merged = merge_tile(features, 0.0, |l| l.0 < 2);
+        let merged = merge_tile(features, 0.0, |l| (l.0 < 2).then_some(0.0));
         let summary: Vec<(u8, String, usize)> = merged
             .iter()
             .map(|f| {

@@ -352,8 +352,11 @@ fn encode_tiles(
                         .map(rustile_core::decode_feature)
                         .collect::<Result<Vec<_>, _>>()?;
                     let tile = features[0].tile;
-                    let features =
-                        crate::merge::merge_tile(features, TOLERANCE, |l| profile.merge(l, tile.z));
+                    let features = crate::merge::merge_tile(
+                        features,
+                        MIN_SIZE_PX * MIN_SIZE_PX * PX * PX,
+                        |l| profile.merge(l, tile.z).map(|px| px * PX),
+                    );
                     Ok((tile, encoder.encode(&features)?))
                 })
                 .collect::<Result<_>>()?;

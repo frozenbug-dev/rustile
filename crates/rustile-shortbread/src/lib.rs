@@ -225,26 +225,34 @@ impl Profile for Shortbread {
 
     /// Below z14, merge features whose attributes repeat a lot: areas by kind, line networks.
     /// Not `water_polygons` (`way_area` differs per feature), labels and points.
-    fn merge(&self, layer: LayerId, zoom: u8) -> bool {
-        zoom < 14
-            && [
-                ocean::ID,
-                land::ID,
-                sites::ID,
-                water_lines::ID,
-                dam_lines::ID,
-                dam_polygons::ID,
-                pier_lines::ID,
-                pier_polygons::ID,
-                boundaries::ID,
-                street_polygons::ID,
-                streets::ID,
-                street_labels::ID,
-                bridges::ID,
-                aerialways::ID,
-                ferries::ID,
-            ]
-            .contains(&layer)
+    fn merge(&self, layer: LayerId, zoom: u8) -> Option<f64> {
+        const MERGED: [LayerId; 15] = [
+            ocean::ID,
+            land::ID,
+            sites::ID,
+            water_lines::ID,
+            dam_lines::ID,
+            dam_polygons::ID,
+            pier_lines::ID,
+            pier_polygons::ID,
+            boundaries::ID,
+            street_polygons::ID,
+            streets::ID,
+            street_labels::ID,
+            bridges::ID,
+            aerialways::ID,
+            ferries::ID,
+        ];
+        if zoom >= 14 || !MERGED.contains(&layer) {
+            return None;
+        }
+        // Land cover dominates low-zoom tiles; about 1 px is invisible once neighbouring
+        // polygons are fused (tilemaker's Shortbread config uses about the same).
+        if zoom < 13 && (layer == land::ID || layer == sites::ID) {
+            Some(1.0)
+        } else {
+            Some(0.1)
+        }
     }
 
     fn process(&self, f: &SourceFeature<'_>, out: &mut FeatureCollector) {

@@ -93,7 +93,8 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
   - Polygons are unioned with `i_overlay` (non-zero fill), which drops shared edges.
   - Romania: the archive drops from 409.9 to 386.1 MB, and z7–z13 totals drop 10–17%. The largest tile, 7/72/45, goes from 510 to 431 KiB: `land` falls from 2,707 features / 249k vertices to 1 / 211k. The build still takes about 7 s.
   - Planetiler's shortbread.yml does no merging. Its 7/72/45 is 659 KiB (MVT).
-  - Still open: a coarser low-zoom tolerance for area layers. `land` vertices still dominate z7–z9.
+  - `Profile::merge` also returns the tolerance in pixels. Merged polygons are simplified ring by ring after the union, and rings under 1 px² are dropped. Shortbread uses 1 px for `land` and `sites` below z13 (tilemaker's Shortbread config uses about the same) and 0.1 px elsewhere.
+  - With that, the Romania archive drops from 386.1 to 346.9 MB. z7 goes from 1385 to 254 KiB, z8 from 2668 to 698 KiB, z12 from 41.2 to 29.0 MB. The largest low-zoom tile is now 57 KiB (z10); every larger tile is a z14 tile of buildings and addresses. The build time is unchanged.
 - ⬜ Natural Earth for z0–6
 - ⬜ Diff harness against Planetiler's Shortbread output (decode both, compare features and attributes)
 

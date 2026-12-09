@@ -18,11 +18,13 @@ pub trait Profile: Send + Sync {
         tags.contains(&("type", "multipolygon"))
     }
 
-    /// Whether features of `layer` with equal attributes are merged in tiles of `zoom`: lines
-    /// joined end to end, polygons combined into one multipolygon. Feature order inside the
-    /// layer then follows each group's first feature. Default: never.
-    fn merge(&self, layer: LayerId, zoom: u8) -> bool {
+    /// Whether features of `layer` with equal attributes are merged in tiles of `zoom`, and how
+    /// coarsely: `Some(tolerance)` in pixels (a tile is 256 px wide). Lines are joined end to
+    /// end and the joined lines simplified with it; polygons are unioned into one multipolygon,
+    /// then every ring is simplified with it. Feature order inside the layer then follows each
+    /// group's first feature. Default: never.
+    fn merge(&self, layer: LayerId, zoom: u8) -> Option<f64> {
         let _ = (layer, zoom);
-        false
+        None
     }
 }

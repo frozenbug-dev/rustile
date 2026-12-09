@@ -49,6 +49,46 @@ pub fn union_polygons(polygons: Vec<Rings>) -> Vec<Rings> {
         .collect()
 }
 
+/// Simplifies every ring with `tolerance` (tile units) and drops rings left with an area under
+/// `min_area` (tile units squared). A polygon whose exterior is dropped goes with its holes.
+#[must_use]
+pub fn simplify_polygons(polygons: Vec<Rings>, tolerance: f64, min_area: f64) -> Vec<Rings> {
+    let min_area = (2.0 * min_area) as i64; // shoelace sums are twice the area
+    polygons
+        .into_iter()
+        .filter_map(|polygon| {
+            let mut rings = polygon.into_iter();
+            let exterior = simplify_ring(&rings.next()?, tolerance)?;
+            if signed_area(&exterior).abs() < min_area {
+                return None;
+            }
+            let mut out = vec![exterior];
+            out.extend(
+                rings
+                    .filter_map(|r| simplify_ring(&r, tolerance))
+                    .filter(|r| signed_area(r).abs() >= min_area),
+            );
+            Some(out)
+        })
+        .collect()
+}
+
+/// Simplifies an open ring as a polyline closed back to its first point. `None` when fewer
+/// than three points remain.
+fn simplify_ring(ring: &[[i32; 2]], tolerance: f64) -> Option<Line> {
+    if ring.len() < 3 {
+        return None;
+    }
+    if tolerance <= 0.0 {
+        return Some(ring.to_vec());
+    }
+    let mut closed = ring.to_vec();
+    closed.push(ring[0]);
+    let mut out = simplify_line(&closed, tolerance);
+    out.pop();
+    (out.len() >= 3).then_some(out)
+}
+
 fn signed_area(ring: &[[i32; 2]]) -> i64 {
     let mut sum = 0i64;
     for (i, a) in ring.iter().enumerate() {
@@ -193,6 +233,28 @@ mod tests {
         assert_eq!(area(&merged[0]), 2 * 275);
         assert_eq!(area(&merged[1]), 2 * 25);
         assert!(merged.iter().all(|p| signed_area(&p[0]) > 0));
+    }
+
+    #[test]
+    fn simplifies_rings_and_drops_small_ones() {
+        // A square with a 1-unit bump on its top edge, a tiny hole and a tiny separate polygon.
+        let bumpy = vec![
+            [0, 0],
+            [50, 0],
+            [51, -1],
+            [52, 0],
+            [100, 0],
+            [100, 100],
+            [0, 100],
+        ];
+        let mut hole = square(10, 10, 2);
+        hole.reverse();
+        let out = simplify_polygons(
+            vec![vec![bumpy, hole], vec![square(500, 500, 2)]],
+            2.0,
+            16.0,
+        );
+        assert_eq!(out, vec![vec![square(0, 0, 100)]]);
     }
 
     #[test]
