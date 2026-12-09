@@ -13,13 +13,15 @@
       background: #fffe; border-radius: 6px; box-shadow: 0 1px 4px #0003;
     }
     #panel select { font: inherit; }
-    #info { margin-top: 4px; color: #555; }
+    #info, #zoom { margin-top: 4px; color: #555; }
+    #zoom { font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
 <div id="panel">
   <label>Source <select id="source"></select></label>
   <div id="info"></div>
+  <div id="zoom"></div>
 </div>
 <div id="map"></div>
 <script type="module">
@@ -121,6 +123,14 @@
       center: tj.center ? [tj.center[0], tj.center[1]] : [0, 0], zoom: tj.center?.[2] ?? 2,
     });
     map.addControl(new maplibregl.NavigationControl());
+    map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
+    const zoom = document.getElementById('zoom');
+    const showZoom = () => {
+      const z = map.getZoom();
+      zoom.textContent = `Zoom ${z.toFixed(2)} · tiles z${Math.min(14, Math.floor(z))}`;
+    };
+    map.on('zoom', showZoom);
+    showZoom();
     map.showTileBoundaries = params.has('tiles');
     map.on('click', (e) => {
       const f = map.queryRenderedFeatures(e.point)[0];

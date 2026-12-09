@@ -166,6 +166,54 @@ pub fn merge_lines(lines: Vec<Line>, tolerance: f64) -> Vec<Line> {
     out
 }
 
+/// Drops lines shorter than `min_length` (tile units) unless they connect, through shared
+/// vertices, to other lines adding up to at least `min_length`. A short piece between two
+/// junctions of a long road stays; a short isolated road goes.
+#[must_use]
+pub fn drop_small_networks(lines: Vec<Line>, min_length: f64) -> Vec<Line> {
+    let lengths: Vec<f64> = lines.iter().map(|l| line_length(l)).collect();
+    if lengths.iter().all(|&len| len >= min_length) {
+        return lines;
+    }
+    // Union-find over lines that share a vertex.
+    let mut parent: Vec<usize> = (0..lines.len()).collect();
+    let mut owner: HashMap<[i32; 2], usize> = HashMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        for p in line {
+            let j = *owner.entry(*p).or_insert(i);
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            if a != b {
+                parent[a] = b;
+            }
+        }
+    }
+    let mut total = vec![0.0; lines.len()];
+    for (i, len) in lengths.iter().enumerate() {
+        total[find(&mut parent, i)] += len;
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| lengths[*i] >= min_length || total[find(&mut parent, *i)] >= min_length)
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// Union-find root of `i`, halving the path on the way.
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+fn line_length(line: &[[i32; 2]]) -> f64 {
+    line.windows(2)
+        .map(|w| f64::from(w[1][0] - w[0][0]).hypot(f64::from(w[1][1] - w[0][1])))
+        .sum()
+}
+
 fn simplify_line(line: &[[i32; 2]], tolerance: f64) -> Line {
     let points: Vec<[f64; 2]> = line
         .iter()
@@ -255,6 +303,21 @@ mod tests {
             16.0,
         );
         assert_eq!(out, vec![vec![square(0, 0, 100)]]);
+    }
+
+    #[test]
+    fn drops_only_small_networks() {
+        // A 2-unit piece between two junctions of a long road stays; a lone 2-unit road goes.
+        let lines = vec![
+            vec![[0, 0], [10, 0]],
+            vec![[10, 0], [12, 0]],
+            vec![[12, 0], [22, 0]],
+            vec![[10, 0], [10, 10]],
+            vec![[12, 0], [12, 10]],
+            vec![[50, 50], [52, 50]],
+        ];
+        let kept = drop_small_networks(lines.clone(), 5.0);
+        assert_eq!(kept, lines[..5]);
     }
 
     #[test]

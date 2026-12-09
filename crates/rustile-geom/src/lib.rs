@@ -14,7 +14,7 @@ pub use clip::{clip_line, clip_ring};
 pub use measure::{
     WORLD_METERS, line_length, point_in_ring, point_on_surface, polygons_area, ring_signed_area,
 };
-pub use merge::{merge_lines, simplify_polygons, union_polygons};
+pub use merge::{drop_small_networks, merge_lines, simplify_polygons, union_polygons};
 pub use simplify::simplify;
 
 /// A ring of world points; may be open or closed.

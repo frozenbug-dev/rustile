@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 
 use rustile_core::{LayerId, RenderedFeature, TileGeom, encode_attrs};
-use rustile_geom::{merge_lines, simplify_polygons, union_polygons};
+use rustile_geom::{drop_small_networks, merge_lines, simplify_polygons, union_polygons};
 
 /// Merges the features of one tile, sorted by layer, for the layers `merge` selects at the tile's
 /// zoom, which also gives the layer's tolerance (tile units). Lines with equal attributes are
-/// joined end to end, the joins simplified, and lines shorter than `min_size` (tile units)
-/// dropped; polygons with equal attributes are unioned into one multipolygon, simplified, and
+/// joined end to end, the joins simplified, and connected networks of them shorter than
+/// `min_size` (tile units) dropped; polygons with equal attributes are unioned into one multipolygon, simplified, and
 /// rings with an area under `min_size` squared dropped; points are left alone.
 ///
 /// Rendering skips its size filter for merged features, so this is where small pieces go: only
@@ -61,9 +61,8 @@ pub(crate) fn merge_tile(
         for mut group in groups {
             match &mut group.geom {
                 TileGeom::Lines(lines) => {
-                    let mut merged = merge_lines(std::mem::take(lines), tolerance);
-                    merged.retain(|line| line_length(line) >= min_size);
-                    *lines = merged;
+                    let merged = merge_lines(std::mem::take(lines), tolerance);
+                    *lines = drop_small_networks(merged, min_size);
                 }
                 TileGeom::Polygons(polygons) => {
                     let unioned = union_polygons(std::mem::take(polygons));
@@ -77,12 +76,6 @@ pub(crate) fn merge_tile(
         }
     }
     out
-}
-
-fn line_length(line: &[[i32; 2]]) -> f64 {
-    line.windows(2)
-        .map(|w| f64::from(w[1][0] - w[0][0]).hypot(f64::from(w[1][1] - w[0][1])))
-        .sum()
 }
 
 fn group_is_empty(geom: &TileGeom) -> bool {
