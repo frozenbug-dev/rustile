@@ -13,6 +13,7 @@ pub use nodes::{NodeStore, NodeStoreKind};
 pub use osmpbf::Error;
 use osmpbf::{BlobDecode, BlobReader, Element, PrimitiveBlock};
 use rayon::prelude::*;
+use rustile_core::Progress;
 
 use nodes::{Dense, NodeChunk, merge_bounds};
 
@@ -53,24 +54,33 @@ pub fn header_bounds(path: &Path) -> Result<Option<[f64; 4]>, Error> {
 }
 
 /// Decodes the data blocks of `path` in parallel and collects what `f` returns for each block.
+/// `progress` reaches the file offset of each block read, out of the file size.
 fn par_blocks<R: Send>(
     path: &Path,
+    progress: &Progress,
     f: impl Fn(&PrimitiveBlock) -> R + Sync,
 ) -> Result<Vec<R>, Error> {
-    BlobReader::from_path(path)?
+    progress.set_total(std::fs::metadata(path)?.len());
+    let result = BlobReader::from_path(path)?
         .par_bridge()
         .filter_map(|blob| {
             let blob = match blob {
                 Ok(blob) => blob,
                 Err(e) => return Some(Err(e)),
             };
+            if let Some(offset) = blob.offset() {
+                progress.reach(offset.0);
+            }
             match blob.decode() {
                 Ok(BlobDecode::OsmData(block)) => Some(Ok(f(&block))),
                 Ok(_) => None,
                 Err(e) => Some(Err(e)),
             }
         })
-        .collect()
+        .collect();
+    let (_, total) = progress.get();
+    progress.reach(total);
+    result
 }
 
 /// A relation kept in pass 1, with owned tags and members.
@@ -123,6 +133,7 @@ pub struct Pass1<R> {
 /// `finish` turns into the block's result.
 pub fn read_nodes_and_relations<S, R: Send>(
     path: &Path,
+    progress: &Progress,
     store: &NodeStoreKind,
     init: impl Fn() -> S + Sync,
     f: impl Fn(&OsmElement<'_>, &mut S) + Sync,
@@ -133,7 +144,7 @@ pub fn read_nodes_and_relations<S, R: Send>(
         NodeStoreKind::Sorted => None,
         NodeStoreKind::Dense(dir) => Some(Dense::create(dir)?),
     };
-    let blocks = par_blocks(path, |block| {
+    let blocks = par_blocks(path, progress, |block| {
         let mut state = init();
         let mut nodes = NodeChunk::default();
         let mut count = 0usize;
@@ -257,11 +268,12 @@ struct BlockNodes {
 /// Per-block state works as in [`read_nodes_and_relations`].
 pub fn read_ways<S, R: Send>(
     path: &Path,
+    progress: &Progress,
     init: impl Fn() -> S + Sync,
     f: impl Fn(&OsmElement<'_>, &mut S) + Sync,
     finish: impl Fn(S) -> R + Sync,
 ) -> Result<Vec<R>, Error> {
-    par_blocks(path, |block| {
+    par_blocks(path, progress, |block| {
         let mut state = init();
         let mut refs: Vec<i64> = Vec::new();
         block.for_each_element(|element| {

@@ -240,7 +240,20 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
 - Feature counts that differed from Planetiler (`ferries`, `sites`, `water_polygons_labels`) are explained by the diff harness (M2).
 
 ### M5 — Planet
-- Planet run, tuning, robustness (resumability, progress reporting)
+- ⬜ Planet run and tuning
+- ✅ Progress logs every `--progress` seconds (default 10) for the passes (bytes of the PBF), the
+  relations pass and encoding (features): percent, rate, time left
+- ✅ Checkpoint and resume: when reading and rendering took over a minute, the spill store writes
+  its last chunk, syncs the runs and records them with a fingerprint (binary, inputs with size
+  and mtime, zooms, bounds, merge settings) in `<work>/features/manifest`. A failed or killed
+  build rerun with the same fingerprint skips straight to encoding (Romania: 4.0 s instead of
+  8 s); otherwise the old work directory is deleted. Encoding itself is not resumable.
+- ✅ The work directory is always our own (`<output>.tmp`, or `rustile-<output name>` inside
+  `--tmp-dir`): `--tmp-dir /tmp` used to delete `/tmp` itself after the build
+- ✅ Inputs and settings are checked before reading, and all problems are reported together
+  (missing files and Natural Earth shapefiles, zoom range, bounds, output directory)
+- ✅ `--sort-budget` defaults to an eighth of the physical memory, 256 MiB to 3 GiB: fewer runs
+  to merge on the planet. On Romania 256 MiB vs 3 GiB is within noise for time and peak RSS.
 
 ### M6 — Incremental updates from OSM diffs
 - An optional `--persist` build keeps a node store, way→nodes, relation members, reverse indexes (node→ways, way→relations), and a feature store keyed by tile (embedded KV such as `fjall` or `redb`, or custom segment files)

@@ -7,11 +7,12 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::slice::ParallelSliceMut;
 
@@ -21,6 +22,10 @@ use crate::{Error, Tile, key_tile_id};
 const WRITER_BYTES: usize = 4 << 20;
 /// Read and write buffer size of run files.
 const IO_BUFFER: usize = 1 << 20;
+/// File listing the runs of a checkpointed store.
+const MANIFEST: &str = "manifest";
+/// First line of the manifest; bump when the run format changes.
+const MANIFEST_VERSION: &str = "rustile-spill 1";
 
 /// One record in a chunk: its sort key and where its bytes are.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +87,8 @@ pub(crate) struct SpillStore {
     disk: AtomicU64,
     /// First failed run write.
     error: Mutex<Option<io::Error>>,
+    /// Checkpointed: the directory outlives the store, for a later [`SpillStore::open`].
+    keep: AtomicBool,
 }
 
 impl SpillStore {
@@ -96,7 +103,98 @@ impl SpillStore {
             count: AtomicU64::new(0),
             disk: AtomicU64::new(0),
             error: Mutex::new(None),
+            keep: AtomicBool::new(false),
         })
+    }
+
+    /// Writes everything to disk, syncs it and records the runs and `meta` in a manifest; the
+    /// directory is then kept when the store is dropped. Call after all writers are dropped.
+    pub(crate) fn checkpoint(&self, meta: &str) -> Result<(), Error> {
+        let last = std::mem::take(&mut *self.pending.lock().expect("lock poisoned"));
+        if !last.recs.is_empty() {
+            self.spill(last)?;
+        }
+        if let Some(e) = self.error.lock().expect("lock poisoned").take() {
+            return Err(e.into());
+        }
+        let mut manifest = format!(
+            "{MANIFEST_VERSION}\ncount {}\ndisk {}\n",
+            self.len(),
+            self.disk_space()
+        );
+        for path in self.runs.lock().expect("lock poisoned").iter() {
+            let file = File::open(path)?;
+            file.sync_all()?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("run names are ASCII");
+            let _ = writeln!(manifest, "run {name} {}", file.metadata()?.len());
+        }
+        manifest += "meta\n";
+        manifest += meta;
+        let tmp = self.dir.join(format!("{MANIFEST}.tmp"));
+        let mut file = File::create(&tmp)?;
+        file.write_all(manifest.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, self.dir.join(MANIFEST))?;
+        self.keep.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Reopens a store checkpointed in `dir`, with its `meta`; `None` when there is no complete
+    /// checkpoint (no manifest, another version, or run files of the wrong size).
+    pub(crate) fn open(dir: &Path, budget: usize) -> Result<Option<(Self, String)>, Error> {
+        let manifest = match std::fs::read_to_string(dir.join(MANIFEST)) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let Some((head, meta)) = manifest.split_once("\nmeta\n") else {
+            return Ok(None);
+        };
+        let mut lines = head.lines();
+        if lines.next() != Some(MANIFEST_VERSION) {
+            return Ok(None);
+        }
+        let store = Self::create(dir, budget)?;
+        store.keep.store(true, Ordering::Relaxed);
+        for line in lines {
+            let mut parts = line.split(' ');
+            let number = |p: Option<&str>| p.and_then(|n| n.parse::<u64>().ok());
+            match parts.next() {
+                Some("count") => {
+                    let Some(n) = number(parts.next()) else {
+                        return Ok(None);
+                    };
+                    store.count.store(n, Ordering::Relaxed);
+                }
+                Some("disk") => {
+                    let Some(n) = number(parts.next()) else {
+                        return Ok(None);
+                    };
+                    store.disk.store(n, Ordering::Relaxed);
+                }
+                Some("run") => {
+                    let (Some(name), Some(size)) = (parts.next(), number(parts.next())) else {
+                        return Ok(None);
+                    };
+                    let path = dir.join(name);
+                    match std::fs::metadata(&path) {
+                        Ok(m) if m.len() == size => {}
+                        _ => return Ok(None),
+                    }
+                    store.runs.lock().expect("lock poisoned").push(path);
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some((store, meta.to_owned())))
+    }
+
+    /// Deletes the store's directory, checkpointed or not.
+    pub(crate) fn remove(self) {
+        self.keep.store(false, Ordering::Relaxed);
     }
 
     pub(crate) fn writer(&self) -> SpillWriter<'_> {
@@ -192,7 +290,9 @@ impl SpillStore {
 
 impl Drop for SpillStore {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if !self.keep.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 

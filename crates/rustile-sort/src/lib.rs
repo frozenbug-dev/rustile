@@ -112,6 +112,41 @@ impl FeatureStore {
         }))
     }
 
+    /// Reopens a store that [`FeatureStore::checkpoint`] left in `dir`, with the `meta` given
+    /// then. `None` when `dir` holds no complete checkpoint, or for the fjall backend.
+    ///
+    /// # Errors
+    /// When the checkpoint cannot be read.
+    pub fn open(dir: &Path, backend: Backend) -> Result<Option<(Self, String)>, Error> {
+        Ok(match backend {
+            Backend::Spill { budget } => spill::SpillStore::open(dir, budget)?
+                .map(|(store, meta)| (Self(Inner::Spill(store)), meta)),
+            Backend::Fjall => None,
+        })
+    }
+
+    /// Makes the features durable so that a later build can [`FeatureStore::open`] them instead
+    /// of rendering again; the directory then outlives the store until
+    /// [`FeatureStore::remove`]. Returns `false` when the backend cannot (fjall). Call after all
+    /// writers are dropped.
+    ///
+    /// # Errors
+    /// When writing or syncing fails.
+    pub fn checkpoint(&self, meta: &str) -> Result<bool, Error> {
+        match &self.0 {
+            Inner::Spill(s) => s.checkpoint(meta).map(|()| true),
+            Inner::Fjall(_) => Ok(false),
+        }
+    }
+
+    /// Drops the store and deletes its directory, also after a checkpoint.
+    pub fn remove(self) {
+        match self.0 {
+            Inner::Spill(s) => s.remove(),
+            Inner::Fjall(s) => drop(s),
+        }
+    }
+
     /// A buffered writer. Use one per thread or per unit of work; it hands its features to the
     /// store when its buffer fills and on drop.
     pub fn writer(&self) -> Writer<'_> {
@@ -330,5 +365,63 @@ mod tests {
         );
         drop(store);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn checkpointed_store_reopens() {
+        let dir = std::env::temp_dir().join(format!("rustile-sort-ckpt-{}", std::process::id()));
+        let feature = |x: i32| RenderedFeature {
+            tile: TileCoord::new(0, 0, 0),
+            layer: LayerId(0),
+            geom: TileGeom::Points(vec![[x, 0]]),
+            attrs: Arc::from(vec![]),
+        };
+        let xs = |store: &FeatureStore| -> Vec<i32> {
+            store
+                .tiles()
+                .unwrap()
+                .flat_map(|t| {
+                    t.unwrap()
+                        .features()
+                        .map(|v| match decode_feature(v).unwrap().geom {
+                            TileGeom::Points(p) => p[0][0],
+                            _ => unreachable!(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        // A budget of one spills every writer flush: one run per writer, and the rest in memory
+        // until the checkpoint.
+        let backend = Backend::Spill { budget: 1 };
+        let store = FeatureStore::create(&dir, backend).unwrap();
+        for x in [3, 1, 2] {
+            store.writer().add(pack_key(0, 0, x), 0, &feature(x));
+        }
+        assert!(store.checkpoint("bounds 1 2 3 4").unwrap());
+        drop(store);
+        assert!(dir.join("manifest").exists(), "kept after a checkpoint");
+
+        let (store, meta) = FeatureStore::open(&dir, backend).unwrap().unwrap();
+        assert_eq!(meta, "bounds 1 2 3 4");
+        assert_eq!(store.len(), 3);
+        assert_eq!(xs(&store), [1, 2, 3]);
+        drop(store);
+
+        // A truncated run is not a checkpoint.
+        let run = dir.join("run-00000.bin");
+        let len = std::fs::metadata(&run).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&run)
+            .unwrap()
+            .set_len(len - 1)
+            .unwrap();
+        assert!(FeatureStore::open(&dir, backend).unwrap().is_none());
+
+        let store = FeatureStore::create(&dir, backend).unwrap();
+        store.remove();
+        assert!(!dir.exists());
+        assert!(FeatureStore::open(&dir, backend).unwrap().is_none());
     }
 }

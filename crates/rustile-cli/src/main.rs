@@ -5,6 +5,7 @@ mod inspect;
 mod merge;
 mod osm_source;
 mod pipeline;
+mod progress;
 
 use std::path::PathBuf;
 
@@ -54,15 +55,22 @@ enum Command {
         /// Shape sources such as the ocean are clipped to it.
         #[arg(long, value_parser = parse_bounds)]
         bounds: Option<[f64; 4]>,
-        /// Directory for temporary data (deleted after the build). Default: `<output>.tmp`.
+        /// Directory for temporary data: the build works in `rustile-<output name>` inside it
+        /// (default: `<output>.tmp`), which is deleted after a successful build. Rendered
+        /// features are checkpointed there; rerunning a failed build with the same inputs resumes
+        /// from them.
         #[arg(long)]
         tmp_dir: Option<PathBuf>,
         /// How rendered features are sorted on disk.
         #[arg(long, value_enum, default_value_t = Store::Spill)]
         store: Store,
-        /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this.
-        #[arg(long, default_value_t = 256)]
-        sort_budget: usize,
+        /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this. Default: an
+        /// eighth of the physical memory, between 256 MiB and 3 GiB.
+        #[arg(long)]
+        sort_budget: Option<usize>,
+        /// Seconds between progress logs of the long phases (0: none).
+        #[arg(long, default_value_t = 10)]
+        progress: u64,
         /// Node store layout. `auto` picks `dense` for inputs above 10 GB.
         #[arg(long, value_enum, default_value_t = Nodes::Auto)]
         nodes: Nodes,
@@ -134,6 +142,35 @@ enum Target {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// An eighth of the physical memory, between 256 MiB and 3 GiB (spill chunks stay below 4 GiB).
+fn default_sort_budget() -> usize {
+    let budget = physical_memory().map_or(256 << 20, |m| m / 8);
+    let budget = budget.clamp(256 << 20, 3 << 30);
+    tracing::info!(mib = budget >> 20, "sort budget");
+    budget
+}
+
+#[cfg(unix)]
+fn physical_memory() -> Option<usize> {
+    // SAFETY: sysconf only reads system configuration.
+    let (pages, page_size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    let (pages, page_size) = (
+        usize::try_from(pages).ok()?,
+        usize::try_from(page_size).ok()?,
+    );
+    pages.checked_mul(page_size)
+}
+
+#[cfg(not(unix))]
+fn physical_memory() -> Option<usize> {
+    None
+}
+
 fn parse_bounds(s: &str) -> Result<[f64; 4], String> {
     let v: Vec<f64> = s
         .split(',')
@@ -165,10 +202,12 @@ fn main() -> anyhow::Result<()> {
             tmp_dir,
             store,
             sort_budget,
+            progress,
             nodes,
             natural_earth,
             no_merge,
         } => {
+            progress::set_interval(progress);
             let target = match mlt_target {
                 Target::Web => MltTarget::Web,
                 Target::Native => MltTarget::Native,
@@ -193,7 +232,7 @@ fn main() -> anyhow::Result<()> {
                 tmp_dir,
                 store: match store {
                     Store::Spill => Backend::Spill {
-                        budget: sort_budget << 20,
+                        budget: sort_budget.map_or_else(default_sort_budget, |mib| mib << 20),
                     },
                     Store::Fjall => Backend::Fjall,
                 },

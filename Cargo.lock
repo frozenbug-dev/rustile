@@ -1297,6 +1297,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "libc",
  "mimalloc",
  "pmtiles",
  "rayon",

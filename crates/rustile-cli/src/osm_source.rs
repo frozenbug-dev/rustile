@@ -7,8 +7,8 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rustile_core::{
-    ElementKind, GeomKind, Profile, RelationRef, SourceFeature, SourceGeometry, WorldPoint,
-    lon_lat_to_world,
+    ElementKind, GeomKind, Profile, Progress, RelationRef, SourceFeature, SourceGeometry,
+    WorldPoint, lon_lat_to_world,
 };
 use rustile_geom::{
     Polygon, WORLD_METERS, WorldGeom, line_length, point_on_surface, polygons_area,
@@ -20,6 +20,7 @@ use rustile_osm::{
 };
 use tracing::info;
 
+use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
@@ -34,13 +35,22 @@ pub(crate) fn read<P: Profile>(
     tmp_dir: &Path,
 ) -> Result<Option<[f64; 4]>> {
     let t = Instant::now();
-    let pass1 = read_nodes_and_relations(
-        path,
-        node_store,
-        || store.writer(),
-        |n, out| process_node(renderer, n, out),
-        drop,
-        |tags| renderer.profile.keep_relation(tags),
+    let progress = Progress::default();
+    let pass1 = report(
+        "pass 1: nodes and relations",
+        Unit::Bytes,
+        &progress,
+        || {
+            read_nodes_and_relations(
+                path,
+                &progress,
+                node_store,
+                || store.writer(),
+                |n, out| process_node(renderer, n, out),
+                drop,
+                |tags| renderer.profile.keep_relation(tags),
+            )
+        },
     )
     .with_context(|| format!("reading nodes from {}", path.display()))?;
     let nodes = pass1.nodes;
@@ -58,12 +68,16 @@ pub(crate) fn read<P: Profile>(
     let index = MemberIndex::new(&relations);
     let member_writer = MemberWaysWriter::create(tmp_dir)
         .with_context(|| format!("creating member way storage in {}", tmp_dir.display()))?;
-    let blocks = read_ways(
-        path,
-        || (store.writer(), MemberBuf::default()),
-        |w, (out, members)| process_way(renderer, w, &nodes, &index, &relations, out, members),
-        |(_, members)| member_writer.append(&members),
-    )
+    let progress = Progress::default();
+    let blocks = report("pass 2: ways", Unit::Bytes, &progress, || {
+        read_ways(
+            path,
+            &progress,
+            || (store.writer(), MemberBuf::default()),
+            |w, (out, members)| process_way(renderer, w, &nodes, &index, &relations, out, members),
+            |(_, members)| member_writer.append(&members),
+        )
+    })
     .with_context(|| format!("reading ways from {}", path.display()))?;
     blocks
         .into_iter()
@@ -74,13 +88,17 @@ pub(crate) fn read<P: Profile>(
 
     let t = Instant::now();
     let before = store.len();
-    relations
-        .par_iter()
-        .filter(|r| is_area_relation(r))
-        .for_each_init(
+    let areas: Vec<&OsmRelation> = relations.iter().filter(|r| is_area_relation(r)).collect();
+    let progress = Progress::new(areas.len() as u64);
+    report("pass 3: relations", Unit::Count, &progress, || {
+        areas.par_iter().for_each_init(
             || store.writer(),
-            |out, rel| process_relation(renderer, rel, &members, &nodes, out),
+            |out, rel| {
+                process_relation(renderer, rel, &members, &nodes, out);
+                progress.add(1);
+            },
         );
+    });
     info!(features = store.len() - before, elapsed = ?t.elapsed(), "pass 3: relations");
 
     Ok(nodes.bounds())

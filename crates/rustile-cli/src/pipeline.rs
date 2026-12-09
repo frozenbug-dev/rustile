@@ -1,6 +1,6 @@
 //! The build pipeline: read → profile → render → sort → encode → write.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,14 +8,16 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rustile_archive::{ArchiveInfo, PmTilesSink};
 use rustile_core::{
-    ColId, EXTENT, FeatureCollector, GeomKind, Profile, RenderedFeature, SourceFeature, TileCoord,
-    Value,
+    ColId, EXTENT, FeatureCollector, GeomKind, Profile, Progress, RenderedFeature, SourceFeature,
+    TileCoord, Value,
 };
 use rustile_geom::{RenderOptions, WorldGeom, render};
 use rustile_mlt::{TileEncoder, TileFormat};
 use rustile_osm::NodeStoreKind;
 use rustile_sort::{Backend, FeatureStore, Tile, Writer};
 use tracing::info;
+
+use crate::progress::{Unit, report};
 
 /// Settings of one build.
 #[derive(Debug)]
@@ -207,7 +209,7 @@ fn read_shape_source<P: Profile>(
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
     name: &str,
-    path: &std::path::Path,
+    path: &Path,
     bounds: [f64; 4],
 ) -> Result<()> {
     let t = Instant::now();
@@ -276,7 +278,7 @@ impl Geometry for ShapeGeometry {
 fn read_natural_earth<P: Profile>(
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
-    dir: &std::path::Path,
+    dir: &Path,
 ) -> Result<()> {
     use rustile_sources::{Projection, ShapeGeom};
     let t = Instant::now();
@@ -325,8 +327,13 @@ fn read_natural_earth<P: Profile>(
 }
 
 /// Runs a full build.
+///
+/// When reading and rendering took over [`CHECKPOINT_AFTER`], the rendered features are
+/// checkpointed in the work directory before encoding. When a build fails or is killed after that, rerunning it with the same inputs, settings and binary skips reading
+/// and goes straight to encoding.
 pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> {
     let started = Instant::now();
+    validate(config)?;
     let max_zoom = config.max_zoom.min(rustile_sort::MAX_ZOOM);
     let renderer = Renderer {
         profile,
@@ -334,43 +341,47 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         max_zoom,
     };
 
-    let tmp = config.tmp_dir.clone().unwrap_or_else(|| {
-        let mut name = config.output.as_os_str().to_owned();
-        name.push(".tmp");
-        PathBuf::from(name)
-    });
-    let store = FeatureStore::create(&tmp, config.store)
-        .with_context(|| format!("creating the feature store in {}", tmp.display()))?;
-
-    let header_bounds = rustile_osm::header_bounds(&config.osm)
-        .with_context(|| format!("reading the header of {}", config.osm.display()))?;
-    let node_store = node_store_kind(config, &tmp)?;
-    let node_bounds = crate::osm_source::read(
-        &config.osm,
-        &renderer,
-        &store,
-        &node_store,
-        &tmp.join("osm"),
-    )?;
-    let bounds = config
-        .bounds
-        .or(header_bounds)
-        .or(node_bounds)
-        .unwrap_or([-180.0, -85.0, 180.0, 85.0]);
-    for (name, path) in [
-        (
-            "simplified_water_polygons",
-            &config.simplified_water_polygons,
-        ),
-        ("water_polygons", &config.water_polygons),
-    ] {
-        if let Some(path) = path {
-            read_shape_source(&renderer, &store, name, path, bounds)?;
+    let work = work_dir(config);
+    let features_dir = work.join("features");
+    let fingerprint = fingerprint(profile, config)?;
+    let resumed = match FeatureStore::open(&features_dir, config.store)? {
+        Some((store, meta)) => {
+            if let Some(bounds) = parse_checkpoint(&meta, &fingerprint) {
+                Some((store, bounds))
+            } else {
+                info!(dir = %work.display(), "discarding a checkpoint of a different build");
+                store.remove();
+                None
+            }
         }
-    }
-    if let Some(dir) = &config.natural_earth {
-        read_natural_earth(&renderer, &store, dir)?;
-    }
+        None => None,
+    };
+    let (store, bounds) = if let Some((store, bounds)) = resumed {
+        info!(
+            features = store.len(),
+            dir = %work.display(),
+            "resuming from the checkpoint: skipping reading and rendering"
+        );
+        (store, bounds)
+    } else {
+        // Leftovers of a build that failed before its checkpoint.
+        if work.exists() {
+            std::fs::remove_dir_all(&work)
+                .with_context(|| format!("removing {}", work.display()))?;
+        }
+        let store = FeatureStore::create(&features_dir, config.store)
+            .with_context(|| format!("creating the feature store in {}", work.display()))?;
+        let bounds = read_sources(&renderer, config, &store, &work)?;
+        // Only worth it when rendering again would take a while: the checkpoint writes the
+        // features still in memory.
+        if started.elapsed() >= CHECKPOINT_AFTER {
+            let t = Instant::now();
+            if store.checkpoint(&checkpoint_meta(&fingerprint, bounds))? {
+                info!(elapsed = ?t.elapsed(), "checkpoint written");
+            }
+        }
+        (store, bounds)
+    };
     // Natural Earth covers the whole world at low zooms, so tiles there are kept everywhere and
     // clients may ask for any tile.
     let coverage = Coverage::new(
@@ -385,12 +396,6 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     } else {
         bounds
     };
-    info!(
-        features = store.len(),
-        disk_mib = store.disk_space() / 1_048_576,
-        elapsed = ?started.elapsed(),
-        "rendered"
-    );
 
     let t = Instant::now();
     let mut sink = PmTilesSink::create(
@@ -411,9 +416,15 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
         .with_shared_dict(config.mlt_shared_dict);
-    let (tile_count, bytes) =
-        encode_tiles(profile, max_zoom, &coverage, &store, &encoder, &mut sink)?;
+    let progress = Progress::new(store.len());
+    let (tile_count, bytes) = report("encoding", Unit::Count, &progress, || {
+        encode_tiles(
+            profile, max_zoom, &coverage, &store, &encoder, &mut sink, &progress,
+        )
+    })?;
     sink.finish()?;
+    store.remove();
+    let _ = std::fs::remove_dir_all(&work);
     info!(
         tiles = tile_count,
         raw_mib = format!("{:.2}", bytes as f64 / 1_048_576.0),
@@ -431,9 +442,214 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     Ok(())
 }
 
+/// Reads the OSM file and the shape sources into `store`. Returns the map bounds.
+fn read_sources<P: Profile>(
+    renderer: &Renderer<'_, P>,
+    config: &BuildConfig,
+    store: &FeatureStore,
+    work: &Path,
+) -> Result<[f64; 4]> {
+    let started = Instant::now();
+    let header_bounds = rustile_osm::header_bounds(&config.osm)
+        .with_context(|| format!("reading the header of {}", config.osm.display()))?;
+    let node_store = node_store_kind(config, work)?;
+    let node_bounds =
+        crate::osm_source::read(&config.osm, renderer, store, &node_store, &work.join("osm"))?;
+    let bounds = config
+        .bounds
+        .or(header_bounds)
+        .or(node_bounds)
+        .unwrap_or([-180.0, -85.0, 180.0, 85.0]);
+    for (name, path) in [
+        (
+            "simplified_water_polygons",
+            &config.simplified_water_polygons,
+        ),
+        ("water_polygons", &config.water_polygons),
+    ] {
+        if let Some(path) = path {
+            read_shape_source(renderer, store, name, path, bounds)?;
+        }
+    }
+    if let Some(dir) = &config.natural_earth {
+        read_natural_earth(renderer, store, dir)?;
+    }
+    info!(
+        features = store.len(),
+        disk_mib = store.disk_space() / 1_048_576,
+        elapsed = ?started.elapsed(),
+        "rendered"
+    );
+    Ok(bounds)
+}
+
+/// Where a build keeps its temporary data: `<tmp-dir>/rustile-<output name>`, or
+/// `<output>.tmp`. Always a directory of our own, since it is deleted.
+fn work_dir(config: &BuildConfig) -> PathBuf {
+    let name = config.output.file_name().unwrap_or_default();
+    if let Some(dir) = &config.tmp_dir {
+        let mut sub = std::ffi::OsString::from("rustile-");
+        sub.push(name);
+        dir.join(sub)
+    } else {
+        let mut path = config.output.as_os_str().to_owned();
+        path.push(".tmp");
+        PathBuf::from(path)
+    }
+}
+
+/// What the rendered features depend on: the binary, the inputs and the rendering settings.
+/// A checkpoint is reused only when this is unchanged.
+fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
+    let file = |path: &Path| -> Result<String> {
+        let m = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+        let modified = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        Ok(format!("{} {} {modified}", path.display(), m.len()))
+    };
+    let mut lines = vec![
+        format!("version {}", env!("CARGO_PKG_VERSION")),
+        format!("exe {}", file(&std::env::current_exe()?)?),
+        format!("osm {}", file(&config.osm)?),
+        format!("profile {}", profile.name()),
+        format!("zooms {} {}", config.min_zoom, config.max_zoom),
+        format!("bounds {:?}", config.bounds),
+    ];
+    for (name, path) in [
+        ("water", &config.water_polygons),
+        ("simplified_water", &config.simplified_water_polygons),
+        ("natural_earth", &config.natural_earth),
+    ] {
+        lines.push(match path {
+            Some(path) => format!("{name} {}", file(path)?),
+            None => format!("{name} -"),
+        });
+    }
+    // Merging changes how features are filtered while rendering (`--no-merge`).
+    let merge: Vec<String> = (0..profile.layers().len())
+        .flat_map(|layer| {
+            let layer = rustile_core::LayerId(u8::try_from(layer).expect("below 256 layers"));
+            (0..=rustile_sort::MAX_ZOOM).map(move |z| format!("{:?}", profile.merge(layer, z)))
+        })
+        .collect();
+    lines.push(format!("merge {}", merge.join(",")));
+    Ok(lines.join("\n"))
+}
+
+/// Builds whose reading and rendering take longer than this checkpoint the rendered features.
+const CHECKPOINT_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+const CHECKPOINT_BOUNDS: &str = "\n-- bounds ";
+
+fn checkpoint_meta(fingerprint: &str, bounds: [f64; 4]) -> String {
+    let [a, b, c, d] = bounds;
+    format!("{fingerprint}{CHECKPOINT_BOUNDS}{a} {b} {c} {d}")
+}
+
+/// The bounds saved with a checkpoint, when it was made by a build with `fingerprint`.
+fn parse_checkpoint(meta: &str, fingerprint: &str) -> Option<[f64; 4]> {
+    let (saved, bounds) = meta.split_once(CHECKPOINT_BOUNDS)?;
+    if saved != fingerprint {
+        return None;
+    }
+    let v: Vec<f64> = bounds
+        .split(' ')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    v.try_into().ok()
+}
+
+/// Checks the inputs and settings before the long read, and reports every problem at once.
+fn validate(config: &BuildConfig) -> Result<()> {
+    let mut problems = Vec::new();
+    if !config.osm.is_file() {
+        problems.push(format!("--osm {}: no such file", config.osm.display()));
+    }
+    if config.output.is_dir() {
+        problems.push(format!(
+            "--output {}: is a directory",
+            config.output.display()
+        ));
+    }
+    let parent = config
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !parent.is_dir() {
+        problems.push(format!(
+            "--output: directory {} does not exist",
+            parent.display()
+        ));
+    }
+    if config.min_zoom > config.max_zoom {
+        problems.push(format!(
+            "--min-zoom {} is above --max-zoom {}",
+            config.min_zoom, config.max_zoom
+        ));
+    }
+    if config.max_zoom > rustile_sort::MAX_ZOOM {
+        problems.push(format!(
+            "--max-zoom {} is above the highest supported zoom, {}",
+            config.max_zoom,
+            rustile_sort::MAX_ZOOM
+        ));
+    }
+    if let Some([min_lon, min_lat, max_lon, max_lat]) = config.bounds {
+        let lon = -180.0..=180.0;
+        let lat = -90.0..=90.0;
+        let inside = lon.contains(&min_lon)
+            && lon.contains(&max_lon)
+            && lat.contains(&min_lat)
+            && lat.contains(&max_lat);
+        if !inside || min_lon >= max_lon || min_lat >= max_lat {
+            problems.push(
+                "--bounds must be min_lon,min_lat,max_lon,max_lat within the world".to_owned(),
+            );
+        }
+    }
+    for (flag, path) in [
+        ("--water-polygons", &config.water_polygons),
+        (
+            "--simplified-water-polygons",
+            &config.simplified_water_polygons,
+        ),
+    ] {
+        if let Some(path) = path
+            && !path.exists()
+        {
+            problems.push(format!("{flag} {}: not found", path.display()));
+        }
+    }
+    if let Some(dir) = &config.natural_earth {
+        let missing: Vec<&str> = rustile_shortbread::natural_earth::SOURCES
+            .iter()
+            .copied()
+            .filter(|name| !dir.join(format!("{name}.shp")).is_file())
+            .collect();
+        if !missing.is_empty() {
+            problems.push(format!(
+                "--natural-earth {}: missing {} (run `mise run data:natural-earth`)",
+                dir.display(),
+                missing.join(", ")
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        anyhow::bail!("invalid build settings:\n  {}", problems.join("\n  "))
+    }
+}
+
 /// Picks the node store layout: as configured, else dense for inputs above
 /// [`DENSE_NODES_ABOVE`].
-fn node_store_kind(config: &BuildConfig, tmp: &std::path::Path) -> Result<NodeStoreKind> {
+fn node_store_kind(config: &BuildConfig, tmp: &Path) -> Result<NodeStoreKind> {
     let layout = match config.nodes {
         Some(layout) => layout,
         None if std::fs::metadata(&config.osm)?.len() > DENSE_NODES_ABOVE => NodeLayout::Dense,
@@ -458,6 +674,7 @@ fn encode_tiles(
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
+    progress: &Progress,
 ) -> Result<(usize, usize)> {
     let mut bytes = 0usize;
     let mut tile_count = 0usize;
@@ -496,6 +713,7 @@ fn encode_tiles(
         });
         for batch in batches {
             let batch = batch?;
+            progress.add(batch.iter().map(|t| t.features().count() as u64).sum());
             let encoded: Vec<(TileCoord, Vec<u8>)> = batch
                 .par_iter()
                 .filter_map(|tile| {
@@ -548,6 +766,30 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn checkpoint_meta_round_trips() {
+        use super::{checkpoint_meta, parse_checkpoint};
+        let meta = checkpoint_meta("osm a 1 2\nzooms 0 14", [20.5, 43.0, 29.75, 48.25]);
+        assert_eq!(
+            parse_checkpoint(&meta, "osm a 1 2\nzooms 0 14"),
+            Some([20.5, 43.0, 29.75, 48.25])
+        );
+        assert_eq!(parse_checkpoint(&meta, "osm a 1 3\nzooms 0 14"), None);
+    }
+
+    #[test]
+    fn work_dir_is_our_own() {
+        use std::path::PathBuf;
+        let mut config = test_config(PathBuf::from("out/romania.pmtiles"));
+        assert_eq!(work_dir(&config), PathBuf::from("out/romania.pmtiles.tmp"));
+        // Never the given directory itself: it is deleted after the build.
+        config.tmp_dir = Some(PathBuf::from("/tmp"));
+        assert_eq!(
+            work_dir(&config),
+            PathBuf::from("/tmp/rustile-romania.pmtiles")
+        );
+    }
+
+    #[test]
     fn tiles_outside_bounds_are_skipped() {
         use super::{Coverage, TileCoord};
         let romania = [20.2, 43.6, 29.7, 48.3];
@@ -567,6 +809,24 @@ mod tests {
 
     use super::*;
 
+    fn test_config(output: PathBuf) -> BuildConfig {
+        BuildConfig {
+            osm: PathBuf::new(),
+            output,
+            format: TileFormat::Mvt,
+            mlt_shared_dict: false,
+            min_zoom: 0,
+            max_zoom: 14,
+            water_polygons: None,
+            simplified_water_polygons: None,
+            bounds: None,
+            tmp_dir: None,
+            store: Backend::Spill { budget: 1 << 20 },
+            nodes: None,
+            natural_earth: None,
+        }
+    }
+
     /// Builds Monaco as MLT and MVT (when `mise run data:monaco` was run) and checks that both
     /// archives decode to the same features.
     #[test]
@@ -585,18 +845,8 @@ mod tests {
             let output = dir.join(format!("monaco-{name}.pmtiles"));
             let config = BuildConfig {
                 osm: osm.clone(),
-                output: output.clone(),
                 format,
-                mlt_shared_dict: false,
-                min_zoom: 0,
-                max_zoom: 14,
-                water_polygons: None,
-                simplified_water_polygons: None,
-                bounds: None,
-                tmp_dir: None,
-                store: Backend::Spill { budget: 1 << 20 },
-                nodes: None,
-                natural_earth: None,
+                ..test_config(output.clone())
             };
             build(&Shortbread::default(), &config).unwrap();
             layers.push(crate::inspect::inspect(&output).unwrap().layers);
