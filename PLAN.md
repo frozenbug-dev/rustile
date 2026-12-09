@@ -104,7 +104,15 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
     labels) then start at z6. There is no "continents" layer in Shortbread: land is the
     background wherever there is no ocean.
   - With it, every tile at z0–5 is written for the whole world (not only the extract's bounds),
-    and the archive bounds are the world. Romania: +125 ms to read, z0–5 1.3 MB.
+    and the archive bounds are the world.
+  - Two layers of our own beyond Shortbread (ignored by Shortbread styles):
+    - `physical_labels` (points: `kind`, `name`, `name_en`, `name_de`, `rank`): continents,
+      oceans, seas, gulfs, bays, straits, mountain ranges, deserts, islands, ... from the 10m
+      geography region and marine polygons, between NE's `min_label` and `max_label` zooms.
+    - `bathymetry` (polygons: `depth` 200…10000 m), stacked bands from NE 10m, z0–8, merged per
+      tile with 1 px tolerance; sort key = depth so deeper bands draw on top.
+  - Romania: +0.5 s to read (295k features, mostly bathymetry), z0–5 4.6 MB (was 1.3 MB without
+    the two new layers); bathymetry 2.3 MB, physical labels 155 KB in all.
 - ✅ Diff harness against Planetiler's Shortbread output: `rustile diff A B` (and `mise run diff:romania`). Matching tiles feature by feature is not possible (clipping and merging differ), so it summarises each layer and compares the summaries: zoom range, features and vertices per zoom, geometry types, columns, and values with their counts and first zoom. Build with `--no-merge` for comparable counts.
   - Fixed: features reaching past the bounds got tiles there (the Constanța–Poti ferry put about 740 z14 tiles in the Black Sea). Tiles outside the bounds are now skipped, as Planetiler does.
   - Where we follow the spec and Planetiler's `shortbread.yml` does not: aerialway kind `rope-tow`, the `buildings.dummy` column, land zoom levels (farmland and residential from z10; park, grass and meadow from z11), `school` and `sports_centre` in `sites`, `path` from z13 in `streets` and z14 in `street_labels`, `river` as a water kind, empty strings for absent `surface`, `bicycle` and `horse`, and the `public_transport` kinds (Planetiler adds shelters, taxis and more).

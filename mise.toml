@@ -28,16 +28,18 @@ done
 """
 
 [tasks."data:natural-earth"]
-description = "Download the Natural Earth shapefiles for the world at z0-5 (18 MB)"
+description = "Download the Natural Earth shapefiles: the world at z0-5, physical labels, bathymetry (75 MB)"
 run = """
 mkdir -p data/in/natural-earth && cd data/in/natural-earth
-for f in 110m_physical/ne_110m_ocean 50m_physical/ne_50m_ocean 10m_physical/ne_10m_ocean \
-  110m_physical/ne_110m_lakes 50m_physical/ne_50m_lakes \
-  110m_cultural/ne_110m_admin_0_boundary_lines_land 50m_cultural/ne_50m_admin_0_boundary_lines_land \
-  10m_cultural/ne_10m_admin_0_boundary_lines_land 50m_cultural/ne_50m_admin_0_countries; do
+for f in 110m/physical/ne_110m_ocean 50m/physical/ne_50m_ocean 10m/physical/ne_10m_ocean \
+  110m/physical/ne_110m_lakes 50m/physical/ne_50m_lakes \
+  110m/cultural/ne_110m_admin_0_boundary_lines_land 50m/cultural/ne_50m_admin_0_boundary_lines_land \
+  10m/cultural/ne_10m_admin_0_boundary_lines_land 50m/cultural/ne_50m_admin_0_countries \
+  10m/physical/ne_10m_geography_regions_polys 10m/physical/ne_10m_geography_marine_polys \
+  10m/physical/ne_10m_bathymetry_all; do
   n=$(basename $f)
-  if [ ! -f $n.shp ]; then
-    curl -fL -o $n.zip https://naciscdn.org/naturalearth/$f.zip && unzip -q -o $n.zip && rm $n.zip
+  if [ ! -f $n.shp ] && [ ! -f $n.done ]; then
+    curl -fL -o $n.zip https://naciscdn.org/naturalearth/$f.zip && unzip -q -o $n.zip && rm $n.zip && touch $n.done
   fi
 done
 """

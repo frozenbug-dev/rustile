@@ -3,7 +3,8 @@
 //! Covers every layer except `ocean`, which comes from osmdata water polygons rather than OSM
 //! elements. Areas are closed ways and `multipolygon` relations alike; country and state
 //! boundaries come from `boundary` relations. Optionally, Natural Earth fills z0-5 for the whole
-//! world (see [`natural_earth`]).
+//! world (see [`natural_earth`]), with two layers of our own: `physical_labels` (continents,
+//! seas, mountain ranges, ...) and `bathymetry`.
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -173,6 +174,15 @@ layer!(place_labels, 24, "place_labels", [
     POPULATION = "population": I64,
 ]);
 layer!(addresses, 25, "addresses", [HOUSENAME = "housename": Str, HOUSENUMBER = "housenumber": Str]);
+// Not in Shortbread: Natural Earth only (see [`natural_earth`]).
+layer!(physical_labels, 26, "physical_labels", [
+    KIND = "kind": Str,
+    NAME = "name": Str,
+    NAME_EN = "name_en": Str,
+    NAME_DE = "name_de": Str,
+    RANK = "rank": I64,
+]);
+layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
 
 const LAYERS: &[LayerSchema] = &[
     ocean::SCHEMA,
@@ -201,6 +211,8 @@ const LAYERS: &[LayerSchema] = &[
     pois::SCHEMA,
     place_labels::SCHEMA,
     addresses::SCHEMA,
+    physical_labels::SCHEMA,
+    bathymetry::SCHEMA,
 ];
 
 /// The Shortbread v1.0 profile.
@@ -243,8 +255,9 @@ impl Profile for Shortbread {
     /// Below z14, merge features whose attributes repeat a lot: areas by kind, line networks.
     /// Not `water_polygons` (`way_area` differs per feature), labels and points.
     fn merge(&self, layer: LayerId, zoom: u8) -> Option<f64> {
-        const MERGED: [LayerId; 15] = [
+        const MERGED: [LayerId; 16] = [
             ocean::ID,
+            bathymetry::ID,
             land::ID,
             sites::ID,
             water_lines::ID,
@@ -265,7 +278,7 @@ impl Profile for Shortbread {
         }
         // Land cover dominates low-zoom tiles; about 1 px is invisible once neighbouring
         // polygons are fused (tilemaker's Shortbread config uses about the same).
-        if zoom < 13 && (layer == land::ID || layer == sites::ID) {
+        if zoom < 13 && (layer == land::ID || layer == sites::ID) || layer == bathymetry::ID {
             Some(1.0)
         } else {
             Some(0.1)

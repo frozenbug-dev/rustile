@@ -50,6 +50,9 @@
         { id: 'bg', type: 'background', paint: { 'background-color': '#f2efe9' } },
         { id: 'ocean', type: 'fill', source: 'sb', 'source-layer': 'ocean',
           paint: { 'fill-color': '#aad3df' } },
+        // Bands stack: deeper ones lie on top of shallower ones, so the ocean darkens with depth.
+        { id: 'bathymetry', type: 'fill', source: 'sb', 'source-layer': 'bathymetry',
+          paint: { 'fill-color': '#1f5f8b', 'fill-opacity': 0.07, 'fill-antialias': false } },
         { id: 'land', type: 'fill', source: 'sb', 'source-layer': 'land', paint: {
           'fill-color': ['match', ['get', 'kind'],
             ['forest', 'park', 'garden', 'grass', 'meadow', 'village_green', 'recreation_ground',
@@ -105,6 +108,17 @@
           layout: { 'text-field': ['get', 'name'], 'text-font': ['Open Sans Semibold'],
                     'text-size': 16, 'text-transform': 'uppercase', 'text-letter-spacing': 0.2 },
           paint: { 'text-color': '#8a5a8a', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } },
+        { id: 'physical-labels', type: 'symbol', source: 'sb', 'source-layer': 'physical_labels',
+          layout: { 'text-field': ['get', 'name'], 'text-font': ['Open Sans Semibold'],
+                    'symbol-sort-key': ['get', 'rank'], 'text-max-width': 8,
+                    'text-size': ['match', ['get', 'kind'], ['continent', 'ocean'], 16, 'sea', 13, 11],
+                    'text-transform': ['match', ['get', 'kind'], ['continent', 'ocean'], 'uppercase', 'none'],
+                    'text-letter-spacing': ['match', ['get', 'kind'], ['continent', 'ocean'], 0.3, 0.05] },
+          paint: { 'text-color': ['match', ['get', 'kind'],
+                     ['ocean', 'sea', 'gulf', 'bay', 'strait', 'channel', 'sound', 'lagoon', 'fjord',
+                      'inlet', 'reef', 'river', 'water'], '#3b6e8f',
+                     'continent', '#6b5a48', '#8a7560'],
+                   'text-halo-color': 'rgba(255,255,255,0.7)', 'text-halo-width': 1.2 } },
       ],
     };
   }

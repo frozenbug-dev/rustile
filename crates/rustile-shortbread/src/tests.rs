@@ -32,7 +32,8 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 26);
+    assert_eq!(LAYERS.len(), 28);
+    assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
     assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
     assert_eq!(LAYERS[usize::from(addresses::ID.0)].name, "addresses");
     assert_eq!(LAYERS[usize::from(place_labels::ID.0)].name, "place_labels");
@@ -197,4 +198,69 @@ fn keeps_only_relevant_relations() {
         !Shortbread::default().keep_relation(&[("type", "boundary"), ("boundary", "postal_code")])
     );
     assert!(!Shortbread::default().keep_relation(&[("type", "route")]));
+}
+
+fn run_source(source: &'static str, tags: &[(&str, &str)]) -> Vec<EmittedFeature> {
+    let f = SourceFeature {
+        source,
+        ..SourceFeature::new(ElementKind::Shape, 1, tags, true)
+    };
+    run_feature(&f)
+}
+
+#[test]
+fn natural_earth_physical_labels() {
+    let fs = run_source(
+        "ne_10m_geography_marine_polys",
+        &[
+            ("featurecla", "sea"),
+            ("name", "Black Sea"),
+            ("name_en", "Black Sea"),
+            ("name_de", "Schwarzes Meer"),
+            ("min_label", "3.5"),
+            ("max_label", "8.0"),
+            ("scalerank", "1"),
+        ],
+    );
+    assert_eq!(fs.len(), 1);
+    let f = &fs[0];
+    assert_eq!(
+        (f.layer, f.kind, f.min_zoom, f.max_zoom),
+        (physical_labels::ID, GeomKind::Point, 3, 8)
+    );
+    let a = attrs(f, 5);
+    assert!(a.contains(&(physical_labels::KIND, Value::from("sea"))));
+    assert!(a.contains(&(physical_labels::NAME_DE, Value::from("Schwarzes Meer"))));
+    assert!(a.contains(&(physical_labels::RANK, Value::from(1i64))));
+    // Upper-case `name` gives way to `name_en`; unknown classes are dropped.
+    let fs = run_source(
+        "ne_10m_geography_regions_polys",
+        &[
+            ("featurecla", "Continent"),
+            ("name", "AFRICA"),
+            ("name_en", "Africa"),
+        ],
+    );
+    assert!(attrs(&fs[0], 0).contains(&(physical_labels::NAME, Value::from("Africa"))));
+    let fs = run_source(
+        "ne_10m_geography_regions_polys",
+        &[("featurecla", "Dragons-be-here"), ("name", "x")],
+    );
+    assert!(fs.is_empty());
+}
+
+#[test]
+fn natural_earth_bathymetry() {
+    let fs = run_source(
+        "ne_10m_bathymetry_G_4000",
+        &[("featurecla", "Bathymetry"), ("depth", "4000")],
+    );
+    assert_eq!(fs.len(), 1);
+    let f = &fs[0];
+    assert_eq!(
+        (f.layer, f.min_zoom, f.max_zoom),
+        (bathymetry::ID, 0, natural_earth::BATHYMETRY_MAX_ZOOM)
+    );
+    assert_eq!(f.sort_key, 4000);
+    assert!(attrs(f, 0).contains(&(bathymetry::DEPTH, Value::from(4000i64))));
 }
