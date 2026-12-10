@@ -1,41 +1,25 @@
 # rustile
 
-rustile turns OpenStreetMap data into vector map tiles. It reads an OSM PBF extract (or the
-planet), renders it with the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0
-schema, and writes a single archive of tiles ready to serve:
+rustile turns OpenStreetMap data into vector map tiles. It reads an OSM PBF extract (or the planet), renders it with the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, and writes a single archive of tiles ready to serve:
 
-- **Tile formats:** [MapLibre Tiles](https://github.com/maplibre/maplibre-tile-spec) (MLT, the
-  default) or Mapbox Vector Tiles (MVT)
-- **Archive formats:** [PMTiles](https://docs.protomaps.com/pmtiles/) (one static file) or
-  MBTiles (SQLite)
-- **Keeping tiles current:** a build can keep its state, so `rustile update` applies OSM
-  replication diffs and rewrites only the tiles that changed
+- **Tile formats:** [MapLibre Tiles](https://github.com/maplibre/maplibre-tile-spec) (MLT, the default) or Mapbox Vector Tiles (MVT)
+- **Archive formats:** [PMTiles](https://docs.protomaps.com/pmtiles/) (one static file) or MBTiles (SQLite)
+- **Keeping tiles current:** a build can keep its state, so `rustile update` applies OSM replication diffs and rewrites only the tiles that changed
 
 It is a single Rust binary, in the spirit of [Planetiler](https://github.com/onthegomap/planetiler).
 
-> **Status:** experimental. Monaco and Romania build, update and render correctly; a full
-> planet run has not been done yet (see [PLAN.md](PLAN.md) for the projection and open work).
+> **Status:** experimental. Monaco and Romania build, update and render correctly; a full planet run has not been done yet (see [PLAN.md](PLAN.md) for the projection and open work).
 
 ## Goals
 
-1. **Fast, with predictable memory.** Features are rendered in parallel, encoded compactly,
-   sorted on disk with a bounded memory budget, and encoded into tiles while the sorted runs
-   are still being read.
-2. **MLT first.** Features go straight from the profile into MLT's columnar layer writers; MVT
-   is the second format, not the other way round. The encoder can be tuned for MapLibre GL JS,
-   MapLibre Native, size or build-to-build diffs (`--mlt-target`).
-3. **Correct Shortbread.** All 26 Shortbread layers, including line and polygon merging at low
-   zooms, multipolygons, boundaries from relations, the ocean from OSM water polygons and the
-   world at z0–5 from Natural Earth. Two extra layers, `physical_labels` and `bathymetry`, add
-   continent, sea and mountain labels and ocean depth bands; Shortbread styles ignore them.
-4. **Incremental updates.** Applying a day of changes to Romania takes about 3 seconds instead
-   of a full rebuild, and the result is byte-identical to building the updated extract from
-   scratch.
+1. **Fast, with predictable memory.** Features are rendered in parallel, encoded compactly, sorted on disk with a bounded memory budget, and encoded into tiles while the sorted runs are still being read.
+2. **MLT first.** Features go straight from the profile into MLT's columnar layer writers; MVT is the second format, not the other way round. The encoder can be tuned for MapLibre GL JS, MapLibre Native, size or build-to-build diffs (`--mlt-target`).
+3. **Correct Shortbread.** All 26 Shortbread layers, including line and polygon merging at low zooms, multipolygons, boundaries from relations, the ocean from OSM water polygons and the world at z0–5 from Natural Earth. Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands; Shortbread styles ignore them.
+4. **Incremental updates.** Applying a day of changes to Romania takes about 3 seconds instead of a full rebuild, and the result is byte-identical to building the updated extract from scratch.
 
 ## Compared to Planetiler
 
-Planetiler is the mature, planet-proven tool this project learns from. rustile is narrower
-(one schema, profiles written in Rust) and aims to be faster and to update tiles in place.
+Planetiler is the mature, planet-proven tool this project learns from. rustile is narrower (one schema, profiles written in Rust) and aims to be faster and to update tiles in place.
 
 | | rustile | Planetiler |
 |---|---|---|
@@ -48,9 +32,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | Merging at low zooms | Yes, for Shortbread's line and area layers | Not in its `shortbread.yml` |
 | Planet builds | Not run yet | Routine |
 
-**Speed and memory** (Romania, with the ocean, the same bounds, both in the same Docker VM
-with 4 CPUs and 8 GB; Planetiler 0.10.3-SNAPSHOT with its bundled `shortbread.yml`; measured
-2026-12-09 with `mise run bench:romania`):
+**Speed and memory** (Romania, with the ocean, the same bounds, both in the same Docker VM with 4 CPUs and 8 GB; Planetiler 0.10.3-SNAPSHOT with its bundled `shortbread.yml`; measured 2026-12-09 with `mise run bench:romania`):
 
 | | wall time | peak RSS |
 |---|---|---|
@@ -59,35 +41,22 @@ with 4 CPUs and 8 GB; Planetiler 0.10.3-SNAPSHOT with its bundled `shortbread.ym
 | rustile, MVT | 15.6 s | 1.52 GiB |
 | Planetiler, MVT | 38.3 s | 2.22 GiB |
 
-**Size.** Served with gzip, as an HTTP server sends them, rustile's MLT tiles for Romania total
-266 MB against Planetiler's 357 MB (z14: 159 MB against 183 MB). The archive files are not
-comparable directly: rustile stores MLT uncompressed (Martin rejects gzipped MLT), Planetiler
-gzips it.
+**Size.** Served with gzip, as an HTTP server sends them, rustile's MLT tiles for Romania total 266 MB against Planetiler's 357 MB (z14: 159 MB against 183 MB). The archive files are not comparable directly: rustile stores MLT uncompressed (Martin rejects gzipped MLT), Planetiler gzips it.
 
-**Output differences.** `rustile diff` compares the two layer by layer (`mise run diff:romania`).
-The remaining differences are deliberate and documented in [PLAN.md](PLAN.md) (milestone M2).
-The main ones:
+**Output differences.** `rustile diff` compares the two layer by layer (`mise run diff:romania`). The remaining differences are deliberate and documented in [PLAN.md](PLAN.md) (milestone M2). The main ones:
 
-- rustile follows the Shortbread spec where Planetiler's `shortbread.yml` differs: some zoom
-  levels, kinds and columns.
-- Boundaries come from relations, as the spec says. Planetiler takes them from way tags and so
-  misses borders drawn by untagged ways, such as the Danube and Prut river borders and maritime
-  borders in Romania.
-- Closed dams and piers are polygons only, and closed service roads without `area=yes` are lines.
-  Planetiler also emits closed dams and piers as lines, and fills closed service roads as
-  polygons.
+- rustile follows the Shortbread spec where Planetiler's `shortbread.yml` differs: some zoom levels, kinds and columns.
+- Boundaries come from relations, as the spec says. Planetiler takes them from way tags and so misses borders drawn by untagged ways, such as the Danube and Prut river borders and maritime borders in Romania.
+- Closed dams and piers are polygons only, and closed service roads without `area=yes` are lines. Planetiler also emits closed dams and piers as lines, and fills closed service roads as polygons.
 
 ## Usage
 
 ### Requirements
 
-- Rust 1.90 or newer (edition 2024). With [mise](https://mise.jdx.dev), `mise install` sets up
-  the toolchain and the tools the tasks below use.
+- Rust 1.90 or newer (edition 2024). With [mise](https://mise.jdx.dev), `mise install` sets up the toolchain and the tools the tasks below use.
 - `curl` and `unzip`, to download data and replication diffs.
 - Docker, only to view tiles (Martin and the viewer in `compose.yaml`).
-- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF)
-  peaks around 1.4–1.6 GiB of RAM. For the planet, see [PLAN.md](PLAN.md): about 300 GB of
-  temporary disk and, for full speed, 128 GB of RAM.
+- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. For the planet, see [PLAN.md](PLAN.md): about 300 GB of temporary disk and, for full speed, 128 GB of RAM.
 
 ### 1. Build the binary
 
@@ -106,8 +75,7 @@ mise run data:water          # OSM water polygons for the ocean (24 MB + 935 MB)
 mise run data:natural-earth  # Natural Earth for the world at z0–5 (75 MB)
 ```
 
-Everything goes to `data/in/`. The water polygons and Natural Earth are optional: without
-them there is no ocean, and z0–5 only shows what the extract contains.
+Everything goes to `data/in/`. The water polygons and Natural Earth are optional: without them there is no ocean, and z0–5 only shows what the extract contains.
 
 ### 3. Build tiles
 
@@ -130,11 +98,9 @@ rustile build --osm data/in/romania.osm.pbf -o data/out/romania-live.mbtiles \
   --persist data/state/romania
 ```
 
-This is `mise run build:romania`. Keeping the state makes the build slower (Romania: about 35 s
-instead of 9 s on an Apple M5) and takes disk (3.4 GB for Romania).
+This is `mise run build:romania`. Keeping the state makes the build slower (Romania: about 35 s instead of 9 s on an Apple M5) and takes disk (3.4 GB for Romania).
 
-A build prints progress every 10 seconds. If a long build fails after rendering, rerunning the
-same command resumes from its checkpoint instead of starting over.
+A build prints progress every 10 seconds. If a long build fails after rendering, rerunning the same command resumes from its checkpoint instead of starting over.
 
 ### 4. View the tiles
 
@@ -142,11 +108,8 @@ same command resumes from its checkpoint instead of starting over.
 mise run serve   # docker compose up
 ```
 
-- [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on
-  <http://localhost:3000>, named after the file (`romania-live.mbtiles` → `romania-live`). It
-  picks up new and changed archives without a restart.
-- The viewer is at <http://localhost:8080>. Pick an archive from the list, or open
-  `http://localhost:8080/?source=romania-live`.
+- [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, named after the file (`romania-live.mbtiles` → `romania-live`). It picks up new and changed archives without a restart.
+- The viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania-live`.
 
 Martin 2.1.0 or newer is needed to serve MLT from MBTiles (`compose.yaml` pins 2.1.0).
 
@@ -156,21 +119,14 @@ Martin 2.1.0 or newer is needed to serve MLT from MBTiles (`compose.yaml` pins 2
 rustile update --state data/state/romania --archive data/out/romania-live.mbtiles
 ```
 
-This is `mise run update:romania`. It reads the replication server and sequence number that
-the PBF header recorded (Geofabrik extracts have them), downloads the diffs published since
-(at most 30 per run), and applies them:
+This is `mise run update:romania`. It reads the replication server and sequence number that the PBF header recorded (Geofabrik extracts have them), downloads the diffs published since (at most 30 per run), and applies them:
 
-- **MBTiles:** only the changed tiles are replaced, in one transaction, and Martin serves them
-  within a second.
-- **PMTiles:** the whole file is rewritten, copying the unchanged tiles. Romania takes 0.3 s,
-  but on a large archive this costs a full rewrite each time.
+- **MBTiles:** only the changed tiles are replaced, in one transaction, and Martin serves them within a second.
+- **PMTiles:** the whole file is rewritten, copying the unchanged tiles. Romania takes 0.3 s, but on a large archive this costs a full rewrite each time.
 
-Run it on a schedule, for example from cron; when nothing is new it says "up to date" and exits.
-To apply change files yourself, pass them with `--osc`.
+Run it on a schedule, for example from cron; when nothing is new it says "up to date" and exits. To apply change files yourself, pass them with `--osc`.
 
-On Docker Desktop (macOS, Windows), file locks do not reach Martin inside the VM, so a few
-requests can fail during the ~0.1 s commit of an update. On a single Linux host they wait for
-the commit instead.
+On Docker Desktop (macOS, Windows), file locks do not reach Martin inside the VM, so a few requests can fail during the ~0.1 s commit of an update. On a single Linux host they wait for the commit instead.
 
 ### 6. Check the output
 
@@ -179,8 +135,7 @@ rustile inspect data/out/romania-live.mbtiles
 rustile diff data/out/romania.pmtiles data/bench/romania-planetiler-mvt.pmtiles
 ```
 
-`inspect` prints tile counts and sizes per zoom, features and bytes per layer, and the largest
-tiles. `diff` compares two archives layer by layer (see below).
+`inspect` prints tile counts and sizes per zoom, features and bytes per layer, and the largest tiles. `diff` compares two archives layer by layer (see below).
 
 ### mise tasks
 
@@ -207,8 +162,7 @@ rustile inspect  Print statistics of an archive
 rustile diff     Compare two archives layer by layer
 ```
 
-Logs go to stderr at the `info` level; set `RUST_LOG` to change it (for example
-`RUST_LOG=debug`, or `RUST_LOG=info,fjall=warn`).
+Logs go to stderr at the `info` level; set `RUST_LOG` to change it (for example `RUST_LOG=debug`, or `RUST_LOG=info,fjall=warn`).
 
 ### `rustile build`
 
@@ -254,10 +208,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 |---|---|---|
 | `--persist <DIR>` | off | Keep the state that `rustile update` needs in this directory: the OSM data, reverse indexes and every tile's rendered features. Needs the sorted node store (`--nodes sorted`, which `auto` picks for extracts). |
 
-**Checkpoints.** When reading and rendering took over a minute, the rendered features are
-checkpointed in the temporary directory before encoding. If the build then fails or is killed,
-rerunning it with the same inputs, settings and binary skips straight to encoding. Otherwise
-the old temporary directory is deleted.
+**Checkpoints.** When reading and rendering took over a minute, the rendered features are checkpointed in the temporary directory before encoding. If the build then fails or is killed, rerunning it with the same inputs, settings and binary skips straight to encoding. Otherwise the old temporary directory is deleted.
 
 ### `rustile update`
 
@@ -265,9 +216,7 @@ the old temporary directory is deleted.
 rustile update --state <DIR> --archive <ARCHIVE> [--osc <FILE>...] [--max-diffs <N>]
 ```
 
-Applies OSM changes to an archive built with `--persist`. It renders again only the changed
-elements and those that depend on them (the ways of a moved node, the relations of a changed
-way, the members of a changed relation), and re-encodes only the tiles they touch.
+Applies OSM changes to an archive built with `--persist`. It renders again only the changed elements and those that depend on them (the ways of a moved node, the relations of a changed way, the members of a changed relation), and re-encodes only the tiles they touch.
 
 | Option | Default | Description |
 |---|---|---|
@@ -276,10 +225,7 @@ way, the members of a changed relation), and re-encodes only the tiles they touc
 | `--osc <FILE>...` | none | Change files (`.osc` or `.osc.gz`) to apply, in order. Without any, the next diffs are downloaded from the replication server recorded in the PBF header. |
 | `--max-diffs <N>` | `30` | The most replication diffs to apply in one run. |
 
-The state records the replication sequence it is at; each run continues from there and stops
-at the latest published diff. Change files given with `--osc` do not advance it (their
-sequence is unknown), and applying a diff twice is harmless. Downloaded diffs are kept in
-`<state>/changes/`.
+The state records the replication sequence it is at; each run continues from there and stops at the latest published diff. Change files given with `--osc` do not advance it (their sequence is unknown), and applying a diff twice is harmless. Downloaded diffs are kept in `<state>/changes/`.
 
 ### `rustile inspect`
 
@@ -287,8 +233,7 @@ sequence is unknown), and applying a diff twice is harmless. Downloaded diffs ar
 rustile inspect <ARCHIVE>
 ```
 
-Decodes every tile of a `.pmtiles` or `.mbtiles` archive (MLT or MVT, from rustile or another
-tool) and prints:
+Decodes every tile of a `.pmtiles` or `.mbtiles` archive (MLT or MVT, from rustile or another tool) and prints:
 
 - per zoom: tile count, total and gzipped size, largest tile;
 - per layer: feature count and, for MLT, encoded bytes;
@@ -300,32 +245,21 @@ tool) and prints:
 rustile diff <A> <B> [--zoom <Z>]
 ```
 
-Compares archive `A` (the one to check) with `B` (the reference), layer by layer. Both may be
-`.pmtiles` or `.mbtiles`, MLT or MVT, from rustile or another tool such as Planetiler. Matching
-features one by one is not possible when clipping and merging differ, so it summarizes each
-layer and compares the summaries: zoom range, features and vertices per zoom, geometry types,
-columns, and values with their counts and first zoom. Differences within 5% or 10 features are
-not shown.
+Compares archive `A` (the one to check) with `B` (the reference), layer by layer. Both may be `.pmtiles` or `.mbtiles`, MLT or MVT, from rustile or another tool such as Planetiler. Matching features one by one is not possible when clipping and merging differ, so it summarizes each layer and compares the summaries: zoom range, features and vertices per zoom, geometry types, columns, and values with their counts and first zoom. Differences within 5% or 10 features are not shown.
 
 | Option | Default | Description |
 |---|---|---|
 | `--zoom <Z>` | `14` | Zoom at which values and geometry types are counted. |
 
-Build with `--no-merge` when the reference does not merge features (Planetiler's
-`shortbread.yml` does not), or the feature counts will not be comparable.
+Build with `--no-merge` when the reference does not merge features (Planetiler's `shortbread.yml` does not), or the feature counts will not be comparable.
 
 ## Layers
 
-The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`,
-`bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`,
-`pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`,
-`street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`,
-`water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
+The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
 Two of rustile's own, filled from Natural Earth (`--natural-earth`):
 
-- `physical_labels`: points with `kind`, `name`, `name_en`, `name_de` and `rank`, for
-  continents, oceans, seas, bays, straits, mountain ranges, deserts and islands.
+- `physical_labels`: points with `kind`, `name`, `name_en`, `name_de` and `rank`, for continents, oceans, seas, bays, straits, mountain ranges, deserts and islands.
 - `bathymetry`: ocean depth bands, with `depth` from 200 to 10,000 m, at z0–8.
 
 ## Development
@@ -347,9 +281,8 @@ mise run fix     # apply clippy's fixes and format
 | `rustile-shortbread` | The Shortbread profile |
 | `rustile-cli` | The `rustile` binary: build, update, inspect, diff |
 
-[PLAN.md](PLAN.md) records the design decisions, the milestones, every benchmark and the
-known differences from Planetiler.
+[PLAN.md](PLAN.md) records the design decisions, the milestones, every benchmark and the known differences from Planetiler.
 
 ## License
 
-MIT OR Apache-2.0, as declared in `Cargo.toml`.
+[MIT](LICENSE).
