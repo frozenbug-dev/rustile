@@ -1,0 +1,132 @@
+# Builds Romania with rustile and Planetiler (Shortbread, with the ocean, MLT and MVT) on the
+# same runner, reports wall time, peak memory and archive size, and diffs the two outputs layer
+# by layer. Results go to the job summary and a `bench-romania` artifact.
+name: Benchmark vs Planetiler
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Runs per tool and format
+        default: "1"
+      planetiler_image:
+        description: Planetiler Docker image
+        default: ghcr.io/onthegomap/planetiler:latest
+  push:
+    branches: [master]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "bench/**"
+      - ".github/workflows/bench.yml"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PLANETILER_IMAGE: ${{ inputs.planetiler_image || 'ghcr.io/onthegomap/planetiler:latest' }}
+  RUNS: ${{ inputs.runs || '1' }}
+
+jobs:
+  romania:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build rustile
+        run: cargo build --release --locked -p rustile-cli
+
+      # The extract changes daily; caching it per ISO week keeps runs within a week comparable.
+      - name: Input week
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Romania extract
+        uses: actions/cache@v4
+        with:
+          path: data/in/romania.osm.pbf
+          key: romania-osm-${{ steps.week.outputs.week }}
+
+      - name: Cache the water polygons
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/in/water-polygons-split-3857
+            data/in/simplified-water-polygons-split-3857
+          key: water-polygons-${{ steps.week.outputs.week }}
+
+      - name: Download missing data
+        run: |
+          mkdir -p data/in
+          if [ ! -f data/in/romania.osm.pbf ]; then
+            curl -fsSL -o data/in/romania.osm.pbf https://download.geofabrik.de/europe/romania-latest.osm.pbf
+          fi
+          for f in simplified-water-polygons-split-3857 water-polygons-split-3857; do
+            if [ ! -d "data/in/$f" ]; then
+              curl -fsSL -o "data/in/$f.zip" "https://osmdata.openstreetmap.de/download/$f.zip"
+              unzip -q -o "data/in/$f.zip" -d data/in && rm "data/in/$f.zip"
+            fi
+          done
+          ls -la data/in
+
+      - name: Pull images
+        run: docker pull -q "$PLANETILER_IMAGE" && docker pull -q ubuntu:24.04
+
+      - name: Benchmark
+        env:
+          RUSTILE_BIN: target/release/rustile
+          # The binary is built on Ubuntu 24.04; run it on the same glibc.
+          RUSTILE_IMAGE: ubuntu:24.04
+        run: bench/compare.sh romania "$RUNS"
+
+      - name: Diff the outputs (rustile without merging vs Planetiler, MVT)
+        run: |
+          target/release/rustile build --osm data/in/romania.osm.pbf \
+            -o data/bench/out/rustile-nomerge.pmtiles --format mvt --no-merge \
+            --water-polygons data/in/water-polygons-split-3857 \
+            --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
+            --progress 0
+          target/release/rustile diff data/bench/out/rustile-nomerge.pmtiles \
+            data/bench/out/planetiler-mvt.pmtiles | tee data/bench/romania-diff.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          # Result files are named by UTC time, so the last in glob order is the newest.
+          result=
+          for f in data/bench/romania-[0-9]*.txt; do [ -f "$f" ] && result=$f; done
+          if [ -n "$result" ]; then
+            bench/summary.sh "$result" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f data/bench/romania-diff.txt ]; then
+            {
+              echo
+              echo "<details><summary>Layer diff: rustile (no merging) vs Planetiler, MVT</summary>"
+              echo
+              echo '```'
+              cat data/bench/romania-diff.txt
+              echo '```'
+              echo
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-romania
+          path: |
+            data/bench/*.txt
+            data/bench/shortbread.yml
+          if-no-files-found: ignore
