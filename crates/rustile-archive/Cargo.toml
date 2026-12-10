@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 flate2.workspace = true
-pmtiles.workspace = true
+pmtiles = { workspace = true, features = ["iter"] }
 rusqlite.workspace = true
 rustile-core.workspace = true
 serde_json.workspace = true

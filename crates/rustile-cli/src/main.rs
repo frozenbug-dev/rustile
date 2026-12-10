@@ -107,13 +107,14 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         max_diffs: usize,
     },
-    /// Decode every tile of a .pmtiles archive (MLT or MVT) and print statistics.
+    /// Decode every tile of a .pmtiles or .mbtiles archive (MLT or MVT) and print statistics.
     Inspect {
         /// Archive to inspect.
         path: PathBuf,
     },
-    /// Compare two archives layer by layer: zoom ranges, feature counts, geometry types, columns
-    /// and their values. Build with `--no-merge` when the reference does not merge.
+    /// Compare two archives (.pmtiles or .mbtiles, in any mix) layer by layer: zoom ranges,
+    /// feature counts, geometry types, columns and their values. Build with `--no-merge` when
+    /// the reference does not merge.
     Diff {
         /// Archive to check.
         a: PathBuf,

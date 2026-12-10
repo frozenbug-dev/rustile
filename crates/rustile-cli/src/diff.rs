@@ -56,7 +56,7 @@ struct Summary {
 fn summarize(path: &Path, detail_zoom: u8) -> Result<Summary> {
     let mut summary = Summary::default();
     for_each_tile(path, |coord, _, _, layers| {
-        let z = coord.z();
+        let z = coord.z;
         let detail = z == detail_zoom;
         for tile_layer in layers {
             let layer = summary

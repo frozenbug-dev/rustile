@@ -1,9 +1,11 @@
-//! Tile archive writers: `PMTiles` and `MBTiles`, chosen by the output file's extension.
+//! Tile archives, `PMTiles` and `MBTiles`, chosen by the file's extension: writers, the
+//! in-place `MBTiles` update and a reader of every tile.
 //!
 //! Both are written to `<path>.part` and renamed when complete, so a server watching the
 //! directory (Martin) never opens a half-written archive.
 
 pub mod mbtiles;
+pub mod read;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -13,6 +15,7 @@ use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileType};
 use rustile_core::{ColumnType, LayerSchema, TileCoord};
 
 pub use mbtiles::MbTilesSink;
+pub use read::{TileFormat, for_each_tile};
 
 /// Archive-wide information.
 #[derive(Debug, Clone)]

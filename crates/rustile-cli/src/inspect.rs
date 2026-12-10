@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use pmtiles::{PmTilesReader, TileCoord, TileType};
+use rustile_archive::TileFormat;
+use rustile_core::TileCoord;
 use rustile_mlt::mlt_core::{self, Decoder, Parser, TileLayer, geo_types};
 
 #[derive(Default)]
@@ -37,43 +38,31 @@ pub(crate) struct Stats {
 const MAX_DECODED_BYTES: u32 = 1 << 30;
 const LARGEST: usize = 5;
 
-/// Decodes every tile of an archive (MLT or MVT) and calls `f` with its coordinates, raw
-/// (decompressed) bytes, the archive's tile type and the decoded layers.
+/// Decodes every tile of an archive (`PMTiles` or `MBTiles`, MLT or MVT) and calls `f` with its
+/// coordinates, raw (decompressed) bytes, the archive's tile format and the decoded layers.
 pub(crate) fn for_each_tile(
     path: &Path,
-    mut f: impl FnMut(TileCoord, &[u8], TileType, &[TileLayer]) -> Result<()>,
+    mut f: impl FnMut(TileCoord, &[u8], TileFormat, &[TileLayer]) -> Result<()>,
 ) -> Result<()> {
-    let reader = PmTilesReader::new_with_path(path)
-        .with_context(|| format!("opening {}", path.display()))?;
-    let tile_type = reader.get_header().tile_type;
-    for entry in reader.entries() {
-        let entry = entry?;
-        for id in entry.iter_coords() {
-            let coord = TileCoord::from(id);
-            let data = reader
-                .get_tile_decompressed(id)?
-                .with_context(|| format!("missing tile {coord:?}"))?;
-            let layers = match tile_type {
-                TileType::Mlt => Parser::with_max_size(MAX_DECODED_BYTES)
-                    .parse_layers(&data)?
-                    .into_iter()
-                    .map(|layer| layer.into_tile(&mut Decoder::with_max_size(MAX_DECODED_BYTES)))
-                    .filter_map(Result::transpose)
-                    .collect::<Result<Vec<_>, _>>(),
-                TileType::Mvt => mlt_core::mvt::mvt_to_tile_layers(&data),
-                other => bail!("unsupported tile type {other:?}"),
-            }
-            .with_context(|| format!("decoding tile {}/{}/{}", coord.z(), coord.x(), coord.y()))?;
-            f(coord, &data, tile_type, &layers)?;
+    rustile_archive::for_each_tile(path, |format, coord, data| {
+        let layers = match format {
+            TileFormat::Mlt => Parser::with_max_size(MAX_DECODED_BYTES)
+                .parse_layers(data)?
+                .into_iter()
+                .map(|layer| layer.into_tile(&mut Decoder::with_max_size(MAX_DECODED_BYTES)))
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<_>, _>>(),
+            TileFormat::Mvt => mlt_core::mvt::mvt_to_tile_layers(data),
         }
-    }
-    Ok(())
+        .with_context(|| format!("decoding tile {}/{}/{}", coord.z, coord.x, coord.y))?;
+        f(coord, data, format, &layers)
+    })
 }
 
 pub(crate) fn inspect(path: &Path) -> Result<Stats> {
     let mut stats = Stats::default();
-    for_each_tile(path, |coord, data, tile_type, layers| {
-        let zoom = stats.zooms.entry(coord.z()).or_default();
+    for_each_tile(path, |coord, data, format, layers| {
+        let zoom = stats.zooms.entry(coord.z).or_default();
         zoom.tiles += 1;
         zoom.bytes += data.len();
         zoom.gzip_bytes += gzip_len(data);
@@ -81,7 +70,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
         for layer in layers {
             *stats.layers.entry(layer.name().to_owned()).or_default() += layer.feature_count();
         }
-        if tile_type == TileType::Mlt {
+        if format == TileFormat::Mlt {
             for (layer, bytes) in layers.iter().zip(mlt_layer_sizes(data)) {
                 *stats
                     .layer_bytes
@@ -99,7 +88,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Stats> {
                 .collect();
             stats
                 .largest
-                .push((data.len(), coord.z(), coord.x(), coord.y(), per_layer));
+                .push((data.len(), coord.z, coord.x, coord.y, per_layer));
             stats.largest.sort_by_key(|t| std::cmp::Reverse(t.0));
             stats.largest.truncate(LARGEST);
         }

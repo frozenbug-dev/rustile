@@ -321,7 +321,9 @@ fjall stays available as `--store fjall`. The M6 update state uses fjall.
     macOS and Martin in Docker Desktop, locks do not cross the VM, and about 0.5% of requests
     fail with 503 during the ~0.1 s commit. The update keeps all changes in a 1 GiB page cache
     until the commit, so the file is only touched then.
-- ⬜ `inspect` and `diff` read PMTiles only
+- ✅ `inspect` and `diff` read MBTiles too (any layout, through the `tiles` view), in any mix
+  with PMTiles. On Romania both commands give identical results for the two formats; inspect
+  takes 8.5 s on MBTiles and 11.5 s on PMTiles (a reader lookup per tile).
 - ⬜ Planet: state size (nodes alone are ~9 B × 12 bytes before compression), and MBTiles write
   speed at hundreds of millions of rows (tiles arrive in Hilbert order, not row order)
 - Caveats:
