@@ -52,6 +52,20 @@ run = [
   "cargo run --release -- build --osm data/in/monaco.osm.pbf -o data/out/monaco-mvt.pmtiles --format mvt",
 ]
 
+[tasks."build:romania"]
+description = "Build Romania and keep its state for `update:romania` (data/state/romania)"
+depends = ["data:romania", "data:water", "data:natural-earth"]
+run = """
+mkdir -p data/out
+cargo run --release -- build --osm data/in/romania.osm.pbf -o data/out/romania.pmtiles \
+  --natural-earth data/in/natural-earth --water-polygons data/in/water-polygons-split-3857 \
+  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 --persist data/state/romania
+"""
+
+[tasks."update:romania"]
+description = "Apply the latest Geofabrik replication diffs to the Romania build"
+run = "cargo run --release -- update --state data/state/romania --archive data/out/romania.pmtiles"
+
 [tasks."build:planet"]
 description = "Build the planet as MLT (needs ~300 GB temp disk; ~128 GB RAM for full speed)"
 depends = ["data:planet", "data:water", "data:natural-earth"]

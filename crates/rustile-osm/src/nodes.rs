@@ -96,6 +96,41 @@ impl NodeStore {
         }
     }
 
+    /// A sorted store of the given nodes (`[lon, lat]` in 1e-7 degrees), in any order.
+    #[must_use]
+    pub fn from_nodes(mut nodes: Vec<(i64, [i32; 2])>) -> Self {
+        nodes.sort_unstable_by_key(|n| n.0);
+        nodes.dedup_by_key(|n| n.0);
+        let bounds = nodes
+            .iter()
+            .fold(None, |b: Option<[i32; 4]>, (_, [lon, lat])| {
+                Some(b.map_or([*lon, *lat, *lon, *lat], |b| {
+                    [
+                        b[0].min(*lon),
+                        b[1].min(*lat),
+                        b[2].max(*lon),
+                        b[3].max(*lat),
+                    ]
+                }))
+            });
+        let (ids, coords) = nodes.into_iter().unzip();
+        Self::sorted(vec![NodeChunk { ids, coords }], bounds)
+    }
+
+    /// Calls `f` with each node's id and `[lon, lat]` in 1e-7 degrees, in id order. `None` for
+    /// the dense layout, which does not keep ids.
+    pub fn for_each_sorted(&self, mut f: impl FnMut(i64, [i32; 2])) -> Option<()> {
+        let Repr::Sorted { chunks, .. } = &self.repr else {
+            return None;
+        };
+        for chunk in chunks {
+            for (&id, &c) in chunk.ids.iter().zip(&chunk.coords) {
+                f(id, c);
+            }
+        }
+        Some(())
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.len

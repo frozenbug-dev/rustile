@@ -24,15 +24,19 @@ use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
+use crate::state::State;
 
 /// Reads `path` and renders every feature the profile emits into `store`. Returns the
 /// `[min_lon, min_lat, max_lon, max_lat]` bounds of the data.
+///
+/// With `state`, also stores the nodes, ways and kept relations there for later updates.
 pub(crate) fn read<P: Profile>(
     path: &Path,
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
     node_store: &NodeStoreKind,
     tmp_dir: &Path,
+    state: Option<&State>,
 ) -> Result<Option<[f64; 4]>> {
     let t = Instant::now();
     let progress = Progress::default();
@@ -62,6 +66,16 @@ pub(crate) fn read<P: Profile>(
         elapsed = ?t.elapsed(),
         "pass 1: nodes and relations"
     );
+    if let Some(state) = state {
+        let t = Instant::now();
+        state.write_nodes(&nodes)?;
+        let mut batch = state.batch();
+        for rel in &relations {
+            batch.put_relation(rel);
+        }
+        batch.commit()?;
+        info!(elapsed = ?t.elapsed(), "state: nodes and relations stored");
+    }
 
     let t = Instant::now();
     let before = store.len();
@@ -73,16 +87,34 @@ pub(crate) fn read<P: Profile>(
         read_ways(
             path,
             &progress,
-            || (store.writer(), MemberBuf::default()),
-            |w, (out, members)| process_way(renderer, w, &nodes, &index, &relations, out, members),
-            |(_, members)| member_writer.append(&members),
+            || {
+                (
+                    store.writer(),
+                    MemberBuf::default(),
+                    state.map(State::batch),
+                )
+            },
+            |w, (out, members, batch)| {
+                // Every way, also untagged ones: a relation may take them up later.
+                if let (Some(batch), OsmGeometry::Way { refs }) = (batch, &w.geometry) {
+                    batch.put_way(w.id, refs, w.tags);
+                }
+                process_way(renderer, w, &nodes, &index, &relations, out, members);
+            },
+            |(_, members, batch)| {
+                member_writer.append(&members)?;
+                if let Some(batch) = batch {
+                    batch.commit().map_err(std::io::Error::other)?;
+                }
+                Ok(())
+            },
         )
     })
     .with_context(|| format!("reading ways from {}", path.display()))?;
     blocks
         .into_iter()
         .collect::<std::io::Result<()>>()
-        .context("writing member ways")?;
+        .context("writing member ways or storing ways")?;
     let members = member_writer.finish().context("mapping member ways")?;
     info!(features = store.len() - before, member_ways = members.len(), elapsed = ?t.elapsed(), "pass 2: ways");
 
@@ -104,7 +136,7 @@ pub(crate) fn read<P: Profile>(
     Ok(nodes.bounds())
 }
 
-fn is_area_relation(rel: &OsmRelation) -> bool {
+pub(crate) fn is_area_relation(rel: &OsmRelation) -> bool {
     matches!(rel.tag("type"), Some("multipolygon" | "boundary"))
 }
 
@@ -112,12 +144,12 @@ fn is_area_relation(rel: &OsmRelation) -> bool {
 ///
 /// One flat array sorted by way id (16 bytes per membership, no allocation per way): on the
 /// planet this indexes tens of millions of member ways.
-struct MemberIndex {
+pub(crate) struct MemberIndex {
     entries: Vec<(i64, u32, u32)>,
 }
 
 impl MemberIndex {
-    fn new(relations: &[OsmRelation]) -> Self {
+    pub(crate) fn new(relations: &[OsmRelation]) -> Self {
         let mut entries: Vec<(i64, u32, u32)> = relations
             .par_iter()
             .enumerate()
@@ -143,7 +175,7 @@ impl MemberIndex {
     }
 }
 
-fn process_node<P: Profile>(
+pub(crate) fn process_node<P: Profile>(
     renderer: &Renderer<'_, P>,
     node: &OsmElement<'_>,
     out: &mut Writer<'_>,
@@ -156,7 +188,7 @@ fn process_node<P: Profile>(
     renderer.process(&source, &geometry, out);
 }
 
-fn process_way<P: Profile>(
+pub(crate) fn process_way<P: Profile>(
     renderer: &Renderer<'_, P>,
     way: &OsmElement<'_>,
     store: &NodeStore,
@@ -213,7 +245,7 @@ fn process_way<P: Profile>(
     }
 }
 
-fn process_relation<P: Profile>(
+pub(crate) fn process_relation<P: Profile>(
     renderer: &Renderer<'_, P>,
     rel: &OsmRelation,
     members: &MemberWays,

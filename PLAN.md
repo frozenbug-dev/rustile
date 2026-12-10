@@ -216,7 +216,7 @@ Natively on the Apple M5 (10 cores), rustile takes 11.6 s for MLT and 15.3 s for
 | rustile MVT | 14.6 s | 1.51 GiB | 3.1 GiB | 367 MiB |
 | Planetiler MVT | 38.3 s | 2.15 GiB | 4.1 GiB | 410 MiB |
 
-fjall stays available as `--store fjall`. It may suit the persistent store for M6 diff updates.
+fjall stays available as `--store fjall`. The M6 update state uses fjall.
 
 **Step 3, the planet path (2026-12-09).** Dense node store, member ways on disk, encoding overlapped with reading. Romania stays byte-identical. Native M5: 5.2–6.6 s. Same VM as above:
 
@@ -274,10 +274,42 @@ fjall stays available as `--store fjall`. It may suit the persistent store for M
 - ✅ `--sort-budget` defaults to an eighth of the physical memory, 256 MiB to 3 GiB: fewer runs
   to merge on the planet. On Romania 256 MiB vs 3 GiB is within noise for time and peak RSS.
 
-### M6 — Incremental updates from OSM diffs
-- An optional `--persist` build keeps a node store, way→nodes, relation members, reverse indexes (node→ways, way→relations), and a feature store keyed by tile (embedded KV such as `fjall` or `redb`, or custom segment files)
-- `rustile update`: apply `.osc.gz` replication diffs → find affected elements and their dependents → rerun the profile → re-render the dirty tiles → write to an archive that supports updates (MBTiles or directory). PMTiles needs a rewrite or append strategy.
-- Zoom-level caveat: low zooms with heavy merging (water, landuse) should be rebuilt on a slower schedule
+### M6 — Incremental updates from OSM diffs (working on extracts)
+- ✅ `build --persist <dir>` keeps the OSM data and the rendered features in a fjall database:
+  nodes, ways, kept relations, reverse indexes (node→ways, way→relations), every tile's
+  features (packed key, source, encoded feature) and element→tiles. It also records the build
+  settings and the replication URL and sequence from the PBF header. Nodes and features are
+  bulk-loaded; the rest is written in batches. Needs `--nodes sorted` (the default).
+  Romania: 34 s instead of 9 s, state 3.4 GB.
+- ✅ `rustile update --state <dir> --archive <file>` downloads the next replication diffs
+  (curl, at most `--max-diffs`, default 30), or applies `--osc` files. It then:
+  1. finds the elements to render again: changed nodes, ways and relations, the ways of
+     changed nodes, the relations of those ways, and the members of changed relations;
+  2. deletes their features and applies the changes to the stored data;
+  3. renders them again with the build's own `process_*` functions from a small in-memory
+     node store;
+  4. encodes the dirty tiles from the stored features and writes a new archive. Unchanged tiles
+     are copied raw from the old one; the new archive then replaces the old one.
+- ✅ Verified exactly: Romania built at sequence 4992 and updated with diff 4993 (14.7k nodes,
+  2.5k ways, 87 relations, 4.2k dirty tiles) is byte-identical, tile for tile, to a fresh build
+  of the PBF patched with `osmium apply-changes` (bounds given explicitly, since osmium drops
+  the header bbox). Re-applying a diff is idempotent.
+- ✅ Romania update: 3 s (read 0.2 s, apply 0.3 s, render 0.9 s, encode 1.1 s, archive 0.3 s).
+  At first it took 42 s: bulk-loaded tables sit in the last LSM level, where fjall neither pins
+  nor caches filters, so every point lookup read a multi-MB bloom filter. The keyspaces now
+  use `expect_point_read_hits` (no last-level filters), which cut the render phase from 33 s
+  to 0.9 s. Copying raw tile bytes instead of a per-tile reader lookup cut the archive phase
+  from 8 s to 0.3 s.
+- ⬜ Persist build speed: the ways pass (way rows plus node→way index) is batched writes; it
+  could be bulk-loaded like the nodes, from a sorted run
+- ⬜ Planet: state size (nodes alone are ~9 B × 12 bytes before compression), and rewriting a
+  ~100 GB archive per update. An archive that updates in place (MBTiles, a directory, or
+  PMTiles with appended data and a new directory) would avoid the rewrite.
+- Caveats:
+  - low zooms with heavy merging (water, landuse) are re-encoded from stored pieces, so they are
+    exact, but a change to a large polygon dirties many tiles;
+  - with `--osc` the recorded sequence is not advanced (it is not known), and re-applying
+    later diffs is harmless.
 
 ## Risks and open questions
 - `mlt-core` moves fast (0.x). Pin the version, wrap it in `rustile-mlt`, and track releases.

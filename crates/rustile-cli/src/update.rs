@@ -1,0 +1,604 @@
+//! `rustile update`: applies OSM changes to a build kept with `--persist`, re-rendering only the
+//! changed elements and re-encoding only the tiles they touch.
+//!
+//! 1. Read the changes (`.osc.gz` files, or the next diffs from the replication server).
+//! 2. Find the elements to render again: the changed nodes, ways and relations; the ways that use
+//!    a changed node; the relations of those ways (their geometry changed); and the member ways
+//!    of changed relations (their parent tags may have changed).
+//! 3. Delete those elements' features, apply the changes to the stored OSM data, render the
+//!    elements again from it and store the new features.
+//! 4. Encode every tile that lost or gained a feature, and write a new archive that copies all
+//!    other tiles from the old one.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use pmtiles::PmTilesReader;
+use rayon::prelude::*;
+use rustile_archive::PmTilesSink;
+use rustile_core::{EXTENT, Profile, TileCoord};
+use rustile_mlt::TileEncoder;
+use rustile_osm::{
+    MemberBuf, MemberKind, MemberWaysWriter, NodeStore, OsmElement, OsmGeometry, OsmRelation,
+};
+use rustile_shortbread::Shortbread;
+use rustile_sort::{Backend, FeatureStore, Tile};
+use tracing::info;
+
+use crate::osc::Changes;
+use crate::osm_source::{
+    MemberIndex, is_area_relation, process_node, process_relation, process_way,
+};
+use crate::pipeline::{Coverage, NoMerge, Renderer, archive_info, encode_tile, parse_format};
+use crate::state::{Meta, State, WayData};
+
+pub(crate) struct UpdateConfig {
+    /// The `--persist` directory of the build.
+    pub(crate) state: PathBuf,
+    /// The archive the build wrote; replaced by the updated one.
+    pub(crate) archive: PathBuf,
+    /// Change files to apply, in order. Empty: download the next ones from the replication
+    /// server recorded in the state.
+    pub(crate) osc: Vec<PathBuf>,
+    /// At most this many replication diffs per run.
+    pub(crate) max_diffs: usize,
+}
+
+pub(crate) fn update(config: &UpdateConfig) -> Result<()> {
+    let state = State::open(&config.state)?;
+    let meta = state.meta()?;
+    let profile = Shortbread {
+        natural_earth: meta.natural_earth,
+    };
+    if meta.no_merge {
+        run(&NoMerge(profile), &state, meta, config)
+    } else {
+        run(&profile, &state, meta, config)
+    }
+}
+
+fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateConfig) -> Result<()> {
+    let started = Instant::now();
+    if !config.archive.is_file() {
+        bail!("--archive {}: no such file", config.archive.display());
+    }
+    let (files, sequence) = if config.osc.is_empty() {
+        download_diffs(state, &meta, config.max_diffs)?
+    } else {
+        (config.osc.clone(), meta.sequence)
+    };
+    if files.is_empty() {
+        info!(sequence = meta.sequence, "up to date");
+        return Ok(());
+    }
+    let mut changes = Changes::default();
+    for file in &files {
+        changes.read_file(file)?;
+    }
+    info!(
+        files = files.len(),
+        nodes = changes.nodes.len(),
+        ways = changes.ways.len(),
+        relations = changes.relations.len(),
+        "changes read"
+    );
+
+    let t = Instant::now();
+    let affected = Affected::find(state, &changes)?;
+    tracing::debug!(elapsed = ?t.elapsed(), "found affected");
+    let dirty = apply(profile, state, &changes, &affected)?;
+    tracing::debug!(elapsed = ?t.elapsed(), "applied");
+    let rendered = render(profile, state, &meta, &changes, &affected)?;
+    tracing::debug!(elapsed = ?t.elapsed(), "rendered");
+    let mut dirty = dirty;
+    store_features(state, &rendered, &mut dirty)?;
+    info!(
+        nodes = affected.nodes.len(),
+        ways = affected.ways.len(),
+        relations = affected.relations.len(),
+        features = rendered.len(),
+        dirty_tiles = dirty.len(),
+        elapsed = ?t.elapsed(),
+        "rendered again"
+    );
+
+    let t = Instant::now();
+    let encoded = encode_dirty(profile, state, &meta, &dirty)?;
+    tracing::debug!(elapsed = ?t.elapsed(), "encoded");
+    let written = rewrite_archive(profile, &meta, &config.archive, &encoded)?;
+    info!(tiles = written, changed = encoded.len(), elapsed = ?t.elapsed(), "archive written");
+
+    meta.sequence = sequence;
+    state.set_meta(&meta)?;
+    state.persist()?;
+    info!(sequence, total = ?started.elapsed(), "updated");
+    Ok(())
+}
+
+/// The elements to render again.
+#[derive(Debug, Default)]
+struct Affected {
+    nodes: BTreeSet<i64>,
+    ways: BTreeSet<i64>,
+    relations: BTreeSet<i64>,
+}
+
+impl Affected {
+    /// Reads the stored data as it was before the changes.
+    fn find(state: &State, changes: &Changes) -> Result<Self> {
+        let mut a = Self::default();
+        a.nodes.extend(changes.nodes.keys());
+        a.ways.extend(changes.ways.keys());
+        for &node in changes.nodes.keys() {
+            a.ways.extend(state.ways_of_node(node)?);
+        }
+        a.relations.extend(changes.relations.keys());
+        for &way in &a.ways {
+            a.relations.extend(state.relations_of_way(way)?);
+        }
+        // Ways are rendered with their relations' tags (boundaries), so the members of a changed
+        // relation, before and after, are rendered again too.
+        for (&id, new) in &changes.relations {
+            let old = state.relation(id)?;
+            for rel in old.iter().chain(new) {
+                a.ways.extend(
+                    rel.members
+                        .iter()
+                        .filter(|m| m.kind == MemberKind::Way)
+                        .map(|m| m.id),
+                );
+            }
+        }
+        Ok(a)
+    }
+
+    /// Element keys (`SourceFeature::source_key`) of all affected elements.
+    fn elements(&self) -> impl Iterator<Item = u64> + '_ {
+        let key = |id: i64, kind: u64| ((id as u64) << 2) | kind;
+        self.nodes
+            .iter()
+            .map(move |&id| key(id, 0))
+            .chain(self.ways.iter().map(move |&id| key(id, 1)))
+            .chain(self.relations.iter().map(move |&id| key(id, 2)))
+    }
+}
+
+/// Deletes the affected elements' features and applies the changes to the stored OSM data.
+/// Returns the tiles that lost features.
+fn apply(
+    profile: &impl Profile,
+    state: &State,
+    changes: &Changes,
+    affected: &Affected,
+) -> Result<BTreeSet<u64>> {
+    let mut dirty = BTreeSet::new();
+    // Removals first, in their own batch: a batch must not remove and insert the same key.
+    let mut batch = state.batch();
+    for element in affected.elements() {
+        for tile in state.tiles_of_element(element)? {
+            batch.remove_features(element, tile)?;
+            dirty.insert(tile);
+        }
+    }
+    for (&id, new) in &changes.nodes {
+        if new.is_none() {
+            batch.remove_node(id);
+        }
+    }
+    for &id in changes.ways.keys() {
+        if let Some(old) = state.way(id)? {
+            batch.remove_way(id, &old.refs);
+        }
+    }
+    for &id in changes.relations.keys() {
+        if let Some(old) = state.relation(id)? {
+            batch.remove_relation(&old);
+        }
+    }
+    batch.commit()?;
+
+    let mut batch = state.batch();
+    for (&id, new) in &changes.nodes {
+        if let Some(node) = new {
+            batch.put_node(id, node.coord);
+        }
+    }
+    for (&id, new) in &changes.ways {
+        if let Some(way) = new {
+            let tags: Vec<(&str, &str)> = way
+                .tags
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            batch.put_way(id, &way.refs, &tags);
+        }
+    }
+    for new in changes.relations.values().flatten() {
+        let tags: Vec<(&str, &str)> = new.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
+        if profile.keep_relation(&tags) {
+            batch.put_relation(new);
+        }
+    }
+    batch.commit()?;
+    Ok(dirty)
+}
+
+/// Packed key, source and encoded feature.
+type Entry = (u64, u64, Vec<u8>);
+
+/// Encoded tiles by tile id; `None` for a tile that is now empty.
+type Encoded = BTreeMap<u64, Option<(TileCoord, Vec<u8>)>>;
+
+/// The stored data the affected elements are rendered from, as it is after the changes.
+struct Loaded {
+    ways: HashMap<i64, WayData>,
+    /// The affected relations, and every relation of the affected ways (for their parent tags).
+    relations: Vec<OsmRelation>,
+    /// Member ways of the area relations rendered again.
+    member_ways: HashMap<i64, Vec<i64>>,
+    /// The nodes of all those ways.
+    nodes: NodeStore,
+}
+
+impl Loaded {
+    fn read(state: &State, affected: &Affected) -> Result<Self> {
+        // The ways and relations as they are now, and every relation the ways belong to (for their
+        // parent tags).
+        let mut ways = HashMap::new();
+        let mut relation_ids: BTreeSet<i64> = affected.relations.clone();
+        for &id in &affected.ways {
+            if let Some(way) = state.way(id)? {
+                ways.insert(id, way);
+                relation_ids.extend(state.relations_of_way(id)?);
+            }
+        }
+        let mut relations: Vec<OsmRelation> = Vec::new();
+        for &id in &relation_ids {
+            relations.extend(state.relation(id)?);
+        }
+        // Member ways of the relations rendered again, and the nodes of all ways.
+        let mut member_ways = HashMap::new();
+        for rel in relations
+            .iter()
+            .filter(|r| affected.relations.contains(&r.id) && is_area_relation(r))
+        {
+            for m in rel.members.iter().filter(|m| m.kind == MemberKind::Way) {
+                if let Some(way) = state.way(m.id)? {
+                    member_ways.insert(m.id, way.refs);
+                }
+            }
+        }
+        let node_ids: HashSet<i64> = ways
+            .values()
+            .flat_map(|w| w.refs.iter())
+            .chain(member_ways.values().flatten())
+            .copied()
+            .collect();
+        let mut nodes = Vec::with_capacity(node_ids.len());
+        for id in node_ids {
+            if let Some(c) = state.node(id)? {
+                nodes.push((id, c));
+            }
+        }
+        Ok(Self {
+            ways,
+            relations,
+            member_ways,
+            nodes: NodeStore::from_nodes(nodes),
+        })
+    }
+}
+
+/// Renders the affected elements from the updated data.
+fn render(
+    profile: &impl Profile,
+    state: &State,
+    meta: &Meta,
+    changes: &Changes,
+    affected: &Affected,
+) -> Result<Vec<Entry>> {
+    let Loaded {
+        ways,
+        relations,
+        member_ways,
+        nodes,
+    } = Loaded::read(state, affected)?;
+    let areas: Vec<&OsmRelation> = relations
+        .iter()
+        .filter(|r| affected.relations.contains(&r.id) && is_area_relation(r))
+        .collect();
+
+    let tmp = state.dir.join("update-tmp");
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    let store = FeatureStore::create(&tmp.join("features"), Backend::Spill { budget: 1 << 30 })?;
+    let renderer = Renderer::new(profile, meta.min_zoom, meta.max_zoom);
+    {
+        let mut out = store.writer();
+        for &id in &affected.nodes {
+            let Some(Some(node)) = changes.nodes.get(&id) else {
+                continue;
+            };
+            if node.tags.is_empty() {
+                continue;
+            }
+            let tags: Vec<(&str, &str)> = node
+                .tags
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let element = OsmElement {
+                id,
+                tags: &tags,
+                geometry: OsmGeometry::Node {
+                    lon: f64::from(node.coord[0]) * 1e-7,
+                    lat: f64::from(node.coord[1]) * 1e-7,
+                },
+            };
+            process_node(&renderer, &element, &mut out);
+        }
+        let index = MemberIndex::new(&relations);
+        let mut unused = MemberBuf::default();
+        for (&id, way) in &ways {
+            let tags: Vec<(&str, &str)> = way
+                .tags
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let element = OsmElement {
+                id,
+                tags: &tags,
+                geometry: OsmGeometry::Way { refs: &way.refs },
+            };
+            process_way(
+                &renderer,
+                &element,
+                &nodes,
+                &index,
+                &relations,
+                &mut out,
+                &mut unused,
+            );
+        }
+        let writer = MemberWaysWriter::create(&tmp.join("osm"))?;
+        let mut buf = MemberBuf::default();
+        for (&id, refs) in &member_ways {
+            buf.push(id, refs);
+        }
+        writer.append(&buf)?;
+        let members = writer.finish()?;
+        for rel in &areas {
+            process_relation(&renderer, rel, &members, &nodes, &mut out);
+        }
+    }
+    let mut rendered = Vec::new();
+    for tile in store.tiles()? {
+        rendered.extend(tile?.entries().map(|(k, s, d)| (k, s, d.to_vec())));
+    }
+    store.remove();
+    let _ = std::fs::remove_dir_all(&tmp);
+    // Elements of kinds that did not render (an untagged node) are fine; but make sure every
+    // feature belongs to an affected element, or it would never be deleted again.
+    debug_assert!(rendered.iter().all(|(_, s, _)| {
+        let element = s >> 8;
+        let id = (element >> 2) as i64;
+        match element & 3 {
+            0 => affected.nodes.contains(&id),
+            1 => affected.ways.contains(&id),
+            _ => affected.relations.contains(&id),
+        }
+    }));
+    Ok(rendered)
+}
+
+fn store_features(state: &State, rendered: &[Entry], dirty: &mut BTreeSet<u64>) -> Result<()> {
+    let mut batch = state.batch();
+    for (key, source, data) in rendered {
+        batch.put_feature(*key, *source, data);
+        dirty.insert(rustile_sort::key_tile_id(*key));
+    }
+    batch.commit()
+}
+
+/// Encodes the dirty tiles from the stored features: tile id → tile, or `None` when the tile is
+/// now empty.
+fn encode_dirty(
+    profile: &impl Profile,
+    state: &State,
+    meta: &Meta,
+    dirty: &BTreeSet<u64>,
+) -> Result<Encoded> {
+    let coverage = Coverage::for_build(meta.bounds, meta.natural_earth);
+    let encoder = TileEncoder::new(profile.layers(), parse_format(&meta.format)?, EXTENT)
+        .with_shared_dict(meta.mlt_shared_dict);
+    let dirty: Vec<u64> = dirty.iter().copied().collect();
+    dirty
+        .par_iter()
+        .map(|&tile_id| {
+            let mut features = state.tile_features(tile_id)?;
+            features.sort_unstable_by_key(|f| (f.0, f.1));
+            let tile = Tile::from_entries(
+                tile_id,
+                features.iter().map(|(k, s, d)| (*k, *s, d.as_slice())),
+            );
+            let encoded = encode_tile(profile, meta.max_zoom, &coverage, &encoder, &tile)?;
+            Ok((tile_id, encoded))
+        })
+        .collect()
+}
+
+/// Writes a new archive next to `path` with the `changed` tiles and every other tile of the old
+/// archive, then replaces the old one. Returns the number of tiles written.
+fn rewrite_archive(
+    profile: &impl Profile,
+    meta: &Meta,
+    path: &Path,
+    changed: &Encoded,
+) -> Result<usize> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".updating");
+    let tmp = PathBuf::from(tmp);
+    let format = parse_format(&meta.format)?;
+    let old = PmTilesReader::new_with_path(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let mut sink = PmTilesSink::create(
+        &tmp,
+        &archive_info(
+            profile,
+            format,
+            meta.min_zoom,
+            meta.max_zoom,
+            meta.bounds,
+            meta.natural_earth,
+        ),
+    )
+    .with_context(|| format!("creating {}", tmp.display()))?;
+    let mut written = 0usize;
+    let mut pending = changed.iter().peekable();
+    let mut write_changed = |sink: &mut PmTilesSink, upto: Option<u64>| -> Result<()> {
+        while let Some(&(&id, tile)) = pending.peek() {
+            if upto.is_some_and(|u| id > u) {
+                break;
+            }
+            if let Some((coord, data)) = tile {
+                sink.add(*coord, data)?;
+                written += 1;
+            }
+            pending.next();
+        }
+        Ok(())
+    };
+    // Tile data is read straight from the old file (entries come in tile id order, so mostly
+    // sequentially) rather than through the reader's per-tile directory lookups.
+    let file = std::fs::File::open(path)?;
+    let data_offset = old.get_header().data_offset();
+    let gzip = matches!(
+        old.get_header().tile_compression,
+        pmtiles::Compression::Gzip
+    );
+    let mut raw = Vec::new();
+    let mut data = Vec::new();
+    let mut copied = 0usize;
+    for entry in old.entries() {
+        let entry = entry?;
+        let mut loaded = false;
+        for id in entry.iter_coords() {
+            let tile_id = id.value();
+            // Changed tiles up to this one go first; this one is replaced when it changed.
+            write_changed(&mut sink, Some(tile_id))?;
+            if changed.contains_key(&tile_id) {
+                continue;
+            }
+            if !loaded {
+                raw.resize(entry.length() as usize, 0);
+                std::os::unix::fs::FileExt::read_exact_at(
+                    &file,
+                    &mut raw,
+                    data_offset + entry.offset(),
+                )
+                .with_context(|| format!("reading tile {tile_id}"))?;
+                if gzip {
+                    data.clear();
+                    std::io::Read::read_to_end(
+                        &mut flate2::read::GzDecoder::new(&raw[..]),
+                        &mut data,
+                    )
+                    .with_context(|| format!("decompressing tile {tile_id}"))?;
+                } else {
+                    std::mem::swap(&mut raw, &mut data);
+                }
+                loaded = true;
+            }
+            let coord = pmtiles::TileCoord::from(id);
+            sink.add(TileCoord::new(coord.z(), coord.x(), coord.y()), &data)?;
+            copied += 1;
+        }
+    }
+    write_changed(&mut sink, None)?;
+    drop(write_changed);
+    sink.finish()?;
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(written + copied)
+}
+
+/// Downloads the replication diffs after the state's sequence, at most `max`. Returns the files
+/// and the sequence of the last one.
+fn download_diffs(state: &State, meta: &Meta, max: usize) -> Result<(Vec<PathBuf>, i64)> {
+    if meta.replication_url.is_empty() {
+        bail!("the build input has no replication URL in its header; pass change files with --osc");
+    }
+    let latest = fetch(&format!("{}/state.txt", meta.replication_url))?;
+    let latest = String::from_utf8(latest)?;
+    let latest: i64 = latest
+        .lines()
+        .find_map(|l| l.strip_prefix("sequenceNumber="))
+        .context("no sequenceNumber in state.txt")?
+        .trim()
+        .parse()?;
+    let dir = state.dir.join("changes");
+    std::fs::create_dir_all(&dir)?;
+    let mut files = Vec::new();
+    let mut sequence = meta.sequence;
+    while sequence < latest && files.len() < max {
+        sequence += 1;
+        let path = dir.join(format!("{sequence}.osc.gz"));
+        if !path.exists() {
+            let url = format!(
+                "{}/{}.osc.gz",
+                meta.replication_url,
+                sequence_path(sequence)
+            );
+            let data = fetch(&url)?;
+            let mut part = path.clone().into_os_string();
+            part.push(".part");
+            std::fs::write(&part, data)?;
+            std::fs::rename(&part, &path)?;
+        }
+        files.push(path);
+    }
+    info!(
+        from = meta.sequence,
+        to = sequence,
+        latest,
+        "replication diffs"
+    );
+    Ok((files, sequence))
+}
+
+/// `000/004/321` for sequence 4321.
+fn sequence_path(sequence: i64) -> String {
+    format!(
+        "{:03}/{:03}/{:03}",
+        sequence / 1_000_000,
+        sequence / 1000 % 1000,
+        sequence % 1000
+    )
+}
+
+fn fetch(url: &str) -> Result<Vec<u8>> {
+    let out = std::process::Command::new("curl")
+        .args(["-fsSL", "--retry", "3", url])
+        .output()
+        .context("running curl")?;
+    if !out.status.success() {
+        bail!(
+            "downloading {url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_paths() {
+        assert_eq!(sequence_path(4321), "000/004/321");
+        assert_eq!(sequence_path(6_123_456), "006/123/456");
+    }
+}

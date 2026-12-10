@@ -229,6 +229,8 @@ pub struct Tile {
     pub tile_id: u64,
     data: Vec<u8>,
     ends: Vec<usize>,
+    /// Packed key and source of each feature.
+    ids: Vec<(u64, u64)>,
 }
 
 impl Tile {
@@ -239,9 +241,31 @@ impl Tile {
         }
     }
 
-    fn push(&mut self, feature: &[u8]) {
+    /// A tile of `features` (packed key, source, encoded feature), which must be in key order.
+    #[must_use]
+    pub fn from_entries<'a>(
+        tile_id: u64,
+        features: impl IntoIterator<Item = (u64, u64, &'a [u8])>,
+    ) -> Self {
+        let mut tile = Self::new(tile_id);
+        for (key, source, data) in features {
+            tile.push(key, source, data);
+        }
+        tile
+    }
+
+    fn push(&mut self, key: u64, source: u64, feature: &[u8]) {
         self.data.extend_from_slice(feature);
         self.ends.push(self.data.len());
+        self.ids.push((key, source));
+    }
+
+    /// Packed key, source and encoded feature of each feature, in output order.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, u64, &[u8])> {
+        self.ids
+            .iter()
+            .zip(self.features())
+            .map(|(&(key, source), data)| (key, source, data))
     }
 
     /// The encoded features, for [`rustile_core::decode_feature`].

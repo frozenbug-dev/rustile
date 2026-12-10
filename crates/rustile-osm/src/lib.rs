@@ -53,6 +53,35 @@ pub fn header_bounds(path: &Path) -> Result<Option<[f64; 4]>, Error> {
     Ok(None)
 }
 
+/// Where the file's data comes from, for applying later changes: the replication base URL,
+/// sequence number and timestamp (seconds) in the header, when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replication {
+    pub base_url: String,
+    pub sequence: i64,
+    pub timestamp: Option<i64>,
+}
+
+/// The replication fields of the file header (as Geofabrik extracts carry them).
+///
+/// # Errors
+/// When the file cannot be read or its header block cannot be decoded.
+pub fn header_replication(path: &Path) -> Result<Option<Replication>, Error> {
+    for blob in BlobReader::from_path(path)? {
+        if let BlobDecode::OsmHeader(header) = blob?.decode()? {
+            return Ok(header
+                .osmosis_replication_base_url()
+                .zip(header.osmosis_replication_sequence_number())
+                .map(|(url, sequence)| Replication {
+                    base_url: url.trim_end_matches('/').to_owned(),
+                    sequence,
+                    timestamp: header.osmosis_replication_timestamp(),
+                }));
+        }
+    }
+    Ok(None)
+}
+
 /// Decodes the data blocks of `path` in parallel and collects what `f` returns for each block.
 /// `progress` reaches the file offset of each block read, out of the file size.
 fn par_blocks<R: Send>(

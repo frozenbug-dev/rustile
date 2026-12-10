@@ -14,8 +14,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 flate2.workspace = true
+fjall.workspace = true
 libc.workspace = true
 mimalloc.workspace = true
+quick-xml.workspace = true
 pmtiles = { workspace = true, features = ["iter"] }
 rayon.workspace = true
 tracing.workspace = true

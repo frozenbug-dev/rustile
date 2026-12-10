@@ -129,17 +129,21 @@ impl Drop for FjallWriter<'_> {
 
 pub(crate) struct FjallTiles {
     iter: fjall::Iter,
-    next: Option<(u64, fjall::Slice)>,
+    next: Option<Entry>,
 }
 
+/// Tile id, packed key, source and encoded feature.
+type Entry = (u64, u64, u64, fjall::Slice);
+
 impl FjallTiles {
-    fn pull(&mut self) -> Option<Result<(u64, fjall::Slice), Error>> {
+    fn pull(&mut self) -> Option<Result<Entry, Error>> {
         let (k, v) = match self.iter.next()?.into_inner() {
             Ok(kv) => kv,
             Err(e) => return Some(Err(e.into())),
         };
         let key = u64::from_be_bytes(k[..8].try_into().expect("24-byte key"));
-        Some(Ok((key_tile_id(key), v)))
+        let source = u64::from_be_bytes(k[8..16].try_into().expect("24-byte key"));
+        Some(Ok((key_tile_id(key), key, source, v)))
     }
 }
 
@@ -147,7 +151,7 @@ impl Iterator for FjallTiles {
     type Item = Result<Tile, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (tile_id, first) = match self.next.take() {
+        let (tile_id, key, source, first) = match self.next.take() {
             Some(item) => item,
             None => match self.pull()? {
                 Ok(item) => item,
@@ -155,12 +159,12 @@ impl Iterator for FjallTiles {
             },
         };
         let mut tile = Tile::new(tile_id);
-        tile.push(&first);
+        tile.push(key, source, &first);
         loop {
             match self.pull() {
                 None => break,
                 Some(Err(e)) => return Some(Err(e)),
-                Some(Ok((id, v))) if id == tile_id => tile.push(&v),
+                Some(Ok((id, key, source, v))) if id == tile_id => tile.push(key, source, &v),
                 Some(Ok(item)) => {
                     self.next = Some(item);
                     break;

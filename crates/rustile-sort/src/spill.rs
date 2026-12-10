@@ -379,7 +379,7 @@ impl SpillTiles {
     /// Appends the smallest record to `tile` and advances its source.
     fn pop_into(&mut self, tile: &mut Tile) -> io::Result<()> {
         let Reverse((_, _, i)) = self.heap.pop().expect("caller checked");
-        tile.push(&self.heads[i].data);
+        tile.push(self.heads[i].key, self.heads[i].source, &self.heads[i].data);
         if self.sources[i].read(&mut self.heads[i])? {
             self.heap
                 .push(Reverse((self.heads[i].key, self.heads[i].source, i)));

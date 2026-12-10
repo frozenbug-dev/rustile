@@ -12,12 +12,13 @@ use rustile_core::{
     TileCoord, Value,
 };
 use rustile_geom::{RenderOptions, WorldGeom, render};
-use rustile_mlt::{TileEncoder, TileFormat};
+use rustile_mlt::{MltTarget, TileEncoder, TileFormat};
 use rustile_osm::NodeStoreKind;
 use rustile_sort::{Backend, FeatureStore, Tile, Writer};
 use tracing::info;
 
 use crate::progress::{Unit, report};
+use crate::state::State;
 
 /// Settings of one build.
 #[derive(Debug)]
@@ -44,6 +45,10 @@ pub(crate) struct BuildConfig {
     /// Directory of Natural Earth shapefiles (`rustile_shortbread::natural_earth::SOURCES`), for
     /// the whole world at low zooms. The profile must be built with Natural Earth turned on.
     pub(crate) natural_earth: Option<PathBuf>,
+    /// Keep the state for `rustile update` in this directory.
+    pub(crate) persist: Option<PathBuf>,
+    /// The profile does not merge (`--no-merge`), recorded for updates.
+    pub(crate) no_merge: bool,
 }
 
 /// Which tiles are written: those overlapping the bounds, and every tile up to an optional zoom.
@@ -54,6 +59,15 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
+    /// The tiles of a build of `bounds`: Natural Earth covers the whole world at low zooms, so
+    /// tiles there are kept everywhere.
+    pub(crate) fn for_build(bounds: [f64; 4], natural_earth: bool) -> Self {
+        Self::new(
+            bounds,
+            natural_earth.then_some(rustile_shortbread::natural_earth::MAX_ZOOM),
+        )
+    }
+
     /// `bounds` is `[min_lon, min_lat, max_lon, max_lat]`.
     pub(crate) fn new(bounds: [f64; 4], everywhere_until: Option<u8>) -> Self {
         let [min_lon, min_lat, max_lon, max_lat] = bounds;
@@ -134,7 +148,15 @@ pub(crate) struct Renderer<'p, P> {
     max_zoom: u8,
 }
 
-impl<P: Profile> Renderer<'_, P> {
+impl<'p, P: Profile> Renderer<'p, P> {
+    pub(crate) fn new(profile: &'p P, min_zoom: u8, max_zoom: u8) -> Self {
+        Self {
+            profile,
+            min_zoom,
+            max_zoom,
+        }
+    }
+
     pub(crate) fn process(
         &self,
         source: &SourceFeature<'_>,
@@ -205,12 +227,15 @@ impl<P: Profile> Renderer<'_, P> {
 }
 
 /// Reads the polygons of a shapefile source within `bounds` and renders them into `store`.
+/// Shape ids are `first_id` plus the polygon's index: each source gets its own range (see
+/// [`shape_ids`]), so that features stay unique per element.
 fn read_shape_source<P: Profile>(
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
     name: &str,
     path: &Path,
     bounds: [f64; 4],
+    first_id: i64,
 ) -> Result<()> {
     let t = Instant::now();
     let before = store.len();
@@ -224,7 +249,12 @@ fn read_shape_source<P: Profile>(
             let source = SourceFeature {
                 source: name,
                 geometry: &geometry,
-                ..SourceFeature::new(rustile_core::ElementKind::Shape, i as i64, &[], true)
+                ..SourceFeature::new(
+                    rustile_core::ElementKind::Shape,
+                    first_id + i as i64,
+                    &[],
+                    true,
+                )
             };
             renderer.process(&source, &geometry, out);
         },
@@ -274,6 +304,11 @@ impl Geometry for ShapeGeometry {
     }
 }
 
+/// The first shape id of the `n`th shape source: 2^32 ids each.
+fn shape_ids(n: usize) -> i64 {
+    (n as i64) << 32
+}
+
 /// Reads the Natural Earth shapefiles in `dir` and renders them into `store`.
 fn read_natural_earth<P: Profile>(
     renderer: &Renderer<'_, P>,
@@ -283,7 +318,11 @@ fn read_natural_earth<P: Profile>(
     use rustile_sources::{Projection, ShapeGeom};
     let t = Instant::now();
     let before = store.len();
-    for name in rustile_shortbread::natural_earth::SOURCES {
+    for (n, name) in rustile_shortbread::natural_earth::SOURCES
+        .iter()
+        .enumerate()
+    {
+        let first_id = shape_ids(2 + n);
         let path = dir.join(format!("{name}.shp"));
         let shapes =
             rustile_sources::read_shapes(&path, Projection::LonLat).with_context(|| {
@@ -316,7 +355,12 @@ fn read_natural_earth<P: Profile>(
                 let source = SourceFeature {
                     source: name,
                     geometry: &geometry,
-                    ..SourceFeature::new(rustile_core::ElementKind::Shape, i as i64, &tags, closed)
+                    ..SourceFeature::new(
+                        rustile_core::ElementKind::Shape,
+                        first_id + i as i64,
+                        &tags,
+                        closed,
+                    )
                 };
                 renderer.process(&source, &geometry, out);
             },
@@ -326,11 +370,53 @@ fn read_natural_earth<P: Profile>(
     Ok(())
 }
 
+/// The checkpointed feature store and bounds of an earlier run of this build, if any.
+fn resume(
+    features_dir: &Path,
+    config: &BuildConfig,
+    work: &Path,
+    fingerprint: &str,
+) -> Result<Option<(FeatureStore, [f64; 4])>> {
+    let Some((store, meta)) = FeatureStore::open(features_dir, config.store)? else {
+        return Ok(None);
+    };
+    if let Some(bounds) = parse_checkpoint(&meta, fingerprint) {
+        Ok(Some((store, bounds)))
+    } else {
+        info!(dir = %work.display(), "discarding a checkpoint of a different build");
+        store.remove();
+        Ok(None)
+    }
+}
+
+/// Records the build settings in the state, for updates.
+fn save_meta(state: &State, config: &BuildConfig, max_zoom: u8, bounds: [f64; 4]) -> Result<()> {
+    let replication = rustile_osm::header_replication(&config.osm)?;
+    state.set_meta(&crate::state::Meta {
+        format: format_name(config.format),
+        mlt_shared_dict: config.mlt_shared_dict,
+        min_zoom: config.min_zoom,
+        max_zoom,
+        bounds,
+        natural_earth: config.natural_earth.is_some(),
+        no_merge: config.no_merge,
+        replication_url: replication
+            .as_ref()
+            .map(|r| r.base_url.clone())
+            .unwrap_or_default(),
+        sequence: replication.map_or(0, |r| r.sequence),
+    })
+}
+
+/// A tile's id and features (packed key, source, encoded feature), as the state stores them.
+type TileFeatures = (u64, Vec<(u64, u64, Vec<u8>)>);
+
 /// Runs a full build.
 ///
 /// When reading and rendering took over [`CHECKPOINT_AFTER`], the rendered features are
-/// checkpointed in the work directory before encoding. When a build fails or is killed after that, rerunning it with the same inputs, settings and binary skips reading
-/// and goes straight to encoding.
+/// checkpointed in the work directory before encoding. When a build fails or is killed after
+/// that, rerunning it with the same inputs, settings and binary skips reading and goes straight
+/// to encoding.
 pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> {
     let started = Instant::now();
     validate(config)?;
@@ -344,24 +430,19 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     let work = work_dir(config);
     let features_dir = work.join("features");
     let fingerprint = fingerprint(profile, config)?;
-    let resumed = match FeatureStore::open(&features_dir, config.store)? {
-        Some((store, meta)) => {
-            if let Some(bounds) = parse_checkpoint(&meta, &fingerprint) {
-                Some((store, bounds))
-            } else {
-                info!(dir = %work.display(), "discarding a checkpoint of a different build");
-                store.remove();
-                None
-            }
-        }
-        None => None,
-    };
+    let resumed = resume(&features_dir, config, &work, &fingerprint)?;
+    let mut state = None;
     let (store, bounds) = if let Some((store, bounds)) = resumed {
         info!(
             features = store.len(),
             dir = %work.display(),
             "resuming from the checkpoint: skipping reading and rendering"
         );
+        if let Some(dir) = &config.persist {
+            let s = State::open(dir)?;
+            s.clear_features()?;
+            state = Some(s);
+        }
         (store, bounds)
     } else {
         // Leftovers of a build that failed before its checkpoint.
@@ -371,7 +452,10 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         }
         let store = FeatureStore::create(&features_dir, config.store)
             .with_context(|| format!("creating the feature store in {}", work.display()))?;
-        let bounds = read_sources(&renderer, config, &store, &work)?;
+        if let Some(dir) = &config.persist {
+            state = Some(State::create(dir)?);
+        }
+        let bounds = read_sources(&renderer, config, &store, &work, state.as_ref())?;
         // Only worth it when rendering again would take a while: the checkpoint writes the
         // features still in memory.
         if started.elapsed() >= CHECKPOINT_AFTER {
@@ -382,36 +466,20 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         }
         (store, bounds)
     };
-    // Natural Earth covers the whole world at low zooms, so tiles there are kept everywhere and
-    // clients may ask for any tile.
-    let coverage = Coverage::new(
-        bounds,
-        config
-            .natural_earth
-            .is_some()
-            .then_some(rustile_shortbread::natural_earth::MAX_ZOOM),
-    );
-    let archive_bounds = if config.natural_earth.is_some() {
-        [-180.0, -85.051_128, 180.0, 85.051_128]
-    } else {
-        bounds
-    };
+    let natural_earth = config.natural_earth.is_some();
+    let coverage = Coverage::for_build(bounds, natural_earth);
 
     let t = Instant::now();
     let mut sink = PmTilesSink::create(
         &config.output,
-        &ArchiveInfo {
-            name: profile.name(),
-            mlt: matches!(config.format, TileFormat::Mlt(_)),
-            min_zoom: config.min_zoom,
+        &archive_info(
+            profile,
+            config.format,
+            config.min_zoom,
             max_zoom,
-            bounds: archive_bounds,
-            center: [
-                f64::midpoint(bounds[0], bounds[2]),
-                f64::midpoint(bounds[1], bounds[3]),
-            ],
-            layers: profile.layers(),
-        },
+            bounds,
+            natural_earth,
+        ),
     )
     .with_context(|| format!("creating {}", config.output.display()))?;
     let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
@@ -419,10 +487,22 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     let progress = Progress::new(store.len());
     let (tile_count, bytes) = report("encoding", Unit::Count, &progress, || {
         encode_tiles(
-            profile, max_zoom, &coverage, &store, &encoder, &mut sink, &progress,
+            profile,
+            max_zoom,
+            &coverage,
+            &store,
+            &encoder,
+            &mut sink,
+            &progress,
+            state.as_ref(),
         )
     })?;
     sink.finish()?;
+    if let Some(state) = &state {
+        save_meta(state, config, max_zoom, bounds)?;
+        state.persist()?;
+        info!(dir = %state.dir.display(), "state kept for updates");
+    }
     store.remove();
     let _ = std::fs::remove_dir_all(&work);
     info!(
@@ -442,33 +522,105 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     Ok(())
 }
 
+/// Archive information of a build: with Natural Earth, clients may ask for any tile.
+pub(crate) fn archive_info(
+    profile: &impl Profile,
+    format: TileFormat,
+    min_zoom: u8,
+    max_zoom: u8,
+    bounds: [f64; 4],
+    natural_earth: bool,
+) -> ArchiveInfo<'_> {
+    ArchiveInfo {
+        name: profile.name(),
+        mlt: matches!(format, TileFormat::Mlt(_)),
+        min_zoom,
+        max_zoom,
+        bounds: if natural_earth {
+            [-180.0, -85.051_128, 180.0, 85.051_128]
+        } else {
+            bounds
+        },
+        center: [
+            f64::midpoint(bounds[0], bounds[2]),
+            f64::midpoint(bounds[1], bounds[3]),
+        ],
+        layers: profile.layers(),
+    }
+}
+
+/// `mvt`, `mlt-web`, `mlt-native`, ...: how a state records the tile format.
+pub(crate) fn format_name(format: TileFormat) -> String {
+    match format {
+        TileFormat::Mvt => "mvt".to_owned(),
+        TileFormat::Mlt(target) => format!("mlt-{}", target_name(target)),
+    }
+}
+
+fn target_name(target: MltTarget) -> &'static str {
+    match target {
+        MltTarget::Web => "web",
+        MltTarget::Native => "native",
+        MltTarget::MinSize => "min-size",
+        MltTarget::Diffable => "diffable",
+        MltTarget::Fast => "fast",
+    }
+}
+
+pub(crate) fn parse_format(name: &str) -> Result<TileFormat> {
+    if name == "mvt" {
+        return Ok(TileFormat::Mvt);
+    }
+    [
+        MltTarget::Web,
+        MltTarget::Native,
+        MltTarget::MinSize,
+        MltTarget::Diffable,
+        MltTarget::Fast,
+    ]
+    .into_iter()
+    .find(|&t| name.strip_prefix("mlt-") == Some(target_name(t)))
+    .map(TileFormat::Mlt)
+    .with_context(|| format!("unknown tile format {name:?}"))
+}
+
 /// Reads the OSM file and the shape sources into `store`. Returns the map bounds.
 fn read_sources<P: Profile>(
     renderer: &Renderer<'_, P>,
     config: &BuildConfig,
     store: &FeatureStore,
     work: &Path,
+    state: Option<&State>,
 ) -> Result<[f64; 4]> {
     let started = Instant::now();
     let header_bounds = rustile_osm::header_bounds(&config.osm)
         .with_context(|| format!("reading the header of {}", config.osm.display()))?;
     let node_store = node_store_kind(config, work)?;
-    let node_bounds =
-        crate::osm_source::read(&config.osm, renderer, store, &node_store, &work.join("osm"))?;
+    let node_bounds = crate::osm_source::read(
+        &config.osm,
+        renderer,
+        store,
+        &node_store,
+        &work.join("osm"),
+        state,
+    )?;
     let bounds = config
         .bounds
         .or(header_bounds)
         .or(node_bounds)
         .unwrap_or([-180.0, -85.0, 180.0, 85.0]);
-    for (name, path) in [
+    for (n, (name, path)) in [
         (
             "simplified_water_polygons",
             &config.simplified_water_polygons,
         ),
         ("water_polygons", &config.water_polygons),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if let Some(path) = path {
-            read_shape_source(renderer, store, name, path, bounds)?;
+            read_shape_source(renderer, store, name, path, bounds, shape_ids(n))?;
         }
     }
     if let Some(dir) = &config.natural_earth {
@@ -529,6 +681,8 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
             None => format!("{name} -"),
         });
     }
+    // A resumed build reuses the nodes, ways and relations stored while reading.
+    lines.push(format!("persist {:?}", config.persist));
     // Merging changes how features are filtered while rendering (`--no-merge`).
     let merge: Vec<String> = (0..profile.layers().len())
         .flat_map(|layer| {
@@ -667,6 +821,7 @@ fn node_store_kind(config: &BuildConfig, tmp: &Path) -> Result<NodeStoreKind> {
 ///
 /// A reader thread merges the sorted features into batches of tiles while the rayon pool
 /// decodes and encodes the previous batch; batches are written in order.
+#[expect(clippy::too_many_arguments)]
 fn encode_tiles(
     profile: &impl Profile,
     max_zoom: u8,
@@ -675,6 +830,7 @@ fn encode_tiles(
     encoder: &TileEncoder<'_>,
     sink: &mut PmTilesSink,
     progress: &Progress,
+    state: Option<&State>,
 ) -> Result<(usize, usize)> {
     let mut bytes = 0usize;
     let mut tile_count = 0usize;
@@ -711,43 +867,30 @@ fn encode_tiles(
                 }
             }
         });
+        // With a state, a loader thread stores every tile's features for updates.
+        let (to_loader, loader) = match state {
+            Some(state) => {
+                let (send, receive) = std::sync::mpsc::sync_channel::<TileFeatures>(TILE_BATCH);
+                let handle = scope.spawn(move || state.load_features(receive.into_iter()));
+                (Some(send), Some(handle))
+            }
+            None => (None, None),
+        };
         for batch in batches {
             let batch = batch?;
             progress.add(batch.iter().map(|t| t.features().count() as u64).sum());
+            if let Some(to_loader) = &to_loader {
+                for tile in &batch {
+                    let features = tile.entries().map(|(k, s, d)| (k, s, d.to_vec())).collect();
+                    if to_loader.send((tile.tile_id, features)).is_err() {
+                        break; // The loader failed; its error is reported below.
+                    }
+                }
+            }
             let encoded: Vec<(TileCoord, Vec<u8>)> = batch
                 .par_iter()
                 .filter_map(|tile| {
-                    let features = match tile
-                        .features()
-                        .map(rustile_core::decode_feature)
-                        .collect::<Result<Vec<_>, _>>()
-                    {
-                        Ok(features) => features,
-                        Err(e) => return Some(Err(e.into())),
-                    };
-                    let tile = features[0].tile;
-                    // Features reaching past the bounds (a ferry route out to sea) do not get
-                    // tiles there.
-                    if !coverage.contains(tile) {
-                        return None;
-                    }
-                    // The max zoom keeps finer detail for overzooming, as in rendering.
-                    let (min_px, max_tolerance_px) = if tile.z == max_zoom {
-                        (MIN_SIZE_PX_AT_MAX_ZOOM, TOLERANCE_AT_MAX_ZOOM / PX)
-                    } else {
-                        (MIN_SIZE_PX, f64::INFINITY)
-                    };
-                    let features = crate::merge::merge_tile(features, min_px * PX, |l| {
-                        profile
-                            .merge(l, tile.z)
-                            .map(|px| px.min(max_tolerance_px) * PX)
-                    });
-                    Some(
-                        encoder
-                            .encode(&features)
-                            .map(|data| (tile, data))
-                            .map_err(Into::into),
-                    )
+                    encode_tile(profile, max_zoom, coverage, encoder, tile).transpose()
                 })
                 .collect::<Result<_>>()?;
             tile_count += encoded.len();
@@ -756,9 +899,48 @@ fn encode_tiles(
                 sink.add(tile, &data)?;
             }
         }
+        drop(to_loader);
+        if let Some(loader) = loader {
+            loader.join().expect("loader thread panicked")?;
+        }
         Ok(())
     })?;
     Ok((tile_count, bytes))
+}
+
+/// Merges (see `Profile::merge`) and encodes the features of one tile. `None` when the tile is
+/// empty or outside `coverage`.
+pub(crate) fn encode_tile(
+    profile: &impl Profile,
+    max_zoom: u8,
+    coverage: &Coverage,
+    encoder: &TileEncoder<'_>,
+    tile: &Tile,
+) -> Result<Option<(TileCoord, Vec<u8>)>> {
+    let features = tile
+        .features()
+        .map(rustile_core::decode_feature)
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(first) = features.first() else {
+        return Ok(None);
+    };
+    let coord = first.tile;
+    // Features reaching past the bounds (a ferry route out to sea) do not get tiles there.
+    if !coverage.contains(coord) {
+        return Ok(None);
+    }
+    // The max zoom keeps finer detail for overzooming, as in rendering.
+    let (min_px, max_tolerance_px) = if coord.z == max_zoom {
+        (MIN_SIZE_PX_AT_MAX_ZOOM, TOLERANCE_AT_MAX_ZOOM / PX)
+    } else {
+        (MIN_SIZE_PX, f64::INFINITY)
+    };
+    let features = crate::merge::merge_tile(features, min_px * PX, |l| {
+        profile
+            .merge(l, coord.z)
+            .map(|px| px.min(max_tolerance_px) * PX)
+    });
+    Ok(Some((coord, encoder.encode(&features)?)))
 }
 
 #[cfg(test)]
@@ -824,6 +1006,8 @@ mod tests {
             store: Backend::Spill { budget: 1 << 20 },
             nodes: None,
             natural_earth: None,
+            persist: None,
+            no_merge: false,
         }
     }
 
