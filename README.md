@@ -1,6 +1,6 @@
 # rustile
 
-rustile turns OpenStreetMap data into vector map tiles. It reads an OSM PBF extract (or the planet), renders it with the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, and writes a single archive of tiles ready to serve:
+`rustile` turns OpenStreetMap data into vector map tiles. It reads an OSM PBF extract (or the planet), renders it with the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, and writes a single archive of tiles ready to serve:
 
 - **Tile formats:** [MapLibre Tiles](https://github.com/maplibre/maplibre-tile-spec) (MLT, the default) or Mapbox Vector Tiles (MVT)
 - **Archive formats:** [PMTiles](https://docs.protomaps.com/pmtiles/) (one static file) or MBTiles (SQLite)
@@ -13,9 +13,11 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 ## Goals
 
 1. **Fast, with predictable memory.** Features are rendered in parallel, encoded compactly, sorted on disk with a bounded memory budget, and encoded into tiles while the sorted runs are still being read.
-2. **MLT first.** Features go straight from the profile into MLT's columnar layer writers; MVT is the second format, not the other way round. The encoder can be tuned for MapLibre GL JS, MapLibre Native, size or build-to-build diffs (`--mlt-target`).
-3. **Correct Shortbread.** All 26 Shortbread layers, including line and polygon merging at low zooms, multipolygons, boundaries from relations, the ocean from OSM water polygons and the world at z0–5 from Natural Earth. Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands; Shortbread styles ignore them.
-4. **Incremental updates.** Applying a day of changes to Romania takes about 3 seconds instead of a full rebuild, and the result is byte-identical to building the updated extract from scratch.
+2. **MLT first.** MVT is offered as a secondary option. The encoder can be tuned for MapLibre GL JS, MapLibre Native, size or build-to-build diffs (`--mlt-target`).
+3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
+   - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
+   - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
+4. **Incremental updates.** Supply OSM changesets to update your tiles incrementally. Applying a day of changes to Romania takes about 3 seconds instead of a full rebuild, and the result is byte-identical to building the updated extract from scratch.
 
 ## Compared to Planetiler
 
@@ -26,7 +28,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | Language, runtime | Rust, one static binary | Java, JVM |
 | Schemas | Shortbread v1.0 (plus 2 extra layers) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
-| Tile formats | MLT (default), MVT | MVT (default), MLT (0.10+) |
+| Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
 | Updates from OSM diffs | Yes: `--persist` and `rustile update` | No: rebuild |
 | Merging at low zooms | Yes, for Shortbread's line and area layers | Not in its `shortbread.yml` |
