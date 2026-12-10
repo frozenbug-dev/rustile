@@ -26,6 +26,41 @@ impl TileCoord {
         let base = ((1u64 << (2 * z)) - 1) / 3;
         base + hilbert_xy2d(1u64 << z, u64::from(self.x), u64::from(self.y))
     }
+
+    /// The tile with `PMTiles` tile id `id` (the inverse of [`TileCoord::tile_id`]).
+    #[must_use]
+    pub fn from_tile_id(id: u64) -> Self {
+        let mut z = 0u8;
+        let mut base = 0u64;
+        while id >= base + (1u64 << (2 * u32::from(z))) {
+            base += 1u64 << (2 * u32::from(z));
+            z += 1;
+        }
+        let [x, y] = hilbert_d2xy(1u64 << z, id - base);
+        // Coordinates are below 2^z, z at most 31.
+        Self::new(z, x as u32, y as u32)
+    }
+}
+
+fn hilbert_d2xy(n: u64, mut d: u64) -> [u64; 2] {
+    let (mut x, mut y) = (0, 0);
+    let mut s = 1;
+    while s < n {
+        let rx = 1 & (d / 2);
+        let ry = 1 & (d ^ rx);
+        if ry == 0 {
+            if rx == 1 {
+                x = s - 1 - x;
+                y = s - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        x += s * rx;
+        y += s * ry;
+        d /= 4;
+        s *= 2;
+    }
+    [x, y]
 }
 
 fn hilbert_xy2d(n: u64, mut x: u64, mut y: u64) -> u64 {
@@ -71,6 +106,20 @@ impl TileCoord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_ids_round_trip() {
+        for z in 0..=6u8 {
+            for x in 0..(1u32 << z) {
+                for y in 0..(1u32 << z) {
+                    let tile = TileCoord::new(z, x, y);
+                    assert_eq!(TileCoord::from_tile_id(tile.tile_id()), tile);
+                }
+            }
+        }
+        let tile = TileCoord::new(14, 8530, 5975);
+        assert_eq!(TileCoord::from_tile_id(tile.tile_id()), tile);
+    }
 
     #[test]
     fn tile_ids_match_pmtiles_spec() {

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use rustile_archive::{ArchiveInfo, PmTilesSink};
+use rustile_archive::{ArchiveFormat, ArchiveInfo, TileSink};
 use rustile_core::{
     ColId, EXTENT, FeatureCollector, GeomKind, Profile, Progress, RenderedFeature, SourceFeature,
     TileCoord, Value,
@@ -470,7 +470,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     let coverage = Coverage::for_build(bounds, natural_earth);
 
     let t = Instant::now();
-    let mut sink = PmTilesSink::create(
+    let mut sink = TileSink::create(
         &config.output,
         &archive_info(
             profile,
@@ -724,6 +724,9 @@ fn validate(config: &BuildConfig) -> Result<()> {
     if !config.osm.is_file() {
         problems.push(format!("--osm {}: no such file", config.osm.display()));
     }
+    if let Err(e) = ArchiveFormat::of(&config.output) {
+        problems.push(format!("--output: {e}"));
+    }
     if config.output.is_dir() {
         problems.push(format!(
             "--output {}: is a directory",
@@ -828,7 +831,7 @@ fn encode_tiles(
     coverage: &Coverage,
     store: &FeatureStore,
     encoder: &TileEncoder<'_>,
-    sink: &mut PmTilesSink,
+    sink: &mut TileSink,
     progress: &Progress,
     state: Option<&State>,
 ) -> Result<(usize, usize)> {

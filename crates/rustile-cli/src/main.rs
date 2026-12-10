@@ -31,7 +31,8 @@ enum Command {
         /// Input OSM PBF file.
         #[arg(long)]
         osm: PathBuf,
-        /// Output archive (.pmtiles).
+        /// Output archive: .pmtiles (one static file) or .mbtiles (SQLite, updated in place by
+        /// `rustile update`).
         #[arg(long, short)]
         output: PathBuf,
         /// Tile format.
@@ -94,7 +95,8 @@ enum Command {
         /// The `--persist` directory of the build.
         #[arg(long)]
         state: PathBuf,
-        /// The archive the build wrote; it is replaced by the updated one.
+        /// The archive the build wrote. A .mbtiles archive is updated in place; a .pmtiles one is
+        /// rewritten.
         #[arg(long)]
         archive: PathBuf,
         /// Change files (.osc or .osc.gz) to apply, in order. Without any, the next diffs are

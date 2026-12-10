@@ -1,9 +1,12 @@
 services:
   martin:
-    image: ghcr.io/maplibre/martin:1.16.1
+    image: ghcr.io/maplibre/martin:2.1.0
     restart: unless-stopped
     ports:
       - "3000:3000"
+    # Martin reloads an archive when its file changes, so `rustile update` on an .mbtiles file
+    # shows up without a restart. On Docker Desktop, file locks do not cross into the VM, so
+    # requests during an update's commit (~0.1 s) can fail; on one Linux host they wait instead.
     volumes:
       - ./data/out:/files:ro
     command: ["--webui", "enable-for-all", "/files"]

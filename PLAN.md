@@ -302,9 +302,28 @@ fjall stays available as `--store fjall`. The M6 update state uses fjall.
   from 8 s to 0.3 s.
 - ⬜ Persist build speed: the ways pass (way rows plus node→way index) is batched writes; it
   could be bulk-loaded like the nodes, from a sorted run
-- ⬜ Planet: state size (nodes alone are ~9 B × 12 bytes before compression), and rewriting a
-  ~100 GB archive per update. An archive that updates in place (MBTiles, a directory, or
-  PMTiles with appended data and a new directory) would avoid the rewrite.
+- ✅ MBTiles output (`-o x.mbtiles`), updated in place. It uses the deduplicated layout
+  Planetiler writes and Martin reads: `tiles_shallow` (z/x/TMS y → content id), `tiles_data`
+  and a `tiles` view. Only tiles up to 1 KiB are deduplicated (the fill tiles; hashing every
+  tile would not fit in memory on the planet). `rustile_shared` lists the contents used more
+  than once, so an update knows which old contents it may delete. `update` replaces the changed
+  tiles in one transaction, with no rewrite.
+  - Romania: same build time as PMTiles (36 s with `--persist`), 385 MB vs 324 MB (SQLite
+    pages). The tiles are identical to the PMTiles build. The 4993 update writes 4.2k tiles in
+    ~0.3 s and is byte-identical to a fresh build of the patched PBF.
+  - Both formats are written to `<output>.part` and renamed, so Martin never sees a partial
+    file.
+  - Martin needs 2.1.0+ for MLT in MBTiles: 1.16's content sniffer misread MLT's layer length
+    varint and served our tiles as MVT (PMTiles was fine: its header declares the type).
+  - Martin reloads a changed `.mbtiles` and clears its tile cache within a second. On one Linux
+    host, SQLite locks make requests wait out the commit: 0 errors in 9.3k requests during
+    three updates (writer and Martin in containers on a Docker volume). With the writer on
+    macOS and Martin in Docker Desktop, locks do not cross the VM, and about 0.5% of requests
+    fail with 503 during the ~0.1 s commit. The update keeps all changes in a 1 GiB page cache
+    until the commit, so the file is only touched then.
+- ⬜ `inspect` and `diff` read PMTiles only
+- ⬜ Planet: state size (nodes alone are ~9 B × 12 bytes before compression), and MBTiles write
+  speed at hundreds of millions of rows (tiles arrive in Hilbert order, not row order)
 - Caveats:
   - low zooms with heavy merging (water, landuse) are re-encoded from stored pieces, so they are
     exact, but a change to a large polygon dirties many tiles;

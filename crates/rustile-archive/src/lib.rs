@@ -1,12 +1,18 @@
-//! Tile archive writers (`PMTiles`, later `MBTiles`).
+//! Tile archive writers: `PMTiles` and `MBTiles`, chosen by the output file's extension.
+//!
+//! Both are written to `<path>.part` and renamed when complete, so a server watching the
+//! directory (Martin) never opens a half-written archive.
+
+pub mod mbtiles;
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, bail};
 use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileType};
 use rustile_core::{ColumnType, LayerSchema, TileCoord};
 
-pub use pmtiles::PmtError;
+pub use mbtiles::MbTilesSink;
 
 /// Archive-wide information.
 #[derive(Debug, Clone)]
@@ -22,9 +28,85 @@ pub struct ArchiveInfo<'a> {
     pub layers: &'a [LayerSchema],
 }
 
+impl ArchiveInfo<'_> {
+    /// The zoom to open the map at.
+    fn center_zoom(&self) -> u8 {
+        self.max_zoom.min(12)
+    }
+
+    /// The `format` metadata value.
+    fn format(&self) -> &'static str {
+        if self.mlt { "mlt" } else { "pbf" }
+    }
+}
+
+/// The archive formats rustile writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    /// One file indexed for HTTP range requests; rewritten by updates.
+    PmTiles,
+    /// SQLite; updated in place.
+    MbTiles,
+}
+
+impl ArchiveFormat {
+    /// The format named by the extension of `path`: `.pmtiles` or `.mbtiles`.
+    pub fn of(path: &Path) -> Result<Self> {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("pmtiles") => Ok(Self::PmTiles),
+            Some("mbtiles") => Ok(Self::MbTiles),
+            _ => bail!(
+                "{}: the archive must end in .pmtiles or .mbtiles",
+                path.display()
+            ),
+        }
+    }
+}
+
+/// Writes tiles to the archive format of the output path. Tiles must be added in tile-id order.
+#[derive(Debug)]
+pub enum TileSink {
+    PmTiles(PmTilesSink),
+    MbTiles(MbTilesSink),
+}
+
+impl TileSink {
+    pub fn create(path: &Path, info: &ArchiveInfo<'_>) -> Result<Self> {
+        Ok(match ArchiveFormat::of(path)? {
+            ArchiveFormat::PmTiles => Self::PmTiles(PmTilesSink::create(path, info)?),
+            ArchiveFormat::MbTiles => Self::MbTiles(MbTilesSink::create(path, info)?),
+        })
+    }
+
+    /// Adds an uncompressed tile; the archive compresses it as needed and stores identical
+    /// tiles once.
+    pub fn add(&mut self, tile: TileCoord, data: &[u8]) -> Result<()> {
+        match self {
+            Self::PmTiles(sink) => sink.add(tile, data),
+            Self::MbTiles(sink) => sink.add(tile, data),
+        }
+    }
+
+    pub fn finish(self) -> Result<()> {
+        match self {
+            Self::PmTiles(sink) => sink.finish(),
+            Self::MbTiles(sink) => sink.finish(),
+        }
+    }
+}
+
+/// `<path>.part`: where an archive is written until it is complete.
+fn part_path(path: &Path) -> PathBuf {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    PathBuf::from(part)
+}
+
 /// Writes tiles to a `PMTiles` v3 archive. Tiles must be added in tile-id order.
 pub struct PmTilesSink {
     writer: PmTilesStreamWriter<File>,
+    path: PathBuf,
+    part: PathBuf,
 }
 
 impl std::fmt::Debug for PmTilesSink {
@@ -34,7 +116,7 @@ impl std::fmt::Debug for PmTilesSink {
 }
 
 impl PmTilesSink {
-    pub fn create(path: &Path, info: &ArchiveInfo<'_>) -> Result<Self, PmtError> {
+    pub fn create(path: &Path, info: &ArchiveInfo<'_>) -> Result<Self> {
         let [min_lon, min_lat, max_lon, max_lat] = info.bounds;
         let tile_type = if info.mlt {
             TileType::Mlt
@@ -48,33 +130,54 @@ impl PmTilesSink {
         } else {
             Compression::Gzip
         };
+        let part = part_path(path);
+        let file = File::create(&part).with_context(|| format!("creating {}", part.display()))?;
         let writer = PmTilesWriter::new(tile_type)
             .tile_compression(compression)
             .min_zoom(info.min_zoom)
             .max_zoom(info.max_zoom)
             .bounds(min_lon, min_lat, max_lon, max_lat)
             .center(info.center[0], info.center[1])
-            .center_zoom(info.max_zoom.min(12))
-            .metadata(metadata(info))
-            .create(File::create(path)?)?;
-        Ok(Self { writer })
+            .center_zoom(info.center_zoom())
+            .metadata(tilejson(info).to_string())
+            .create(file)?;
+        Ok(Self {
+            writer,
+            path: path.to_path_buf(),
+            part,
+        })
     }
 
     /// Adds an uncompressed tile; the writer compresses it as needed and stores identical tiles once.
-    pub fn add(&mut self, tile: TileCoord, data: &[u8]) -> Result<(), PmtError> {
+    pub fn add(&mut self, tile: TileCoord, data: &[u8]) -> Result<()> {
         self.writer
-            .add_tile(pmtiles::TileCoord::new(tile.z, tile.x, tile.y)?, data)
+            .add_tile(pmtiles::TileCoord::new(tile.z, tile.x, tile.y)?, data)?;
+        Ok(())
     }
 
-    pub fn finish(self) -> Result<(), PmtError> {
-        self.writer.finalize()
+    pub fn finish(self) -> Result<()> {
+        self.writer.finalize()?;
+        std::fs::rename(&self.part, &self.path)
+            .with_context(|| format!("renaming {}", self.part.display()))
     }
 }
 
 /// `TileJSON`-style metadata with `vector_layers`.
-fn metadata(info: &ArchiveInfo<'_>) -> String {
-    let layers: Vec<_> = info
-        .layers
+fn tilejson(info: &ArchiveInfo<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "name": info.name,
+        "format": info.format(),
+        "generator": generator(),
+        "vector_layers": vector_layers(info),
+    })
+}
+
+const fn generator() -> &'static str {
+    concat!("rustile ", env!("CARGO_PKG_VERSION"))
+}
+
+fn vector_layers(info: &ArchiveInfo<'_>) -> serde_json::Value {
+    info.layers
         .iter()
         .map(|layer| {
             let fields: serde_json::Map<String, serde_json::Value> = layer
@@ -96,14 +199,7 @@ fn metadata(info: &ArchiveInfo<'_>) -> String {
                 "maxzoom": info.max_zoom,
             })
         })
-        .collect();
-    serde_json::json!({
-        "name": info.name,
-        "format": if info.mlt { "mlt" } else { "pbf" },
-        "generator": concat!("rustile ", env!("CARGO_PKG_VERSION")),
-        "vector_layers": layers,
-    })
-    .to_string()
+        .collect()
 }
 
 #[cfg(test)]
@@ -117,5 +213,18 @@ mod tests {
             let theirs = pmtiles::TileId::from(pmtiles::TileCoord::new(z, x, y).unwrap()).value();
             assert_eq!(ours, theirs, "{z}/{x}/{y}");
         }
+    }
+
+    #[test]
+    fn format_from_extension() {
+        assert_eq!(
+            ArchiveFormat::of(Path::new("a/b.pmtiles")).unwrap(),
+            ArchiveFormat::PmTiles
+        );
+        assert_eq!(
+            ArchiveFormat::of(Path::new("b.mbtiles")).unwrap(),
+            ArchiveFormat::MbTiles
+        );
+        assert!(ArchiveFormat::of(Path::new("b.zip")).is_err());
     }
 }

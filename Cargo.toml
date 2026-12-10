@@ -54,6 +54,8 @@ memmap2 = "0.9"
 mimalloc = { version = "0.1", default-features = false }
 osmpbf = "0.3"
 quick-xml = "0.42"
+rusqlite = { version = "0.43", features = ["bundled"] }
+twox-hash = { version = "2.1", default-features = false, features = ["xxhash3_128"] }
 rayon = "1"
 serde_json = "1"
 shapefile = { version = "0.9", default-features = false }

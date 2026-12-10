@@ -7,8 +7,8 @@
 //!    of changed relations (their parent tags may have changed).
 //! 3. Delete those elements' features, apply the changes to the stored OSM data, render the
 //!    elements again from it and store the new features.
-//! 4. Encode every tile that lost or gained a feature, and write a new archive that copies all
-//!    other tiles from the old one.
+//! 4. Encode every tile that lost or gained a feature. An `MBTiles` archive gets just those
+//!    tiles, in one transaction; a `PMTiles` one is written again, copying all other tiles.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use pmtiles::PmTilesReader;
 use rayon::prelude::*;
-use rustile_archive::PmTilesSink;
+use rustile_archive::{ArchiveFormat, PmTilesSink};
 use rustile_core::{EXTENT, Profile, TileCoord};
 use rustile_mlt::TileEncoder;
 use rustile_osm::{
@@ -61,6 +61,7 @@ pub(crate) fn update(config: &UpdateConfig) -> Result<()> {
 
 fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateConfig) -> Result<()> {
     let started = Instant::now();
+    let format = ArchiveFormat::of(&config.archive)?;
     if !config.archive.is_file() {
         bail!("--archive {}: no such file", config.archive.display());
     }
@@ -107,8 +108,24 @@ fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateCon
     let t = Instant::now();
     let encoded = encode_dirty(profile, state, &meta, &dirty)?;
     tracing::debug!(elapsed = ?t.elapsed(), "encoded");
-    let written = rewrite_archive(profile, &meta, &config.archive, &encoded)?;
-    info!(tiles = written, changed = encoded.len(), elapsed = ?t.elapsed(), "archive written");
+    match format {
+        ArchiveFormat::MbTiles => {
+            let changed = rustile_archive::mbtiles::update(
+                &config.archive,
+                encoded.iter().map(|(&id, tile)| {
+                    (
+                        TileCoord::from_tile_id(id),
+                        tile.as_ref().map(|(_, data)| data.as_slice()),
+                    )
+                }),
+            )?;
+            info!(changed, elapsed = ?t.elapsed(), "archive updated in place");
+        }
+        ArchiveFormat::PmTiles => {
+            let written = rewrite_archive(profile, &meta, &config.archive, &encoded)?;
+            info!(tiles = written, changed = encoded.len(), elapsed = ?t.elapsed(), "archive written");
+        }
+    }
 
     meta.sequence = sequence;
     state.set_meta(&meta)?;
@@ -430,22 +447,20 @@ fn encode_dirty(
         .collect()
 }
 
-/// Writes a new archive next to `path` with the `changed` tiles and every other tile of the old
-/// archive, then replaces the old one. Returns the number of tiles written.
+/// Writes a new archive with the `changed` tiles and every other tile of the old one, then
+/// replaces the old one (the sink writes `<path>.part` and renames it when complete). Returns
+/// the number of tiles written.
 fn rewrite_archive(
     profile: &impl Profile,
     meta: &Meta,
     path: &Path,
     changed: &Encoded,
 ) -> Result<usize> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".updating");
-    let tmp = PathBuf::from(tmp);
     let format = parse_format(&meta.format)?;
     let old = PmTilesReader::new_with_path(path)
         .with_context(|| format!("opening {}", path.display()))?;
     let mut sink = PmTilesSink::create(
-        &tmp,
+        path,
         &archive_info(
             profile,
             format,
@@ -454,8 +469,7 @@ fn rewrite_archive(
             meta.bounds,
             meta.natural_earth,
         ),
-    )
-    .with_context(|| format!("creating {}", tmp.display()))?;
+    )?;
     let mut written = 0usize;
     let mut pending = changed.iter().peekable();
     let mut write_changed = |sink: &mut PmTilesSink, upto: Option<u64>| -> Result<()> {
@@ -520,7 +534,6 @@ fn rewrite_archive(
     write_changed(&mut sink, None)?;
     drop(write_changed);
     sink.finish()?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(written + copied)
 }
 
