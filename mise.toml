@@ -93,7 +93,7 @@ cargo run --release -- diff data/bench/romania-rustile-nomerge.pmtiles data/benc
 """
 
 [tasks.serve]
-description = "Serve data/out/*.pmtiles with Martin on :3000 and the viewer on :8080"
+description = "Serve the archives in data/out/ with Martin on :3000 and the viewer on :8080"
 run = "mkdir -p data/out && docker compose up"
 
 [tasks.fmt]
