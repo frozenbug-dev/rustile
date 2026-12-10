@@ -8,12 +8,12 @@
 
 It is a single Rust binary, in the spirit of [Planetiler](https://github.com/onthegomap/planetiler).
 
-> **Status:** experimental. Monaco and Romania build, update and render correctly; a full planet run has not been done yet (see [PLAN.md](PLAN.md) for the projection and open work).
+> **Status:** experimental. Monaco and Romania build, update and render correctly; a full planet run has not been done yet.
 
 ## Goals
 
 1. **Fast, with predictable memory.** Features are rendered in parallel, encoded compactly, sorted on disk with a bounded memory budget, and encoded into tiles while the sorted runs are still being read.
-2. **MLT first.** MVT is offered as a secondary option. The encoder can be tuned for MapLibre GL JS, MapLibre Native, size or build-to-build diffs (`--mlt-target`).
+2. **MLT first.** MVT is offered as a secondary option. The encoder can be tuned for MapLibre GL JS, MapLibre Native, size or build-to-build diffs (`--mlt-target`, which picks one of [`mlt-core`'s encoder profiles](https://docs.rs/mlt-core/0.26.0/mlt_core/encoder/enum.Profile.html)).
 3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
@@ -36,135 +36,132 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 
 **Speed and memory** (Romania, with the ocean, the same bounds, both in the same Docker VM with 4 CPUs and 8 GB; Planetiler 0.10.3-SNAPSHOT with its bundled `shortbread.yml`; measured 2026-12-09 with `mise run bench:romania`):
 
-| | wall time | peak RSS |
+| | wall time | peak memory |
 |---|---|---|
 | rustile, MLT | 10.2 s | 1.39 GiB |
 | Planetiler, MLT | 52.7 s | 2.23 GiB |
 | rustile, MVT | 15.6 s | 1.52 GiB |
 | Planetiler, MVT | 38.3 s | 2.22 GiB |
 
-**Size.** Served with gzip, as an HTTP server sends them, rustile's MLT tiles for Romania total 266 MB against Planetiler's 357 MB (z14: 159 MB against 183 MB). The archive files are not comparable directly: rustile stores MLT uncompressed (Martin rejects gzipped MLT), Planetiler gzips it.
+**Size.** Served with gzip, rustile's MLT tiles for Romania total 266 MB against Planetiler's 357 MB. The archive files are not comparable directly: rustile stores MLT uncompressed (Martin rejects gzipped MLT), Planetiler gzips it.
 
-**Output differences.** `rustile diff` compares the two layer by layer (`mise run diff:romania`). The remaining differences are deliberate and documented in [PLAN.md](PLAN.md) (milestone M2). The main ones:
-
-- rustile follows the Shortbread spec where Planetiler's `shortbread.yml` differs: some zoom levels, kinds and columns.
-- Boundaries come from relations, as the spec says. Planetiler takes them from way tags and so misses borders drawn by untagged ways, such as the Danube and Prut river borders and maritime borders in Romania.
-- Closed dams and piers are polygons only, and closed service roads without `area=yes` are lines. Planetiler also emits closed dams and piers as lines, and fills closed service roads as polygons.
+**Output differences.** `rustile` aims to be slightly more opinionated than Planetiler, while still supporting Shortbread as well as possible. Expect slight differences in the output. Please do create an issue if you think something is entirely wrong.
 
 ## Usage
 
 ### Requirements
 
-- Rust 1.90 or newer (edition 2024). With [mise](https://mise.jdx.dev), `mise install` sets up the toolchain and the tools the tasks below use.
-- `curl` and `unzip`, to download the input data with the `mise` tasks. `rustile update` downloads replication diffs itself.
-- Docker, only to view tiles (Martin and the viewer in `compose.yaml`).
-- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. For the planet, see [PLAN.md](PLAN.md): about 300 GB of temporary disk and, for full speed, 128 GB of RAM.
+- Docker, or Rust 1.90 or newer to build the binary yourself.
+- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. Planet build requirements TBD.
 
-### 1. Build the binary
+### 1. Get rustile
 
-```sh
-cargo build --release
-# the binary is target/release/rustile
-```
-
-The `mise run` tasks below run it through `cargo run --release`, which builds it first.
-
-Or use the Docker image instead of building: [`quay.io/frozenbug/rustile`](https://quay.io/repository/frozenbug/rustile), for `linux/amd64` and `linux/arm64`. It holds only the static binary (about 5 MB compressed), runs as fast as a native Linux build, and works in `/data`: mount your files there, and run as your own user so the outputs are yours.
+The Docker image [`quay.io/frozenbug/rustile`](https://quay.io/repository/frozenbug/rustile) is built for `linux/amd64` and `linux/arm64`. It holds only the static binary (about 5 MB compressed) and runs as fast as a native Linux build. It works in `/data`, so mount your working directory there and run as your own user so the outputs belong to you. An alias makes it read like a local command:
 
 ```sh
-docker run --rm -v "$PWD/data:/data" --user "$(id -u):$(id -g)" quay.io/frozenbug/rustile \
-  build --osm in/romania.osm.pbf -o out/romania.pmtiles \
-  --water-polygons in/water-polygons-split-3857 \
-  --simplified-water-polygons in/simplified-water-polygons-split-3857
+alias rustile='docker run --rm -v "$PWD:/data" --user "$(id -u):$(id -g)" quay.io/frozenbug/rustile'
+rustile --version
 ```
 
-Every `rustile` command below works the same way with `docker run ... quay.io/frozenbug/rustile` in place of `rustile`, with paths relative to the mounted directory. Tags: `latest` and `sha-<commit>` follow `master`; releases are tagged by version. To build the image yourself: `docker buildx build --platform linux/amd64,linux/arm64 -t rustile .`
+With this alias, paths must be inside the current directory. Tags: `latest` and `sha-<commit>` follow `master`; releases are tagged by version.
+
+Or install the binary with Cargo:
+
+```sh
+cargo install --locked --git https://github.com/frozenbug-dev/rustile rustile-cli
+```
 
 ### 2. Download the data
 
+rustile does not download its inputs. You need an OSM extract, and optionally the ocean and low-zoom world data.
+
+**An OSM extract** (required). [Geofabrik](https://download.geofabrik.de) extracts are the easiest choice, because their header records the replication server that `rustile update` follows. The full planet is at [planet.openstreetmap.org](https://planet.openstreetmap.org/pbf/) (about 90 GB).
+
 ```sh
-mise run data:romania        # or data:monaco (small, for trying things), data:planet (~90 GB)
-mise run data:water          # OSM water polygons for the ocean (24 MB + 935 MB)
-mise run data:natural-earth  # Natural Earth for the world at z0–5 (75 MB)
+curl -fLO https://download.geofabrik.de/europe/romania-latest.osm.pbf
 ```
 
-Everything goes to `data/in/`. The water polygons and Natural Earth are optional: without them there is no ocean, and z0–5 only shows what the extract contains.
+**The ocean** (optional). Without these there is no ocean. Two shapefile sets from [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html): the simplified one for z0–9 (24 MB) and the full one for z10+ (935 MB).
+
+```sh
+for f in simplified-water-polygons-split-3857 water-polygons-split-3857; do
+  curl -fLO https://osmdata.openstreetmap.de/download/$f.zip && unzip -q $f.zip && rm $f.zip
+done
+```
+
+**The world at z0–5** (optional). [Natural Earth](https://www.naturalearthdata.com) shapefiles (75 MB) give zooms 0–5 the whole world's ocean, lakes, borders and labels, and fill the `physical_labels` and `bathymetry` layers. Without them, z0–5 only shows what the extract contains. rustile reads these files from one directory:
+
+```sh
+mkdir -p natural-earth && cd natural-earth
+for f in 110m/physical/ne_110m_ocean 50m/physical/ne_50m_ocean 10m/physical/ne_10m_ocean \
+  110m/physical/ne_110m_lakes 50m/physical/ne_50m_lakes \
+  110m/cultural/ne_110m_admin_0_boundary_lines_land 50m/cultural/ne_50m_admin_0_boundary_lines_land \
+  10m/cultural/ne_10m_admin_0_boundary_lines_land 50m/cultural/ne_50m_admin_0_countries \
+  10m/physical/ne_10m_geography_regions_polys 10m/physical/ne_10m_geography_marine_polys \
+  10m/physical/ne_10m_bathymetry_all; do
+  curl -fLO https://naciscdn.org/naturalearth/$f.zip && unzip -q -o $(basename $f).zip && rm $(basename $f).zip
+done
+cd ..
+```
 
 ### 3. Build tiles
 
 A one-off build, written as a single static PMTiles file:
 
 ```sh
-rustile build --osm data/in/romania.osm.pbf -o data/out/romania.pmtiles \
-  --water-polygons data/in/water-polygons-split-3857 \
-  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
-  --natural-earth data/in/natural-earth
+rustile build --osm romania-latest.osm.pbf -o romania.pmtiles \
+  --water-polygons water-polygons-split-3857 \
+  --simplified-water-polygons simplified-water-polygons-split-3857 \
+  --natural-earth natural-earth
 ```
 
 A build you will keep updating: write MBTiles, and keep the state with `--persist`:
 
 ```sh
-rustile build --osm data/in/romania.osm.pbf -o data/out/romania-live.mbtiles \
-  --water-polygons data/in/water-polygons-split-3857 \
-  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
-  --natural-earth data/in/natural-earth \
-  --persist data/state/romania
+rustile build --osm romania-latest.osm.pbf -o romania.mbtiles \
+  --water-polygons water-polygons-split-3857 \
+  --simplified-water-polygons simplified-water-polygons-split-3857 \
+  --natural-earth natural-earth \
+  --persist state/romania
 ```
 
-This is `mise run build:romania`. Keeping the state makes the build slower (Romania: about 35 s instead of 9 s on an Apple M5) and takes disk (3.4 GB for Romania).
+Keeping the state makes the build slower (Romania: about 35 s instead of 9 s on an Apple M5) and takes disk (3.4 GB for Romania).
 
 A build prints progress every 10 seconds. If a long build fails after rendering, rerunning the same command resumes from its checkpoint instead of starting over.
 
-### 4. View the tiles
+### 4. Serve the tiles
+
+Any server that reads PMTiles or MBTiles works. For example [Martin](https://martin.maplibre.org), which serves every archive in a directory, named after the file (`romania.mbtiles` → `romania`), and picks up new and changed archives without a restart:
 
 ```sh
-mise run serve   # docker compose up
+docker run --rm -p 3000:3000 -v "$PWD:/data" ghcr.io/maplibre/martin:2.1.0 /data
 ```
 
-- [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, named after the file (`romania-live.mbtiles` → `romania-live`). It picks up new and changed archives without a restart.
-- The viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania-live`.
-
-Martin 2.1.0 or newer is needed to serve MLT from MBTiles (`compose.yaml` pins 2.1.0).
+Martin 2.1.0 or newer is needed to serve MLT from MBTiles. A PMTiles file can also be put on any static file host or object storage and read directly by MapLibre with the [PMTiles protocol](https://docs.protomaps.com/pmtiles/maplibre).
 
 ### 5. Keep the tiles up to date
 
 ```sh
-rustile update --state data/state/romania --archive data/out/romania-live.mbtiles
+rustile update --state state/romania --archive romania.mbtiles
 ```
 
-This is `mise run update:romania`. It reads the replication server and sequence number that the PBF header recorded (Geofabrik extracts have them), downloads the diffs published since (at most 30 per run), and applies them:
+It reads the replication server and sequence number that the PBF header recorded (Geofabrik extracts have them), downloads the diffs published since (at most 30 per run), and applies them:
 
 - **MBTiles:** only the changed tiles are replaced, in one transaction, and Martin serves them within a second.
 - **PMTiles:** the whole file is rewritten, copying the unchanged tiles. Romania takes 0.3 s, but on a large archive this costs a full rewrite each time.
 
 Run it on a schedule, for example from cron; when nothing is new it says "up to date" and exits. To apply change files yourself, pass them with `--osc`.
 
-On Docker Desktop (macOS, Windows), file locks do not reach Martin inside the VM, so a few requests can fail during the ~0.1 s commit of an update. On a single Linux host they wait for the commit instead.
+On Docker Desktop (macOS, Windows), file locks do not reach a server running inside the VM, so a few requests can fail during the ~0.1 s commit of an update. On a single Linux host they wait for the commit instead.
 
 ### 6. Check the output
 
 ```sh
-rustile inspect data/out/romania-live.mbtiles
-rustile diff data/out/romania.pmtiles data/bench/romania-planetiler-mvt.pmtiles
+rustile inspect romania.mbtiles
+rustile diff romania.pmtiles other-tool.pmtiles
 ```
 
 `inspect` prints tile counts and sizes per zoom, features and bytes per layer, and the largest tiles. `diff` compares two archives layer by layer (see below).
-
-### mise tasks
-
-| Task | What it does |
-|---|---|
-| `data:monaco`, `data:romania`, `data:planet` | Download an OSM extract into `data/in/` |
-| `data:water` | Download the OSM water polygons (ocean) |
-| `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
-| `build:monaco` | Build Monaco as MLT and MVT PMTiles |
-| `build:romania` | Build Romania as MBTiles, keeping its state for updates |
-| `update:romania` | Apply the latest Geofabrik diffs to that build |
-| `build:planet` | Build the planet as MLT PMTiles |
-| `serve` | Start Martin (:3000) and the viewer (:8080) |
-| `bench:romania` | Benchmark rustile against Planetiler in Docker |
-| `diff:romania` | Diff an unmerged rustile build against Planetiler's |
-| `fmt`, `lint`, `fix`, `check` | Format; lint (rustfmt, clippy, taplo, cargo-deny); auto-fix; lint and test |
 
 ## CLI reference
 
@@ -199,7 +196,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | Option | Default | Description |
 |---|---|---|
 | `--format <mlt\|mvt>` | `mlt` | Tile format. MLT is stored as is (it compresses internally); MVT is gzipped. |
-| `--mlt-target <TARGET>` | `web` | What the MLT encoding is tuned for: `web` (MapLibre GL JS), `native` (MapLibre Native, tessellated polygons), `min-size` (fewest raw bytes), `diffable` (small binary diffs between builds), `fast` (quickest encoding). Ignored for MVT. |
+| `--mlt-target <TARGET>` | `web` | What the MLT encoding is tuned for: `web` (MapLibre GL JS), `native` (MapLibre Native, tessellated polygons), `min-size` (fewest raw bytes), `diffable` (small binary diffs between builds), `fast` (quickest encoding). Each is an [`mlt-core` encoder profile](https://docs.rs/mlt-core/0.26.0/mlt_core/encoder/enum.Profile.html), where the codecs each one uses are listed. Ignored for MVT. |
 | `--mlt-shared-dict` | off | Allow MLT shared string dictionaries. Needs MapLibre GL JS 6; no smaller on Shortbread. |
 | `--min-zoom <Z>` | `0` | Lowest zoom to write. |
 | `--max-zoom <Z>` | `14` | Highest zoom to write. |
@@ -277,10 +274,54 @@ Two of rustile's own, filled from Natural Earth (`--natural-earth`):
 
 ## Development
 
+### Setup
+
+[mise](https://mise.jdx.dev) installs the toolchain (Rust, taplo, cargo-deny) and runs the project's tasks; `mise install` sets it up. The tasks also need `curl` and `unzip` to download data, and Docker to serve tiles and run the benchmark.
+
 ```sh
-mise run check   # rustfmt, clippy, taplo, cargo-deny, then the tests
-mise run fix     # apply clippy's fixes and format
+cargo build --release   # the binary is target/release/rustile
+mise run check          # rustfmt, clippy, taplo, cargo-deny, then the tests
+mise run fix            # apply clippy's fixes and format
 ```
+
+### Workflow
+
+The tasks keep inputs in `data/in/`, archives in `data/out/` and build state in `data/state/`, and run rustile through `cargo run --release`, which builds it first.
+
+```sh
+mise run data:romania        # or data:monaco (small, for trying things), data:planet (~90 GB)
+mise run data:water          # the ocean
+mise run data:natural-earth  # the world at z0–5
+mise run build:romania       # Romania as MBTiles, with its state kept in data/state/romania
+mise run serve               # Martin on :3000 and the viewer on :8080
+mise run update:romania      # apply the latest Geofabrik diffs to that build
+```
+
+`mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania-live`.
+
+| Task | What it does |
+|---|---|
+| `data:monaco`, `data:romania`, `data:planet` | Download an OSM extract into `data/in/` |
+| `data:water` | Download the OSM water polygons (ocean) |
+| `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
+| `build:monaco` | Build Monaco as MLT and MVT PMTiles |
+| `build:romania` | Build Romania as MBTiles, keeping its state for updates |
+| `update:romania` | Apply the latest Geofabrik diffs to that build |
+| `build:planet` | Build the planet as MLT PMTiles |
+| `serve` | Start Martin (:3000) and the viewer (:8080) |
+| `bench:romania` | Benchmark rustile against Planetiler in Docker |
+| `diff:romania` | Diff an unmerged rustile build against Planetiler's |
+| `fmt`, `lint`, `fix`, `check` | Format; lint (rustfmt, clippy, taplo, cargo-deny); auto-fix; lint and test |
+
+### Docker image
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 -t rustile .
+```
+
+The `Dockerfile` cross-compiles static musl binaries with `cargo zigbuild` on the build machine's own architecture, so neither platform needs emulation, and copies the binary into an empty (`scratch`) image. The `Docker image` workflow tests the image on every push and pull request, and pushes it to Quay from `master` and from `v*` tags.
+
+### Crates
 
 | Crate | Role |
 |---|---|
@@ -293,8 +334,6 @@ mise run fix     # apply clippy's fixes and format
 | `rustile-sources` | Shapefile sources: water polygons, Natural Earth |
 | `rustile-shortbread` | The Shortbread profile |
 | `rustile-cli` | The `rustile` binary: build, update, inspect, diff |
-
-[PLAN.md](PLAN.md) records the design decisions, the milestones, every benchmark and the known differences from Planetiler.
 
 ## License
 
