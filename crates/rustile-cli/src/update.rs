@@ -591,23 +591,67 @@ fn sequence_path(sequence: i64) -> String {
     )
 }
 
+/// Downloads `url`, retrying transient failures (connection errors, 5xx) up to three times.
 fn fetch(url: &str) -> Result<Vec<u8>> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--retry", "3", url])
-        .output()
-        .context("running curl")?;
-    if !out.status.success() {
-        bail!(
-            "downloading {url}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    // ureq uses rustls without a default crypto provider; this installs ring's once.
+    #[expect(
+        deprecated,
+        reason = "ring lacks post-quantum key exchange; aws-lc-rs has it but needs CMake and \
+                  is harder to build statically, and public OSM diffs need no such protection"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .user_agent(concat!("rustile/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .into();
+    let mut attempt = 0;
+    loop {
+        let result = agent.get(url).call().and_then(|response| {
+            let mut data = Vec::new();
+            // No size limit: a day of planet changes is well over ureq's 10 MB default.
+            std::io::Read::read_to_end(&mut response.into_body().into_reader(), &mut data)
+                .map_err(ureq::Error::Io)?;
+            Ok(data)
+        });
+        match result {
+            Ok(data) => return Ok(data),
+            Err(ureq::Error::StatusCode(status)) if status < 500 => {
+                bail!("downloading {url}: HTTP {status}")
+            }
+            Err(e) if attempt < 3 => {
+                attempt += 1;
+                tracing::warn!(url, error = %e, attempt, "download failed, retrying");
+                std::thread::sleep(std::time::Duration::from_secs(1 << attempt));
+            }
+            Err(e) => return Err(e).with_context(|| format!("downloading {url}")),
+        }
     }
-    Ok(out.stdout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs the network: `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "downloads from download.geofabrik.de"]
+    fn downloads_a_replication_diff() {
+        let base = "https://download.geofabrik.de/europe/monaco-updates";
+        let state = String::from_utf8(fetch(&format!("{base}/state.txt")).unwrap()).unwrap();
+        let sequence: i64 = state
+            .lines()
+            .find_map(|l| l.strip_prefix("sequenceNumber="))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let diff = fetch(&format!("{base}/{}.osc.gz", sequence_path(sequence))).unwrap();
+        assert_eq!(&diff[..2], &[0x1f, 0x8b], "a gzip file");
+        let missing = fetch(&format!("{base}/999/999/999.osc.gz")).unwrap_err();
+        assert!(missing.to_string().contains("HTTP 404"), "{missing}");
+    }
 
     #[test]
     fn sequence_paths() {

@@ -20,6 +20,8 @@ allow = [
   "CC0-1.0",
   "BSL-1.0",
   "MPL-2.0",
+  # webpki-roots: Mozilla's root certificates, bundled for HTTPS in `rustile update`.
+  "CDLA-Permissive-2.0",
 ]
 
 [bans]

@@ -56,7 +56,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 ### Requirements
 
 - Rust 1.90 or newer (edition 2024). With [mise](https://mise.jdx.dev), `mise install` sets up the toolchain and the tools the tasks below use.
-- `curl` and `unzip`, to download data and replication diffs.
+- `curl` and `unzip`, to download the input data with the `mise` tasks. `rustile update` downloads replication diffs itself.
 - Docker, only to view tiles (Martin and the viewer in `compose.yaml`).
 - Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. For the planet, see [PLAN.md](PLAN.md): about 300 GB of temporary disk and, for full speed, 128 GB of RAM.
 
@@ -68,6 +68,17 @@ cargo build --release
 ```
 
 The `mise run` tasks below run it through `cargo run --release`, which builds it first.
+
+Or use the Docker image instead of building: [`quay.io/frozenbug/rustile`](https://quay.io/repository/frozenbug/rustile), for `linux/amd64` and `linux/arm64`. It holds only the static binary (about 5 MB compressed), runs as fast as a native Linux build, and works in `/data`: mount your files there, and run as your own user so the outputs are yours.
+
+```sh
+docker run --rm -v "$PWD/data:/data" --user "$(id -u):$(id -g)" quay.io/frozenbug/rustile \
+  build --osm in/romania.osm.pbf -o out/romania.pmtiles \
+  --water-polygons in/water-polygons-split-3857 \
+  --simplified-water-polygons in/simplified-water-polygons-split-3857
+```
+
+Every `rustile` command below works the same way with `docker run ... quay.io/frozenbug/rustile` in place of `rustile`, with paths relative to the mounted directory. Tags: `latest` and `sha-<commit>` follow `master`; releases are tagged by version. To build the image yourself: `docker buildx build --platform linux/amd64,linux/arm64 -t rustile .`
 
 ### 2. Download the data
 

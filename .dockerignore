@@ -1,0 +1,5 @@
+# Only the sources the build needs go into the build context.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
