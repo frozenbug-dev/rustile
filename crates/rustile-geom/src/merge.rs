@@ -21,6 +21,17 @@ pub fn union_polygons(polygons: Vec<Rings>) -> Vec<Rings> {
     if polygons.len() < 2 {
         return polygons;
     }
+    overlay_union(&polygons)
+}
+
+/// Rebuilds one polygon whose rings overlap themselves or each other along edges (zero-width
+/// bridges left by clipping): returns its proper parts, each a valid polygon.
+#[must_use]
+pub(crate) fn resolve_polygon(rings: Rings) -> Vec<Rings> {
+    overlay_union(&[rings])
+}
+
+fn overlay_union(polygons: &[Rings]) -> Vec<Rings> {
     let edges = polygons.iter().flatten().map(Vec::len).sum();
     let mut overlay = Overlay::<i32>::new(edges);
     for ring in polygons.iter().flatten() {

@@ -211,10 +211,21 @@ fn split_polygons<F: FnMut(TileCoord, TileGeom)>(
     ctx: &mut Ctx<'_, F>,
 ) {
     let Some(halves) = r.split() else {
-        let out: Vec<_> = polygons
-            .iter()
-            .filter_map(|rings| quantize_polygon(rings, r.x0, r.y0, ctx.extent))
-            .collect();
+        // Clipping leaves a polygon that the tile border cuts into several parts as one ring
+        // joined by zero-width bridges along the border; split those into proper parts.
+        let border = ctx.buffer.round() as i32;
+        let (lo, hi) = (-border, ctx.extent as i32 + border);
+        let mut out = Vec::with_capacity(polygons.len());
+        for rings in polygons {
+            let Some(q) = quantize_polygon(rings, r.x0, r.y0, ctx.extent) else {
+                continue;
+            };
+            if has_border_overlap(&q, lo, hi) {
+                out.extend(merge::resolve_polygon(q));
+            } else {
+                out.push(q);
+            }
+        }
         if !out.is_empty() {
             (ctx.emit)(TileCoord::new(ctx.z, r.x0, r.y0), TileGeom::Polygons(out));
         }
@@ -272,6 +283,41 @@ fn quantize_polygon(
         out.push(q);
     }
     Some(out)
+}
+
+/// Whether two edges of `rings` run along the same stretch of the square border `lo..hi` (both
+/// axes), which clipping leaves where it joins separate parts.
+fn has_border_overlap(rings: &[Vec<[i32; 2]>], lo: i32, hi: i32) -> bool {
+    // Per border side (x = lo, x = hi, y = lo, y = hi): the spans of edges lying on it.
+    let mut spans: [Vec<(i32, i32)>; 4] = Default::default();
+    for ring in rings {
+        for (i, a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            for axis in 0..2 {
+                if a[axis] != b[axis] {
+                    continue;
+                }
+                let side = match a[axis] {
+                    v if v == lo => axis * 2,
+                    v if v == hi => axis * 2 + 1,
+                    _ => continue,
+                };
+                let (u, v) = (a[1 - axis], b[1 - axis]);
+                if u != v {
+                    spans[side].push((u.min(v), u.max(v)));
+                }
+            }
+        }
+    }
+    spans.iter_mut().any(|side| {
+        side.sort_unstable();
+        let mut end = i32::MIN;
+        side.iter().any(|&(start, stop)| {
+            let overlaps = start < end;
+            end = end.max(stop);
+            overlaps
+        })
+    })
 }
 
 fn signed_area(ring: &[[i32; 2]]) -> i64 {
@@ -361,6 +407,59 @@ mod tests {
             panic!("expected lines")
         };
         assert_eq!(lines[0], vec![[819, 2048], [4160, 2048]]);
+    }
+
+    #[test]
+    fn polygon_cut_into_parts_by_the_border_is_split() {
+        // A "U" at z1 whose bottom bar lies in tile (0, 1) and whose two arms reach up into
+        // tile (0, 0): there, the arms are two separate parts.
+        let u = vec![
+            [0.1, 0.3],
+            [0.2, 0.3],
+            [0.2, 0.6],
+            [0.3, 0.6],
+            [0.3, 0.3],
+            [0.4, 0.3],
+            [0.4, 0.7],
+            [0.1, 0.7],
+        ];
+        let out = collect(&WorldGeom::Polygons(vec![vec![u]]), 1, &OPTS);
+        let (_, TileGeom::Polygons(top)) = &out[0] else {
+            panic!("expected polygons")
+        };
+        assert_eq!(out[0].0, TileCoord::new(1, 0, 0));
+        assert_eq!(top.len(), 2, "{top:?}");
+        for polygon in top {
+            assert_eq!(polygon.len(), 1);
+            assert!(signed_area(&polygon[0]) > 0, "exterior clockwise");
+            assert!(!has_border_overlap(polygon, -64, 4160));
+        }
+        // The bottom tile holds the whole bar and the arms' feet in one part.
+        let (_, TileGeom::Polygons(bottom)) = &out[1] else {
+            panic!("expected polygons")
+        };
+        assert_eq!(bottom.len(), 1);
+    }
+
+    #[test]
+    fn border_overlap_is_found_only_for_shared_stretches() {
+        // Two parts joined along x = -64: the bridge goes down and comes back up.
+        let bridged = vec![vec![
+            [-64, 0],
+            [100, 0],
+            [100, 50],
+            [-64, 50],
+            [-64, 200],
+            [100, 200],
+            [100, 300],
+            [-64, 300],
+            [-64, 200],
+            [-64, 50],
+        ]];
+        assert!(has_border_overlap(&bridged, -64, 4160));
+        // A polygon that simply runs along the border once.
+        let simple = vec![vec![[-64, 0], [100, 0], [100, 300], [-64, 300]]];
+        assert!(!has_border_overlap(&simple, -64, 4160));
     }
 
     #[test]

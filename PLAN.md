@@ -122,7 +122,16 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
     - The ocean uses simplified water polygons below z10. Planetiler uses full detail everywhere.
     - Water labels start once the water body is about 32 px across. Planetiler puts nearly all of them at z14.
     - `boundary_labels.way_area` is Web Mercator hectares, like `water_polygons.way_area` (the spec says Mercator for water and only "ha" for boundaries). Planetiler's is about half ours at Romania's latitude, i.e. true area.
-  - Left open: about 7% more `boundaries` lines at admin level 2 than Planetiler (vertices +4%; admin level 4 matches). Clipping produces fewer multipolygons than Planetiler's (Sutherland–Hodgman keeps one ring with zero-width bridges in the buffer instead of splitting); feature counts and vertices match.
+  - Resolved: 7% more `boundaries` lines than Planetiler (1.30x at admin level 2). Planetiler's
+    `shortbread.yml` takes boundaries from way tags; we take them from relations, as the spec
+    says. In Romania 188 ways of country relations carry no boundary tags: the Danube and Prut
+    river borders (`waterway=river` ways) and maritime borders. Planetiler misses those; admin
+    level 4 matches (25 untagged ways).
+  - ✅ Clipping now splits polygons that the tile border cuts into parts. Sutherland–Hodgman
+    joins them with zero-width bridges along the border; at the last tile, rings with two edges
+    over the same stretch of the border go through `i_overlay` and come out as separate parts.
+    `land` and `buildings` multipolygon counts now match Planetiler (`land` was 1,030 vs 105k).
+    Romania: size and time unchanged within noise.
 
 Romania results (Apple M5, `--format mlt`, web target, with ocean):
 

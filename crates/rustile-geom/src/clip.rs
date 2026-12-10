@@ -72,8 +72,9 @@ fn clip_segment(a: Pt, b: Pt, [x0, y0, x1, y1]: [f64; 4]) -> Option<(Pt, Pt, boo
     Some((start, end, t0 <= 0.0, t1 >= 1.0))
 }
 
-/// Clips a polygon ring (Sutherland–Hodgman). The result may contain degenerate edges along
-/// the rectangle border, which renderers draw correctly.
+/// Clips a polygon ring (Sutherland–Hodgman). Where the rectangle cuts the polygon into several
+/// parts, the result is one ring joining them with zero-width edges along the border; points
+/// added on the border lie exactly on it.
 #[must_use]
 pub fn clip_ring(ring: &[Pt], [x0, y0, x1, y1]: [f64; 4]) -> Vec<Pt> {
     let mut out = ring.to_vec();
@@ -96,10 +97,13 @@ pub fn clip_ring(ring: &[Pt], [x0, y0, x1, y1]: [f64; 4]) -> Vec<Pt> {
             let (cur_in, prev_in) = (inside(&cur), inside(&prev));
             if cur_in != prev_in {
                 let t = (value - prev[axis]) / (cur[axis] - prev[axis]);
-                out.push([
+                let mut p = [
                     prev[0] + t * (cur[0] - prev[0]),
                     prev[1] + t * (cur[1] - prev[1]),
-                ]);
+                ];
+                // Exactly on the border, so that edges along it can be recognized later.
+                p[axis] = value;
+                out.push(p);
             }
             if cur_in {
                 out.push(cur);
