@@ -140,8 +140,9 @@ pub(crate) fn dam_pier_lines(f: &SourceFeature<'_>, out: &mut FeatureCollector) 
             .min_zoom(12)
             .attr(dam_lines::KIND, "dam");
     }
+    // Closed breakwaters and groynes without `area=yes` are rings (`pier_polygons` skips them).
     if let Some(kind @ ("pier" | "breakwater" | "groyne")) = f.tag("man_made")
-        && !f.closed
+        && (!f.closed || kind != "pier")
     {
         out.line(pier_lines::ID)
             .min_zoom(12)

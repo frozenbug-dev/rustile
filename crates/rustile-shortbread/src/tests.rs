@@ -264,3 +264,48 @@ fn natural_earth_bathymetry() {
     assert_eq!(f.sort_key, 4000);
     assert!(attrs(f, 0).contains(&(bathymetry::DEPTH, Value::from(4000i64))));
 }
+
+fn layers_of(fs: &[EmittedFeature]) -> Vec<LayerId> {
+    fs.iter().map(|f| f.layer).collect()
+}
+
+#[test]
+fn street_polygons_need_area_yes_on_ways_but_not_relations() {
+    let service = [("highway", "service")];
+    // A closed service way without `area=yes` is a loop road.
+    assert!(!layers_of(&run(ElementKind::Way, true, &service)).contains(&street_polygons::ID));
+    let area = [("highway", "service"), ("area", "yes")];
+    assert!(layers_of(&run(ElementKind::Way, true, &area)).contains(&street_polygons::ID));
+    let relation = [
+        ("type", "multipolygon"),
+        ("highway", "pedestrian"),
+        ("name", "Piața Mare"),
+    ];
+    let layers = layers_of(&run(ElementKind::Relation, true, &relation));
+    assert!(layers.contains(&street_polygons::ID));
+    assert!(layers.contains(&streets_polygons_labels::ID));
+}
+
+#[test]
+fn closed_breakwaters_are_lines_unless_areas() {
+    let ring = [("man_made", "breakwater")];
+    assert_eq!(
+        layers_of(&run(ElementKind::Way, true, &ring)),
+        [pier_lines::ID]
+    );
+    let area = [("man_made", "breakwater"), ("area", "yes")];
+    assert_eq!(
+        layers_of(&run(ElementKind::Way, true, &area)),
+        [pier_polygons::ID]
+    );
+    // A closed pier is an area.
+    let pier = [("man_made", "pier")];
+    assert_eq!(
+        layers_of(&run(ElementKind::Way, true, &pier)),
+        [pier_polygons::ID]
+    );
+    assert_eq!(
+        layers_of(&run(ElementKind::Way, false, &pier)),
+        [pier_lines::ID]
+    );
+}

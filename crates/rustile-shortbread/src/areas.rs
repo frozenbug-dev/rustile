@@ -1,6 +1,6 @@
 //! Polygon layers and the labels placed on them.
 
-use rustile_core::{FeatureCollector, SourceFeature};
+use rustile_core::{ElementKind, FeatureCollector, SourceFeature};
 
 use crate::{
     area_sort_key, boundary_label_zoom, boundary_labels as bl, bridges, buildings, dam_polygons,
@@ -77,7 +77,11 @@ pub(crate) fn dam_pier_bridge_polygons(f: &SourceFeature<'_>, out: &mut FeatureC
             .min_zoom(12)
             .attr(dam_polygons::KIND, "dam");
     }
-    if let Some(kind @ ("pier" | "breakwater" | "groyne")) = f.tag("man_made") {
+    // A closed breakwater or groyne way is a ring-shaped structure unless tagged `area=yes`
+    // (see `dam_pier_lines`); a closed pier is an area.
+    if let Some(kind @ ("pier" | "breakwater" | "groyne")) = f.tag("man_made")
+        && (kind == "pier" || f.kind != ElementKind::Way || f.is("area", "yes"))
+    {
         out.polygon(pier_polygons::ID)
             .min_zoom(12)
             .attr(pier_polygons::KIND, kind);
@@ -91,7 +95,13 @@ pub(crate) fn dam_pier_bridge_polygons(f: &SourceFeature<'_>, out: &mut FeatureC
 
 pub(crate) fn street_polygons(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
     let (kind, min_zoom) = match (f.tag("highway"), f.tag("area:aeroway")) {
-        (Some(v @ ("pedestrian" | "service")), _) if f.is("area", "yes") => (v, 14),
+        // Closed pedestrian and service ways are loops unless tagged `area=yes`; multipolygon
+        // relations are areas anyway.
+        (Some(v @ ("pedestrian" | "service")), _)
+            if f.is("area", "yes") || f.kind == ElementKind::Relation =>
+        {
+            (v, 14)
+        }
         (_, Some("runway")) => ("runway", 11),
         (_, Some("taxiway")) => ("taxiway", 13),
         _ => return,

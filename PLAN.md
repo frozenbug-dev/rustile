@@ -132,6 +132,16 @@ NatEarth             trait)      clip, quant (tile,layer,    LayerWriter→MLT,
     over the same stretch of the border go through `i_overlay` and come out as separate parts.
     `land` and `buildings` multipolygon counts now match Planetiler (`land` was 1,030 vs 105k).
     Romania: size and time unchanged within noise.
+  - Remaining layer gaps against Planetiler (Romania, z14), checked against how each is mapped:
+    - Fixed: multipolygon relations with `highway=pedestrian|service` are areas without
+      `area=yes` (95 relations were dropped); closed `man_made=breakwater|groyne` ways without
+      `area=yes` are ring-shaped lines, not polygons (33 ways). Pedestrian areas now match.
+    - Planetiler's side, kept as is: its `geometry: line` also turns closed ways into lines, so
+      closed dams (126 ways) and piers (97) are both a polygon and a line there (`dam_lines`
+      0.76x, `pier_lines` 0.84x), and ring breakwaters are also polygons (`pier_polygons`
+      breakwater 0.87x); it fills closed `highway=service` loops without `area=yes` (1,412
+      ways) as `street_polygons` (service 57 vs 1,676). The spec says only "mapped as lines" /
+      "mapped as polygons", so we follow OSM's area conventions.
 
 Romania results (Apple M5, `--format mlt`, web target, with ocean):
 
