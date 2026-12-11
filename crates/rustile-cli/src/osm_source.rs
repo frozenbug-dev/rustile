@@ -24,7 +24,7 @@ use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
-use crate::state::State;
+use crate::state::{State, WayLoader};
 
 /// Reads `path` and renders every feature the profile emits into `store`. Returns the
 /// `[min_lon, min_lat, max_lon, max_lat]` bounds of the data.
@@ -69,11 +69,7 @@ pub(crate) fn read<P: Profile>(
     if let Some(state) = state {
         let t = Instant::now();
         state.write_nodes(&nodes)?;
-        let mut batch = state.batch();
-        for rel in &relations {
-            batch.put_relation(rel);
-        }
-        batch.commit()?;
+        state.load_relations(&relations)?;
         info!(elapsed = ?t.elapsed(), "state: nodes and relations stored");
     }
 
@@ -82,6 +78,7 @@ pub(crate) fn read<P: Profile>(
     let index = MemberIndex::new(&relations);
     let member_writer = MemberWaysWriter::create(tmp_dir)
         .with_context(|| format!("creating member way storage in {}", tmp_dir.display()))?;
+    let way_loader = state.map(WayLoader::create).transpose()?;
     let progress = Progress::default();
     let blocks = report("pass 2: ways", Unit::Bytes, &progress, || {
         read_ways(
@@ -91,23 +88,17 @@ pub(crate) fn read<P: Profile>(
                 (
                     store.writer(),
                     MemberBuf::default(),
-                    state.map(State::batch),
+                    way_loader.as_ref().map(WayLoader::writer),
                 )
             },
-            |w, (out, members, batch)| {
+            |w, (out, members, loader)| {
                 // Every way, also untagged ones: a relation may take them up later.
-                if let (Some(batch), OsmGeometry::Way { refs }) = (batch, &w.geometry) {
-                    batch.put_way(w.id, refs, w.tags);
+                if let (Some(loader), OsmGeometry::Way { refs }) = (loader, &w.geometry) {
+                    loader.put_way(w.id, refs, w.tags);
                 }
                 process_way(renderer, w, &nodes, &index, &relations, out, members);
             },
-            |(_, members, batch)| {
-                member_writer.append(&members)?;
-                if let Some(batch) = batch {
-                    batch.commit().map_err(std::io::Error::other)?;
-                }
-                Ok(())
-            },
+            |(_, members, _)| member_writer.append(&members),
         )
     })
     .with_context(|| format!("reading ways from {}", path.display()))?;
@@ -116,6 +107,9 @@ pub(crate) fn read<P: Profile>(
         .collect::<std::io::Result<()>>()
         .context("writing member ways or storing ways")?;
     let members = member_writer.finish().context("mapping member ways")?;
+    if let (Some(state), Some(loader)) = (state, way_loader) {
+        state.load_ways(loader)?;
+    }
     info!(features = store.len() - before, member_ways = members.len(), elapsed = ?t.elapsed(), "pass 2: ways");
 
     let t = Instant::now();

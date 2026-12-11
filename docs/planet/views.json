@@ -1,0 +1,15 @@
+[
+  { "name": "01-world-z1", "lon": 10, "lat": 20, "zoom": 1 },
+  { "name": "02-europe-z4", "lon": 12, "lat": 50, "zoom": 4 },
+  { "name": "03-east-asia-z5", "lon": 125, "lat": 33, "zoom": 5 },
+  { "name": "04-nile-delta-z7", "lon": 31.2, "lat": 30.6, "zoom": 7 },
+  { "name": "05-himalaya-z8", "lon": 86.9, "lat": 27.9, "zoom": 8 },
+  { "name": "06-alps-z9", "lon": 11.4, "lat": 47.27, "zoom": 9 },
+  { "name": "07-san-francisco-bay-z10", "lon": -122.3, "lat": 37.75, "zoom": 10 },
+  { "name": "08-tokyo-z11", "lon": 139.75, "lat": 35.68, "zoom": 11 },
+  { "name": "09-rio-de-janeiro-z12", "lon": -43.2, "lat": -22.93, "zoom": 12 },
+  { "name": "10-cape-town-z13", "lon": 18.42, "lat": -33.92, "zoom": 13 },
+  { "name": "11-manhattan-z14", "lon": -73.985, "lat": 40.758, "zoom": 14 },
+  { "name": "12-sydney-harbour-z15", "lon": 151.211, "lat": -33.857, "zoom": 15 },
+  { "name": "13-paris-z16", "lon": 2.2945, "lat": 48.8584, "zoom": 16 }
+]

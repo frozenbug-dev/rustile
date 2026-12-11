@@ -3,6 +3,13 @@
 //!
 //! Each feature is written once and read once, with no journal and no compaction.
 //!
+//! Memory stays at about twice the budget: one chunk filling and at most one being sorted and
+//! written. Writers wait while both are full. The budget counts the 24-byte record of each
+//! feature as well as its bytes, and chunks are allocated at full size once and reused, so they
+//! never grow by doubling. Before this, a Europe build with a 3 GiB budget peaked at 16 GiB of
+//! heap: chunks were larger than the budget and, with fast readers, several were being written
+//! at once.
+//!
 //! Run file record: key (u64 BE), source (u64 BE), length (u32 LE), encoded feature.
 
 use std::cmp::Reverse;
@@ -11,15 +18,17 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use rayon::slice::ParallelSliceMut;
 
 use crate::{Error, Tile, key_tile_id};
 
-/// Bytes a writer buffers before handing its records to the shared chunk.
+/// Memory a writer buffers (records and bytes) before handing them to the shared chunk, at most.
+/// Smaller budgets get smaller writers: 1/32 of the budget, at least [`MIN_WRITER_BYTES`].
 const WRITER_BYTES: usize = 4 << 20;
+const MIN_WRITER_BYTES: usize = 256 << 10;
 /// Read and write buffer size of run files.
 const IO_BUFFER: usize = 1 << 20;
 /// File listing the runs of a checkpointed store.
@@ -50,6 +59,26 @@ struct Chunk {
 }
 
 impl Chunk {
+    /// A chunk that holds `budget` bytes without growing, however they split between records and
+    /// feature bytes. Pages are only resident once written, so the unused half costs nothing.
+    fn with_capacity(budget: usize, writer_bytes: usize) -> Self {
+        let budget = budget + 2 * writer_bytes;
+        Self {
+            data: Vec::with_capacity(budget),
+            recs: Vec::with_capacity(budget / size_of::<Rec>()),
+        }
+    }
+
+    /// Memory the chunk uses: feature bytes plus records.
+    fn used(&self) -> usize {
+        self.data.len() + self.recs.len() * size_of::<Rec>()
+    }
+
+    fn clear(&mut self) {
+        self.data.clear();
+        self.recs.clear();
+    }
+
     fn push(&mut self, key: u64, source: u64, data: &[u8]) {
         self.recs.push(Rec {
             key,
@@ -78,10 +107,47 @@ impl Chunk {
     }
 }
 
+/// Writes a finished run to disk and drops it from the page cache: it is read once, much
+/// later, and meanwhile its pages would push out memory-mapped data the build reads at random.
+/// On the planet, runs written at 100 MB/s evicted the packed node file during pass 2: 3,700
+/// major page faults a second and every thread reclaiming pages.
+fn drop_from_cache(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // Dirty pages are not dropped: write them first.
+        file.sync_data()?;
+        // SAFETY: a valid open descriptor; the call only advises the kernel.
+        let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = file;
+    Ok(())
+}
+
+/// The shared chunk and whether another one is being written.
+#[derive(Default)]
+struct Pending {
+    chunk: Chunk,
+    spilling: bool,
+    /// The last written chunk, emptied, for reuse.
+    spare: Option<Chunk>,
+}
+
 pub(crate) struct SpillStore {
     dir: PathBuf,
     budget: usize,
-    pending: Mutex<Chunk>,
+    /// What each writer buffers before handing it over.
+    writer_bytes: usize,
+    pending: Mutex<Pending>,
+    /// Signalled when a spill ends.
+    spilled: Condvar,
+    /// Sorts full chunks while the reading threads, which may be waiting for that sort, keep
+    /// their own pool.
+    sorter: rayon::ThreadPool,
     runs: Mutex<Vec<PathBuf>>,
     count: AtomicU64,
     disk: AtomicU64,
@@ -92,13 +158,27 @@ pub(crate) struct SpillStore {
 }
 
 impl SpillStore {
-    /// `budget` is the size of the in-memory chunk in bytes (capped below 4 GiB).
+    /// `budget` is the size of the in-memory chunk in bytes, records included (capped below
+    /// 4 GiB).
     pub(crate) fn create(dir: &Path, budget: usize) -> Result<Self, Error> {
+        Self::with_threads(dir, budget, 0)
+    }
+
+    /// Like [`SpillStore::create`], sorting full chunks on `threads` threads (0: one per CPU).
+    pub(crate) fn with_threads(dir: &Path, budget: usize, threads: usize) -> Result<Self, Error> {
         std::fs::create_dir_all(dir)?;
+        let sorter = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("spill-sort-{i}"))
+            .build()
+            .map_err(io::Error::other)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             budget: budget.min(u32::MAX as usize - WRITER_BYTES * 4),
-            pending: Mutex::new(Chunk::default()),
+            writer_bytes: (budget / 32).clamp(MIN_WRITER_BYTES, WRITER_BYTES),
+            pending: Mutex::new(Pending::default()),
+            spilled: Condvar::new(),
+            sorter,
             runs: Mutex::new(Vec::new()),
             count: AtomicU64::new(0),
             disk: AtomicU64::new(0),
@@ -110,9 +190,9 @@ impl SpillStore {
     /// Writes everything to disk, syncs it and records the runs and `meta` in a manifest; the
     /// directory is then kept when the store is dropped. Call after all writers are dropped.
     pub(crate) fn checkpoint(&self, meta: &str) -> Result<(), Error> {
-        let last = std::mem::take(&mut *self.pending.lock().expect("lock poisoned"));
+        let mut last = self.take_last();
         if !last.recs.is_empty() {
-            self.spill(last)?;
+            self.spill(&mut last)?;
         }
         if let Some(e) = self.error.lock().expect("lock poisoned").take() {
             return Err(e.into());
@@ -212,7 +292,8 @@ impl SpillStore {
         self.disk.load(Ordering::Relaxed)
     }
 
-    /// Moves a writer's records into the shared chunk; spills the chunk when it is full.
+    /// Moves a writer's records into the shared chunk; spills the chunk when it is full. Waits
+    /// while the shared chunk is full and another one is still being written.
     fn take(&self, chunk: &Chunk) {
         if chunk.recs.is_empty() {
             return;
@@ -221,18 +302,51 @@ impl SpillStore {
             .fetch_add(chunk.recs.len() as u64, Ordering::Relaxed);
         let full = {
             let mut pending = self.pending.lock().expect("lock poisoned");
-            pending.append(chunk);
-            (pending.data.len() >= self.budget).then(|| std::mem::take(&mut *pending))
+            while pending.spilling && pending.chunk.used() + chunk.used() > self.budget {
+                pending = self.spilled.wait(pending).expect("lock poisoned");
+            }
+            pending.chunk.append(chunk);
+            if pending.chunk.used() >= self.budget && !pending.spilling {
+                pending.spilling = true;
+                let fresh = pending
+                    .spare
+                    .take()
+                    .unwrap_or_else(|| Chunk::with_capacity(self.budget, self.writer_bytes));
+                Some(std::mem::replace(&mut pending.chunk, fresh))
+            } else {
+                None
+            }
         };
-        if let Some(full) = full
-            && let Err(e) = self.spill(full)
-        {
-            self.error.lock().expect("lock poisoned").get_or_insert(e);
+        if let Some(mut full) = full {
+            if let Err(e) = self.spill(&mut full) {
+                self.error.lock().expect("lock poisoned").get_or_insert(e);
+            }
+            full.clear();
+            let mut pending = self.pending.lock().expect("lock poisoned");
+            pending.spilling = false;
+            pending.spare = Some(full);
+            drop(pending);
+            self.spilled.notify_all();
         }
     }
 
-    fn spill(&self, mut chunk: Chunk) -> io::Result<()> {
-        chunk.sort();
+    /// The shared chunk, once writing is done; also frees the spare, which nothing needs any more
+    /// (on Europe it held about 3.5 GiB through the whole encode).
+    fn take_last(&self) -> Chunk {
+        let mut pending = self.pending.lock().expect("lock poisoned");
+        pending.spare = None;
+        std::mem::take(&mut pending.chunk)
+    }
+
+    fn spill(&self, chunk: &mut Chunk) -> io::Result<()> {
+        // The sort runs on `sorter`, started from a thread of its own: a reading thread that
+        // waited for another pool would meanwhile run queued reading jobs, and one of them could
+        // wait in `take` for this very spill to end.
+        std::thread::scope(|s| {
+            s.spawn(|| self.sorter.install(|| chunk.sort()))
+                .join()
+                .expect("sorting a chunk panicked");
+        });
         let path = {
             let mut runs = self.runs.lock().expect("lock poisoned");
             let path = self.dir.join(format!("run-{:05}.bin", runs.len()));
@@ -246,7 +360,8 @@ impl SpillStore {
             out.write_all(&r.len.to_le_bytes())?;
             out.write_all(chunk.bytes(r))?;
         }
-        out.flush()?;
+        let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+        drop_from_cache(&file)?;
         self.disk.fetch_add(
             (chunk.data.len() + chunk.recs.len() * 20) as u64,
             Ordering::Relaxed,
@@ -258,7 +373,7 @@ impl SpillStore {
         if let Some(e) = self.error.lock().expect("lock poisoned").take() {
             return Err(e.into());
         }
-        let mut last = std::mem::take(&mut *self.pending.lock().expect("lock poisoned"));
+        let mut last = self.take_last();
         last.sort();
         let mut sources = vec![Source::Memory {
             chunk: last,
@@ -304,15 +419,16 @@ pub(crate) struct SpillWriter<'a> {
 impl SpillWriter<'_> {
     pub(crate) fn add(&mut self, key: u64, source: u64, data: &[u8]) {
         self.chunk.push(key, source, data);
-        if self.chunk.data.len() >= WRITER_BYTES {
+        // Records count too: index records carry no bytes, and a writer that only counted bytes
+        // kept all of Europe's 1.2 billion `element_tiles` records (28 GB) to itself.
+        if self.chunk.used() >= self.store.writer_bytes {
             self.flush();
         }
     }
 
     fn flush(&mut self) {
         self.store.take(&self.chunk);
-        self.chunk.data.clear();
-        self.chunk.recs.clear();
+        self.chunk.clear();
     }
 }
 
@@ -383,6 +499,26 @@ impl SpillTiles {
         if self.sources[i].read(&mut self.heads[i])? {
             self.heap
                 .push(Reverse((self.heads[i].key, self.heads[i].source, i)));
+        }
+        Ok(())
+    }
+}
+
+impl SpillTiles {
+    /// Calls `f` with every record, in `(key, source)` order.
+    pub(crate) fn for_each_record<E: From<Error>>(
+        mut self,
+        mut f: impl FnMut(u64, u64, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        while let Some(Reverse((_, _, i))) = self.heap.pop() {
+            let head = &mut self.heads[i];
+            f(head.key, head.source, &head.data)?;
+            if self.sources[i]
+                .read(head)
+                .map_err(|e| E::from(Error::from(e)))?
+            {
+                self.heap.push(Reverse((head.key, head.source, i)));
+            }
         }
         Ok(())
     }

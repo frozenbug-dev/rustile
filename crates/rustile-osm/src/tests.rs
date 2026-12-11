@@ -84,7 +84,7 @@ fn node_store_merges_unsorted_or_overlapping_chunks() {
 }
 
 #[test]
-fn dense_store_matches_sorted_on_monaco() {
+fn dense_and_packed_stores_match_sorted_on_monaco() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
     if !path.exists() {
         return;
@@ -104,8 +104,15 @@ fn dense_store_matches_sorted_on_monaco() {
     };
     let sorted = read(&NodeStoreKind::Sorted).nodes;
     let dense = read(&NodeStoreKind::Dense(dir.clone())).nodes;
+    let packed = read(&NodeStoreKind::Packed(dir.join("packed"))).nodes;
     assert_eq!(sorted.len(), dense.len());
+    assert_eq!(sorted.len(), packed.len());
     assert_eq!(sorted.bounds(), dense.bounds());
+    assert_eq!(sorted.bounds(), packed.bounds());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    sorted.for_each_sorted(|id, c| a.push((id, c))).unwrap();
+    packed.for_each_sorted(|id, c| b.push((id, c))).unwrap();
+    assert!(a == b, "sorted and packed iterate differently");
     let ids = read_ways(
         &path,
         &Progress::default(),
@@ -121,10 +128,13 @@ fn dense_store_matches_sorted_on_monaco() {
     let mut checked = 0;
     for id in ids.iter().flatten().copied().chain([0, 1, -5, i64::MAX]) {
         assert_eq!(sorted.get(id), dense.get(id), "node {id}");
+        assert_eq!(sorted.get(id), packed.get(id), "node {id}");
         checked += 1;
     }
     assert!(checked > 10_000);
     drop(dense);
+    drop(packed);
     assert!(!dir.join("nodes.bin").exists());
+    assert!(!dir.join("packed/nodes.bin").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

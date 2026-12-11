@@ -12,14 +12,17 @@ pub use multipolygon::{MemberWay, assemble_multipolygon};
 pub use nodes::{NodeStore, NodeStoreKind};
 pub use osmpbf::Error;
 use osmpbf::{BlobDecode, BlobReader, Element, PrimitiveBlock};
+pub use packed::PackedNodes;
 use rayon::prelude::*;
 use rustile_core::Progress;
 
 use nodes::{Dense, NodeChunk, merge_bounds};
+use packed::PackedWriter;
 
 mod members;
 mod multipolygon;
 mod nodes;
+mod packed;
 
 #[cfg(test)]
 mod tests;
@@ -90,7 +93,8 @@ fn par_blocks<R: Send>(
     f: impl Fn(&PrimitiveBlock) -> R + Sync,
 ) -> Result<Vec<R>, Error> {
     progress.set_total(std::fs::metadata(path)?.len());
-    let result = BlobReader::from_path(path)?
+    let reader = std::io::BufReader::new(DropBehind::new(std::fs::File::open(path)?));
+    let result = BlobReader::new_seekable(reader)?
         .par_bridge()
         .filter_map(|blob| {
             let blob = match blob {
@@ -110,6 +114,64 @@ fn par_blocks<R: Send>(
     let (_, total) = progress.get();
     progress.reach(total);
     result
+}
+
+/// Reads a file once from start to end, dropping what it has read from the page cache as it
+/// goes. Each pass reads the whole PBF once; its pages would otherwise fill the cache as the
+/// youngest, and the kernel would evict the memory-mapped node store, which pass 2 reads at
+/// random, before them. On the planet with a 60 GB cap that meant minutes of every thread
+/// reclaiming pages at the start of the ways.
+struct DropBehind {
+    file: std::fs::File,
+    pos: u64,
+    /// Everything before this offset has been dropped.
+    dropped: u64,
+}
+
+impl DropBehind {
+    /// Bytes read between drops.
+    const STEP: u64 = 64 << 20;
+
+    fn new(file: std::fs::File) -> Self {
+        Self {
+            file,
+            pos: 0,
+            dropped: 0,
+        }
+    }
+}
+
+impl std::io::Read for DropBehind {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.pos += n as u64;
+        if self.pos >= self.dropped + Self::STEP {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::fd::AsRawFd;
+                // SAFETY: a valid open descriptor; the call only advises the kernel. The pages
+                // are clean (read only), so they are dropped at once.
+                unsafe {
+                    libc::posix_fadvise(
+                        self.file.as_raw_fd(),
+                        self.dropped as libc::off_t,
+                        (self.pos - self.dropped) as libc::off_t,
+                        libc::POSIX_FADV_DONTNEED,
+                    );
+                }
+            }
+            self.dropped = self.pos;
+        }
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for DropBehind {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = self.file.seek(to)?;
+        self.dropped = self.dropped.min(self.pos);
+        Ok(self.pos)
+    }
 }
 
 /// A relation kept in pass 1, with owned tags and members.
@@ -169,10 +231,7 @@ pub fn read_nodes_and_relations<S, R: Send>(
     finish: impl Fn(S) -> R + Sync,
     keep_relation: impl Fn(&[(&str, &str)]) -> bool + Sync,
 ) -> Result<Pass1<R>, Error> {
-    let dense = match store {
-        NodeStoreKind::Sorted => None,
-        NodeStoreKind::Dense(dir) => Some(Dense::create(dir)?),
-    };
+    let sink = NodeSink::create(store)?;
     let blocks = par_blocks(path, progress, |block| {
         let mut state = init();
         let mut nodes = NodeChunk::default();
@@ -205,13 +264,8 @@ pub fn read_nodes_and_relations<S, R: Send>(
             };
             count += 1;
             bounds = merge_bounds(bounds, Some([lon, lat, lon, lat]));
-            if let Some(dense) = &dense {
-                if let Err(id) = dense.set(id, [lon, lat]) {
-                    bad_id.get_or_insert(id);
-                }
-            } else {
-                nodes.ids.push(id);
-                nodes.coords.push([lon, lat]);
+            if let Err(id) = sink.add(&mut nodes, id, [lon, lat]) {
+                bad_id.get_or_insert(id);
             }
             if !tags.is_empty() {
                 let element = OsmElement {
@@ -225,8 +279,13 @@ pub fn read_nodes_and_relations<S, R: Send>(
                 f(&element, &mut state);
             }
         });
+        let (chunk, write_error) = match sink.end_block(nodes) {
+            Ok(chunk) => (chunk, None),
+            Err(e) => (NodeChunk::default(), Some(e)),
+        };
         let block_nodes = BlockNodes {
-            chunk: nodes,
+            chunk,
+            write_error,
             count,
             bounds,
             bad_id,
@@ -240,6 +299,9 @@ pub fn read_nodes_and_relations<S, R: Send>(
     let mut relations = Vec::new();
     let mut results = Vec::with_capacity(blocks.len());
     for (block_nodes, block_relations, result) in blocks {
+        if let Some(e) = block_nodes.write_error {
+            return Err(e.into());
+        }
         if let Some(id) = block_nodes.bad_id {
             return Err(std::io::Error::other(format!(
                 "node id {id} does not fit the dense node store"
@@ -254,10 +316,7 @@ pub fn read_nodes_and_relations<S, R: Send>(
     }
     relations.sort_unstable_by_key(|r| r.id);
     Ok(Pass1 {
-        nodes: match dense {
-            Some(dense) => NodeStore::dense(dense, count, bounds),
-            None => NodeStore::sorted(chunks, bounds),
-        },
+        nodes: sink.finish(chunks, count, bounds)?,
         results,
         relations,
     })
@@ -283,9 +342,61 @@ fn owned_relation(r: &osmpbf::Relation<'_>, tags: &[(&str, &str)]) -> OsmRelatio
     }
 }
 
-/// Nodes of one block: kept for a sorted store, only counted for a dense one.
+/// Where pass 1 puts node locations, per [`NodeStoreKind`].
+enum NodeSink {
+    Sorted,
+    Dense(Dense),
+    Packed(PackedWriter),
+}
+
+impl NodeSink {
+    fn create(kind: &NodeStoreKind) -> Result<Self, Error> {
+        Ok(match kind {
+            NodeStoreKind::Sorted => Self::Sorted,
+            NodeStoreKind::Dense(dir) => Self::Dense(Dense::create(dir)?),
+            NodeStoreKind::Packed(dir) => Self::Packed(PackedWriter::create(dir)?),
+        })
+    }
+
+    /// Stores a node now (dense) or keeps it in the block's `chunk`. Fails with the id when the
+    /// dense store cannot hold it.
+    fn add(&self, chunk: &mut NodeChunk, id: i64, coords: [i32; 2]) -> Result<(), i64> {
+        if let Self::Dense(dense) = self {
+            return dense.set(id, coords);
+        }
+        chunk.ids.push(id);
+        chunk.coords.push(coords);
+        Ok(())
+    }
+
+    /// Ends a block: the packed store encodes its nodes; only the sorted store keeps the chunk.
+    fn end_block(&self, chunk: NodeChunk) -> std::io::Result<NodeChunk> {
+        if let Self::Packed(packed) = self {
+            packed.append(&chunk.ids, &chunk.coords)?;
+            return Ok(NodeChunk::default());
+        }
+        Ok(chunk)
+    }
+
+    fn finish(
+        self,
+        chunks: Vec<NodeChunk>,
+        count: usize,
+        bounds: Option<[i32; 4]>,
+    ) -> Result<NodeStore, Error> {
+        Ok(match self {
+            Self::Sorted => NodeStore::sorted(chunks, bounds),
+            Self::Dense(dense) => NodeStore::dense(dense, count, bounds),
+            Self::Packed(packed) => NodeStore::packed(packed.finish()?, bounds),
+        })
+    }
+}
+
+/// Nodes of one block: kept for a sorted store, only counted for a dense or packed one.
 struct BlockNodes {
     chunk: NodeChunk,
+    /// Appending the block to the packed store failed.
+    write_error: Option<std::io::Error>,
     count: usize,
     bounds: Option<[i32; 4]>,
     /// First id the dense store could not hold.

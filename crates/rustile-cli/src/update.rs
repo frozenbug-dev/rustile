@@ -9,8 +9,16 @@
 //!    elements again from it and store the new features.
 //! 4. Encode every tile that lost or gained a feature. An `MBTiles` archive gets just those
 //!    tiles, in one transaction; a `PMTiles` one is written again, copying all other tiles.
+//!
+//! Steps 3 and 4 can be repeated: the first commit records the affected elements and the tiles
+//! that lost features ([`Pending`]), and an update that finds such a record (because the last
+//! one was stopped) finishes it before anything else.
+//!
+//! Lookups in the state go in key order and in parallel ([`lookup_sorted`]): neighbouring keys
+//! share LSM blocks, so sorted lookups mostly hit the block cache. Looking up a day of Europe's
+//! changes in hash order, on one thread, loaded and checksummed a block from disk per node.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -32,7 +40,7 @@ use crate::osm_source::{
     MemberIndex, is_area_relation, process_node, process_relation, process_way,
 };
 use crate::pipeline::{Coverage, NoMerge, Renderer, archive_info, encode_tile, parse_format};
-use crate::state::{Meta, State, WayData};
+use crate::state::{Meta, Pending, State, WayData};
 
 pub(crate) struct UpdateConfig {
     /// The `--persist` directory of the build.
@@ -44,6 +52,8 @@ pub(crate) struct UpdateConfig {
     pub(crate) osc: Vec<PathBuf>,
     /// At most this many replication diffs per run.
     pub(crate) max_diffs: usize,
+    /// A replication server and sequence to follow from now on, replacing the state's.
+    pub(crate) replication: Option<(String, i64)>,
 }
 
 pub(crate) fn update(config: &UpdateConfig) -> Result<()> {
@@ -60,10 +70,33 @@ pub(crate) fn update(config: &UpdateConfig) -> Result<()> {
 }
 
 fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateConfig) -> Result<()> {
-    let started = Instant::now();
     let format = ArchiveFormat::of(&config.archive)?;
     if !config.archive.is_file() {
         bail!("--archive {}: no such file", config.archive.display());
+    }
+    if let Some(pending) = state.pending()? {
+        info!(
+            files = pending.files.len(),
+            sequence = pending.sequence,
+            "finishing the interrupted update first"
+        );
+        let changes = read_changes(&pending.files)
+            .context("the interrupted update's change files are needed to finish it")?;
+        let affected = Affected {
+            nodes: pending.nodes.iter().copied().collect(),
+            ways: pending.ways.iter().copied().collect(),
+            relations: pending.relations.iter().copied().collect(),
+        };
+        apply_changes(
+            profile, state, &mut meta, config, format, &changes, &affected, pending,
+        )?;
+    }
+    if let Some((url, sequence)) = &config.replication {
+        url.trim_end_matches('/')
+            .clone_into(&mut meta.replication_url);
+        meta.sequence = *sequence;
+        state.set_meta(&meta)?;
+        info!(url = %meta.replication_url, sequence, "following a new replication server");
     }
     let (files, sequence) = if config.osc.is_empty() {
         download_diffs(state, &meta, config.max_diffs)?
@@ -74,8 +107,23 @@ fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateCon
         info!(sequence = meta.sequence, "up to date");
         return Ok(());
     }
+    let changes = read_changes(&files)?;
+    let t = Instant::now();
+    let affected = Affected::find(state, &changes)?;
+    tracing::debug!(elapsed = ?t.elapsed(), "found affected");
+    let pending = Pending {
+        files,
+        sequence,
+        ..Pending::default()
+    };
+    apply_changes(
+        profile, state, &mut meta, config, format, &changes, &affected, pending,
+    )
+}
+
+fn read_changes(files: &[PathBuf]) -> Result<Changes> {
     let mut changes = Changes::default();
-    for file in &files {
+    for file in files {
         changes.read_file(file)?;
     }
     info!(
@@ -85,15 +133,30 @@ fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateCon
         relations = changes.relations.len(),
         "changes read"
     );
+    Ok(changes)
+}
 
+/// Everything after finding the affected elements: the state, then the archive, then the
+/// sequence. The first commit stores `pending`, and the last one clears it, so that an update
+/// stopped in between is finished by the next one.
+#[expect(clippy::too_many_arguments, reason = "the steps of one update")]
+fn apply_changes(
+    profile: &impl Profile,
+    state: &State,
+    meta: &mut Meta,
+    config: &UpdateConfig,
+    format: ArchiveFormat,
+    changes: &Changes,
+    affected: &Affected,
+    pending: Pending,
+) -> Result<()> {
+    let started = Instant::now();
     let t = Instant::now();
-    let affected = Affected::find(state, &changes)?;
-    tracing::debug!(elapsed = ?t.elapsed(), "found affected");
-    let dirty = apply(profile, state, &changes, &affected)?;
+    let sequence = pending.sequence;
+    let mut dirty = apply(profile, state, changes, affected, pending)?;
     tracing::debug!(elapsed = ?t.elapsed(), "applied");
-    let rendered = render(profile, state, &meta, &changes, &affected)?;
+    let rendered = render(profile, state, meta, changes, affected)?;
     tracing::debug!(elapsed = ?t.elapsed(), "rendered");
-    let mut dirty = dirty;
     store_features(state, &rendered, &mut dirty)?;
     info!(
         nodes = affected.nodes.len(),
@@ -106,7 +169,7 @@ fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateCon
     );
 
     let t = Instant::now();
-    let encoded = encode_dirty(profile, state, &meta, &dirty)?;
+    let encoded = encode_dirty(profile, state, meta, &dirty)?;
     tracing::debug!(elapsed = ?t.elapsed(), "encoded");
     match format {
         ArchiveFormat::MbTiles => {
@@ -122,13 +185,15 @@ fn run(profile: &impl Profile, state: &State, mut meta: Meta, config: &UpdateCon
             info!(changed, elapsed = ?t.elapsed(), "archive updated in place");
         }
         ArchiveFormat::PmTiles => {
-            let written = rewrite_archive(profile, &meta, &config.archive, &encoded)?;
+            let written = rewrite_archive(profile, meta, &config.archive, &encoded)?;
             info!(tiles = written, changed = encoded.len(), elapsed = ?t.elapsed(), "archive written");
         }
     }
 
     meta.sequence = sequence;
-    state.set_meta(&meta)?;
+    let mut batch = state.batch();
+    batch.finish_update(meta);
+    batch.commit()?;
     state.persist()?;
     info!(sequence, total = ?started.elapsed(), "updated");
     Ok(())
@@ -148,13 +213,19 @@ impl Affected {
         let mut a = Self::default();
         a.nodes.extend(changes.nodes.keys());
         a.ways.extend(changes.ways.keys());
-        for &node in changes.nodes.keys() {
-            a.ways.extend(state.ways_of_node(node)?);
-        }
+        let nodes: Vec<i64> = a.nodes.iter().copied().collect();
+        a.ways.extend(
+            lookup_sorted(&nodes, |&n| state.ways_of_node(n))?
+                .into_iter()
+                .flatten(),
+        );
         a.relations.extend(changes.relations.keys());
-        for &way in &a.ways {
-            a.relations.extend(state.relations_of_way(way)?);
-        }
+        let ways: Vec<i64> = a.ways.iter().copied().collect();
+        a.relations.extend(
+            lookup_sorted(&ways, |&w| state.relations_of_way(w))?
+                .into_iter()
+                .flatten(),
+        );
         // Ways are rendered with their relations' tags (boundaries), so the members of a changed
         // relation, before and after, are rendered again too.
         for (&id, new) in &changes.relations {
@@ -183,29 +254,47 @@ impl Affected {
 }
 
 /// Deletes the affected elements' features and applies the changes to the stored OSM data.
-/// Returns the tiles that lost features.
+/// Returns the tiles that lost features, now or in the interrupted run `pending` records.
 fn apply(
     profile: &impl Profile,
     state: &State,
     changes: &Changes,
     affected: &Affected,
+    mut pending: Pending,
 ) -> Result<BTreeSet<u64>> {
-    let mut dirty = BTreeSet::new();
+    let mut dirty: BTreeSet<u64> = pending.dirty.iter().copied().collect();
     // Removals first, in their own batch: a batch must not remove and insert the same key.
     let mut batch = state.batch();
-    for element in affected.elements() {
-        for tile in state.tiles_of_element(element)? {
-            batch.remove_features(element, tile)?;
-            dirty.insert(tile);
-        }
+    let elements: Vec<u64> = affected.elements().collect();
+    let mut pieces: Vec<(u64, u64)> = elements
+        .iter()
+        .zip(lookup_sorted(&elements, |&e| state.tiles_of_element(e))?)
+        .flat_map(|(&element, tiles)| tiles.into_iter().map(move |tile| (tile, element)))
+        .collect();
+    // In `tiles` key order, for the scans that find each piece's features.
+    pieces.sort_unstable();
+    for (piece, keys) in pieces
+        .iter()
+        .zip(lookup_sorted(&pieces, |&(tile, element)| {
+            state.feature_keys(element, tile)
+        })?)
+    {
+        let &(tile, element) = piece;
+        batch.remove_features(element, tile, keys);
+        dirty.insert(tile);
     }
     for (&id, new) in &changes.nodes {
         if new.is_none() {
             batch.remove_node(id);
         }
     }
-    for &id in changes.ways.keys() {
-        if let Some(old) = state.way(id)? {
+    let mut way_ids: Vec<i64> = changes.ways.keys().copied().collect();
+    way_ids.sort_unstable();
+    for (&id, old) in way_ids
+        .iter()
+        .zip(lookup_sorted(&way_ids, |&w| state.way(w))?)
+    {
+        if let Some(old) = old {
             batch.remove_way(id, &old.refs);
         }
     }
@@ -214,7 +303,14 @@ fn apply(
             batch.remove_relation(&old);
         }
     }
+    pending.nodes = affected.nodes.iter().copied().collect();
+    pending.ways = affected.ways.iter().copied().collect();
+    pending.relations = affected.relations.iter().copied().collect();
+    pending.dirty = dirty.iter().copied().collect();
+    batch.put_pending(&pending);
     batch.commit()?;
+    // On disk before anything else changes, so that a crash cannot keep later commits only.
+    state.persist()?;
 
     let mut batch = state.batch();
     for (&id, new) in &changes.nodes {
@@ -265,40 +361,51 @@ impl Loaded {
         // parent tags).
         let mut ways = HashMap::new();
         let mut relation_ids: BTreeSet<i64> = affected.relations.clone();
-        for &id in &affected.ways {
-            if let Some(way) = state.way(id)? {
+        let way_ids: Vec<i64> = affected.ways.iter().copied().collect();
+        let found = lookup_sorted(&way_ids, |&id| {
+            Ok(match state.way(id)? {
+                Some(way) => Some((way, state.relations_of_way(id)?)),
+                None => None,
+            })
+        })?;
+        for (&id, found) in way_ids.iter().zip(found) {
+            if let Some((way, rels)) = found {
                 ways.insert(id, way);
-                relation_ids.extend(state.relations_of_way(id)?);
+                relation_ids.extend(rels);
             }
         }
-        let mut relations: Vec<OsmRelation> = Vec::new();
-        for &id in &relation_ids {
-            relations.extend(state.relation(id)?);
-        }
+        let relation_ids: Vec<i64> = relation_ids.into_iter().collect();
+        let relations: Vec<OsmRelation> = lookup_sorted(&relation_ids, |&id| state.relation(id))?
+            .into_iter()
+            .flatten()
+            .collect();
         // Member ways of the relations rendered again, and the nodes of all ways.
-        let mut member_ways = HashMap::new();
-        for rel in relations
+        let mut member_ids: Vec<i64> = relations
             .iter()
             .filter(|r| affected.relations.contains(&r.id) && is_area_relation(r))
-        {
-            for m in rel.members.iter().filter(|m| m.kind == MemberKind::Way) {
-                if let Some(way) = state.way(m.id)? {
-                    member_ways.insert(m.id, way.refs);
-                }
-            }
-        }
-        let node_ids: HashSet<i64> = ways
+            .flat_map(|r| r.members.iter().filter(|m| m.kind == MemberKind::Way))
+            .map(|m| m.id)
+            .collect();
+        member_ids.sort_unstable();
+        member_ids.dedup();
+        let member_ways: HashMap<i64, Vec<i64>> = member_ids
+            .iter()
+            .zip(lookup_sorted(&member_ids, |&id| state.way(id))?)
+            .filter_map(|(&id, way)| Some((id, way?.refs)))
+            .collect();
+        let mut node_ids: Vec<i64> = ways
             .values()
             .flat_map(|w| w.refs.iter())
             .chain(member_ways.values().flatten())
             .copied()
             .collect();
-        let mut nodes = Vec::with_capacity(node_ids.len());
-        for id in node_ids {
-            if let Some(c) = state.node(id)? {
-                nodes.push((id, c));
-            }
-        }
+        node_ids.par_sort_unstable();
+        node_ids.dedup();
+        let nodes: Vec<(i64, [i32; 2])> = node_ids
+            .iter()
+            .zip(lookup_sorted(&node_ids, |&id| state.node(id))?)
+            .filter_map(|(&id, c)| Some((id, c?)))
+            .collect();
         Ok(Self {
             ways,
             relations,
@@ -358,28 +465,25 @@ fn render(
             process_node(&renderer, &element, &mut out);
         }
         let index = MemberIndex::new(&relations);
-        let mut unused = MemberBuf::default();
-        for (&id, way) in &ways {
-            let tags: Vec<(&str, &str)> = way
-                .tags
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            let element = OsmElement {
-                id,
-                tags: &tags,
-                geometry: OsmGeometry::Way { refs: &way.refs },
-            };
-            process_way(
-                &renderer,
-                &element,
-                &nodes,
-                &index,
-                &relations,
-                &mut out,
-                &mut unused,
-            );
-        }
+        // In parallel: the store orders the features by key and source, so the order elements
+        // are rendered in does not matter.
+        let ways: Vec<(&i64, &WayData)> = ways.iter().collect();
+        ways.par_iter().for_each_init(
+            || (store.writer(), MemberBuf::default()),
+            |(out, unused), &(&id, way)| {
+                let tags: Vec<(&str, &str)> = way
+                    .tags
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let element = OsmElement {
+                    id,
+                    tags: &tags,
+                    geometry: OsmGeometry::Way { refs: &way.refs },
+                };
+                process_way(&renderer, &element, &nodes, &index, &relations, out, unused);
+            },
+        );
         let writer = MemberWaysWriter::create(&tmp.join("osm"))?;
         let mut buf = MemberBuf::default();
         for (&id, refs) in &member_ways {
@@ -387,9 +491,10 @@ fn render(
         }
         writer.append(&buf)?;
         let members = writer.finish()?;
-        for rel in &areas {
-            process_relation(&renderer, rel, &members, &nodes, &mut out);
-        }
+        areas.par_iter().for_each_init(
+            || store.writer(),
+            |out, rel| process_relation(&renderer, rel, &members, &nodes, out),
+        );
     }
     let mut rendered = Vec::new();
     for tile in store.tiles()? {
@@ -409,6 +514,19 @@ fn render(
         }
     }));
     Ok(rendered)
+}
+
+/// Calls `f` for each of `ids` (sorted, so that neighbouring lookups share blocks of the state
+/// and hit its cache), in parallel chunks; returns the results in the order of `ids`.
+fn lookup_sorted<T: Sync, R: Send>(
+    ids: &[T],
+    f: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let chunks: Vec<Vec<R>> = ids
+        .par_chunks(1024)
+        .map(|chunk| chunk.iter().map(&f).collect())
+        .collect::<Result<_>>()?;
+    Ok(chunks.into_iter().flatten().collect())
 }
 
 fn store_features(state: &State, rendered: &[Entry], dirty: &mut BTreeSet<u64>) -> Result<()> {
@@ -651,6 +769,101 @@ mod tests {
         assert_eq!(&diff[..2], &[0x1f, 0x8b], "a gzip file");
         let missing = fetch(&format!("{base}/999/999/999.osc.gz")).unwrap_err();
         assert!(missing.to_string().contains("HTTP 404"), "{missing}");
+    }
+
+    /// Builds Monaco with `--persist` twice (when `mise run data:monaco` was run), and applies the
+    /// same changes to both: once in one go, once stopped after the first commit and finished by
+    /// the next update. Both archives must be the same, and every step must have changed tiles.
+    #[test]
+    fn interrupted_update_is_finished_by_the_next() {
+        use crate::pipeline::{BuildConfig, build};
+        let osm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
+        if !osm.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustile-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = Shortbread::default();
+        let mut archives = Vec::new();
+        for name in ["whole", "interrupted"] {
+            let output = dir.join(format!("{name}.pmtiles"));
+            let state_dir = dir.join(format!("{name}-state"));
+            let config = BuildConfig {
+                osm: osm.clone(),
+                persist: Some(state_dir.clone()),
+                ..crate::pipeline::tests::test_config(output.clone())
+            };
+            build(&profile, &config).unwrap();
+            let before = std::fs::read(&output).unwrap();
+            let state = State::open(&state_dir).unwrap();
+            let osc = dir.join("change.osc");
+            if name == "whole" {
+                std::fs::write(&osc, change_file(&state)).unwrap();
+            }
+            let update = UpdateConfig {
+                state: state_dir.clone(),
+                archive: output.clone(),
+                osc: vec![osc.clone()],
+                max_diffs: 1,
+                replication: None,
+            };
+            if name == "interrupted" {
+                // The first commit of an update, then nothing.
+                let changes = read_changes(&update.osc).unwrap();
+                let affected = Affected::find(&state, &changes).unwrap();
+                let pending = Pending {
+                    files: update.osc.clone(),
+                    sequence: state.meta().unwrap().sequence,
+                    ..Pending::default()
+                };
+                apply(&profile, &state, &changes, &affected, pending).unwrap();
+                assert!(state.pending().unwrap().is_some());
+            }
+            drop(state);
+            // The archive passed to the next update has not changed yet.
+            assert_eq!(std::fs::read(&output).unwrap(), before);
+            // The interrupted run gets the same file again: the pending update is finished first,
+            // then the file is applied a second time, which must change nothing.
+            super::update(&update).unwrap();
+            let state = State::open(&state_dir).unwrap();
+            assert!(state.pending().unwrap().is_none());
+            let after = std::fs::read(&output).unwrap();
+            assert_ne!(after, before, "{name}: the changes changed no tile");
+            archives.push(after);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(archives[0] == archives[1], "the interrupted update differs");
+    }
+
+    /// Moves the first node of a few tagged ways and renames them, and deletes a few others
+    /// (whose tiles then lose features without gaining any).
+    fn change_file(state: &State) -> String {
+        use std::fmt::Write;
+        let ways = state.tagged_ways(3000);
+        let mut osc = String::from("<osmChange version=\"0.6\"><delete>\n");
+        for (id, _) in ways.iter().skip(5).step_by(3) {
+            let _ = writeln!(osc, "<way id=\"{id}\" version=\"3\"/>");
+        }
+        osc += "</delete><modify>\n";
+        for (id, way) in ways.into_iter().step_by(300) {
+            let node = way.refs[0];
+            let [lon, lat] = state.node(node).unwrap().unwrap();
+            let _ = writeln!(
+                osc,
+                "<node id=\"{node}\" version=\"2\" lon=\"{}\" lat=\"{}\"/>",
+                f64::from(lon + 3000) * 1e-7,
+                f64::from(lat + 2000) * 1e-7
+            );
+            let _ = write!(osc, "<way id=\"{id}\" version=\"2\">");
+            for r in &way.refs {
+                let _ = write!(osc, "<nd ref=\"{r}\"/>");
+            }
+            for (k, v) in way.tags.iter().filter(|(k, _)| k != "name") {
+                let _ = write!(osc, "<tag k=\"{k}\" v=\"{v}\"/>");
+            }
+            osc += "<tag k=\"name\" v=\"Renamed\"/></way>\n";
+        }
+        osc + "</modify></osmChange>\n"
     }
 
     #[test]

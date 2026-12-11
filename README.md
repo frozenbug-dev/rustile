@@ -206,7 +206,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 
 | Option | Default | Description |
 |---|---|---|
-| `--nodes <auto\|sorted\|dense>` | `auto` | Node store: `sorted` keeps sorted arrays on the heap (16 bytes per node, for extracts); `dense` memory-maps an array indexed by node id (8 bytes per id, a sparse file, for the planet). `auto` picks `dense` for inputs above 10 GB. |
+| `--nodes <auto\|sorted\|packed\|dense>` | `auto` | Node store: `sorted` keeps sorted arrays on the heap (16 bytes per node, for small extracts); `packed` delta-codes groups of 64 ids into a memory-mapped file written once (about 5 bytes per node, for large extracts and the planet); `dense` memory-maps an array indexed by node id (8 bytes per possible id, a sparse file of about 110 GB). `auto` picks `packed` for inputs above 10 GB, else `sorted`. |
 | `--store <spill\|fjall>` | `spill` | How rendered features are sorted on disk: an external merge sort, or a temporary fjall LSM tree. |
 | `--sort-budget <MiB>` | RAM / 8 | Memory for sorting (`spill` store), between 256 MiB and 3 GiB by default. Peak use is about twice this. |
 | `--tmp-dir <DIR>` | `<output>.tmp` | Where temporary data goes: the build works in `rustile-<output name>` inside it, deleted after a successful build. |
@@ -216,7 +216,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 
 | Option | Default | Description |
 |---|---|---|
-| `--persist <DIR>` | off | Keep the state that `rustile update` needs in this directory: the OSM data, reverse indexes and every tile's rendered features. Needs the sorted node store (`--nodes sorted`, which `auto` picks for extracts). |
+| `--persist <DIR>` | off | Keep the state that `rustile update` needs in this directory: the OSM data, reverse indexes and every tile's rendered features. Needs the sorted or packed node store (`auto` picks one of them); `dense` is rejected. |
 
 **Checkpoints.** When reading and rendering took over a minute, the rendered features are checkpointed in the temporary directory before encoding. If the build then fails or is killed, rerunning it with the same inputs, settings and binary skips straight to encoding. Otherwise the old temporary directory is deleted.
 
@@ -224,6 +224,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 
 ```
 rustile update --state <DIR> --archive <ARCHIVE> [--osc <FILE>...] [--max-diffs <N>]
+               [--replication-url <URL> --sequence <N>]
 ```
 
 Applies OSM changes to an archive built with `--persist`. It renders again only the changed elements and those that depend on them (the ways of a moved node, the relations of a changed way, the members of a changed relation), and re-encodes only the tiles they touch.
@@ -234,8 +235,10 @@ Applies OSM changes to an archive built with `--persist`. It renders again only 
 | `--archive <ARCHIVE>` | required | The archive that build wrote. `.mbtiles` is updated in place, in one transaction; `.pmtiles` is rewritten. |
 | `--osc <FILE>...` | none | Change files (`.osc` or `.osc.gz`) to apply, in order. Without any, the next diffs are downloaded from the replication server recorded in the PBF header. |
 | `--max-diffs <N>` | `30` | The most replication diffs to apply in one run. |
+| `--replication-url <URL>` | from the PBF header | Follow this replication server from now on, recorded in the state. Needed for planet files, whose header names none: `https://planet.openstreetmap.org/replication/day` (or `hour`, `minute`). |
+| `--sequence <N>` | | With `--replication-url`: the last diff the build's data already contains, the one ending at or before the file's timestamp (`osmium fileinfo`). Applying older changes again is harmless. |
 
-The state records the replication sequence it is at; each run continues from there and stops at the latest published diff. Change files given with `--osc` do not advance it (their sequence is unknown), and applying a diff twice is harmless. Downloaded diffs are kept in `<state>/changes/`.
+The state records the replication sequence it is at; each run continues from there and stops at the latest published diff. Change files given with `--osc` do not advance it (their sequence is unknown), and applying a diff twice is harmless. Downloaded diffs are kept in `<state>/changes/`. An update that is stopped part way (killed, out of disk) is finished by the next run before anything new is applied.
 
 ### `rustile inspect`
 

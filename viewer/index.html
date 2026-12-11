@@ -136,6 +136,7 @@
       container: 'map', style: s, hash: true,
       center: tj.center ? [tj.center[0], tj.center[1]] : [0, 0], zoom: tj.center?.[2] ?? 2,
     });
+    window.viewerMap = map; // for scripts (bench/screenshots/shoot.sh) that wait for the tiles
     map.addControl(new maplibregl.NavigationControl());
     map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
     const zoom = document.getElementById('zoom');

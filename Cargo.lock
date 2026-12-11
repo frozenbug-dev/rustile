@@ -1472,6 +1472,7 @@ dependencies = [
 name = "rustile-osm"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "memmap2 0.9.12",
  "osmpbf",
  "rayon",
@@ -1491,6 +1492,7 @@ name = "rustile-sort"
 version = "0.1.0"
 dependencies = [
  "fjall",
+ "libc",
  "rayon",
  "rustile-core",
 ]

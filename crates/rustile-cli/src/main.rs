@@ -75,14 +75,15 @@ enum Command {
         /// Seconds between progress logs of the long phases (0: none).
         #[arg(long, default_value_t = 10)]
         progress: u64,
-        /// Node store layout. `auto` picks `dense` for inputs above 10 GB.
+        /// Node store layout. `auto` picks `packed` for inputs above 10 GB, else `sorted`.
         #[arg(long, value_enum, default_value_t = Nodes::Auto)]
         nodes: Nodes,
         /// Directory of Natural Earth shapefiles (`mise run data:natural-earth`): the whole world's
         /// ocean, lakes, country borders and labels at z0-5.
         #[arg(long)]
         natural_earth: Option<PathBuf>,
-        /// Keep the state for `rustile update` in this directory (needs the sorted node store).
+        /// Keep the state for `rustile update` in this directory (needs the sorted or packed node
+        /// store).
         #[arg(long)]
         persist: Option<PathBuf>,
         /// Do not merge features (for comparing feature counts with tools that do not merge).
@@ -106,6 +107,16 @@ enum Command {
         /// Most replication diffs to apply in one run.
         #[arg(long, default_value_t = 30)]
         max_diffs: usize,
+        /// Follow this replication server from now on, e.g.
+        /// `https://planet.openstreetmap.org/replication/hour` for a planet file, whose header
+        /// names none. Needs `--sequence`. Recorded in the state.
+        #[arg(long, requires = "sequence", conflicts_with = "osc")]
+        replication_url: Option<String>,
+        /// With `--replication-url`: the last diff the build's data already contains (the one
+        /// ending at or just before the file's timestamp). Older changes applied again are
+        /// harmless, newer ones missed are not.
+        #[arg(long, requires = "replication_url")]
+        sequence: Option<i64>,
     },
     /// Decode every tile of a .pmtiles or .mbtiles archive (MLT or MVT) and print statistics.
     Inspect {
@@ -137,8 +148,12 @@ enum Nodes {
     Auto,
     /// Sorted arrays on the heap (16 bytes per node): extracts.
     Sorted,
-    /// A memory-mapped array indexed by node id (8 bytes per id, sparse file): the planet.
+    /// A memory-mapped array indexed by node id (8 bytes per possible id, a sparse file of
+    /// about 110 GB). Kept for comparison; `packed` is smaller and faster.
     Dense,
+    /// Delta-coded groups of 64 ids in a memory-mapped file written once (about 5 bytes per
+    /// node): large extracts and the planet.
+    Packed,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -206,6 +221,19 @@ fn parse_bounds(s: &str) -> Result<[f64; 4], String> {
         .map_err(|_| "expected min_lon,min_lat,max_lon,max_lat".to_owned())
 }
 
+fn tile_format(format: Format, target: Target) -> TileFormat {
+    match format {
+        Format::Mlt => TileFormat::Mlt(match target {
+            Target::Web => MltTarget::Web,
+            Target::Native => MltTarget::Native,
+            Target::MinSize => MltTarget::MinSize,
+            Target::Diffable => MltTarget::Diffable,
+            Target::Fast => MltTarget::Fast,
+        }),
+        Format::Mvt => TileFormat::Mvt,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -235,21 +263,10 @@ fn main() -> anyhow::Result<()> {
             no_merge,
         } => {
             progress::set_interval(progress);
-            let target = match mlt_target {
-                Target::Web => MltTarget::Web,
-                Target::Native => MltTarget::Native,
-                Target::MinSize => MltTarget::MinSize,
-                Target::Diffable => MltTarget::Diffable,
-                Target::Fast => MltTarget::Fast,
-            };
-            let format = match format {
-                Format::Mlt => TileFormat::Mlt(target),
-                Format::Mvt => TileFormat::Mvt,
-            };
             let config = pipeline::BuildConfig {
                 osm,
                 output,
-                format,
+                format: tile_format(format, mlt_target),
                 mlt_shared_dict,
                 min_zoom,
                 max_zoom,
@@ -267,6 +284,7 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Auto => None,
                     Nodes::Sorted => Some(pipeline::NodeLayout::Sorted),
                     Nodes::Dense => Some(pipeline::NodeLayout::Dense),
+                    Nodes::Packed => Some(pipeline::NodeLayout::Packed),
                 },
                 natural_earth,
                 persist,
@@ -286,11 +304,14 @@ fn main() -> anyhow::Result<()> {
             archive,
             osc,
             max_diffs,
+            replication_url,
+            sequence,
         } => update::update(&update::UpdateConfig {
             state,
             archive,
             osc,
             max_diffs,
+            replication: replication_url.zip(sequence),
         }),
         Command::Diff { a, b, zoom } => {
             let report = diff::diff(&a, &b, zoom)?;

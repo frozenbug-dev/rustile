@@ -1,6 +1,9 @@
 //! Node locations: id → coordinates, stored as 1e-7 degrees.
 //!
-//! Two layouts:
+//! Three layouts:
+//! - [`NodeStoreKind::Packed`]: delta-coded groups in a memory-mapped file written once (about
+//!   4.5 bytes per node plus 24 bytes per group of 64 ids; see `packed.rs`). Right for large
+//!   extracts and the planet when memory is short.
 //! - [`NodeStoreKind::Sorted`]: the decoded blocks' `(id, coordinates)` arrays, kept on the heap
 //!   and searched by id (16 bytes per node). Right for extracts, whose node ids are scattered over
 //!   the whole id space.
@@ -18,6 +21,8 @@ use memmap2::MmapMut;
 use rayon::prelude::*;
 use rustile_core::{WorldPoint, lon_lat_to_world};
 
+use crate::packed::{Packed, PackedWriter};
+
 /// Node ids the dense store can hold (OSM ids are around 1.35e10 in 2026).
 const DENSE_CAPACITY: u64 = 1 << 34;
 /// Offset that makes every valid coordinate non-zero, so 0 means "missing".
@@ -27,6 +32,8 @@ const COORD_OFFSET: i64 = 1_800_000_001;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeStoreKind {
     Sorted,
+    /// A file in this directory, deleted when the store is dropped.
+    Packed(PathBuf),
     /// A memory-mapped file in this directory, deleted when the store is dropped.
     Dense(PathBuf),
 }
@@ -55,6 +62,7 @@ enum Repr {
         firsts: Vec<i64>,
     },
     Dense(Dense),
+    Packed(Packed),
 }
 
 impl NodeStore {
@@ -84,6 +92,14 @@ impl NodeStore {
                 firsts: chunks.iter().map(|c| c.ids[0]).collect(),
                 chunks,
             },
+            bounds,
+        }
+    }
+
+    pub(crate) fn packed(packed: Packed, bounds: Option<[i32; 4]>) -> Self {
+        Self {
+            len: packed.len(),
+            repr: Repr::Packed(packed),
             bounds,
         }
     }
@@ -120,15 +136,53 @@ impl NodeStore {
     /// Calls `f` with each node's id and `[lon, lat]` in 1e-7 degrees, in id order. `None` for
     /// the dense layout, which does not keep ids.
     pub fn for_each_sorted(&self, mut f: impl FnMut(i64, [i32; 2])) -> Option<()> {
-        let Repr::Sorted { chunks, .. } = &self.repr else {
-            return None;
-        };
-        for chunk in chunks {
-            for (&id, &c) in chunk.ids.iter().zip(&chunk.coords) {
-                f(id, c);
+        match &self.repr {
+            Repr::Sorted { chunks, .. } => {
+                for chunk in chunks {
+                    for (&id, &c) in chunk.ids.iter().zip(&chunk.coords) {
+                        f(id, c);
+                    }
+                }
             }
+            Repr::Packed(packed) => packed.for_each(f),
+            Repr::Dense(_) => return None,
         }
         Some(())
+    }
+
+    /// Writes the nodes as a packed file at `path`, for [`crate::PackedNodes::open`]. A packed
+    /// store's own file is linked there (or copied, across file systems); a sorted store is
+    /// encoded into a new one. The dense layout does not keep ids and is refused.
+    ///
+    /// # Errors
+    /// On I/O errors, and for the dense layout.
+    pub fn save_packed(&self, path: &Path) -> io::Result<()> {
+        match &self.repr {
+            Repr::Packed(packed) => packed.save(path),
+            Repr::Sorted { chunks, .. } => {
+                let mut tmp = path.as_os_str().to_owned();
+                tmp.push(".tmp");
+                let tmp = PathBuf::from(tmp);
+                let writer = PackedWriter::create(&tmp)?;
+                for chunk in chunks {
+                    writer.append(&chunk.ids, &chunk.coords)?;
+                }
+                let packed = writer.finish()?;
+                packed.save(path)?;
+                drop(packed);
+                std::fs::remove_dir_all(&tmp)
+            }
+            Repr::Dense(_) => Err(io::Error::other(
+                "the dense node store does not keep node ids",
+            )),
+        }
+    }
+
+    /// Whether the layout keeps node ids, as [`NodeStore::for_each_sorted`] and
+    /// [`NodeStore::save_packed`] need: all but the dense one.
+    #[must_use]
+    pub fn keeps_ids(&self) -> bool {
+        !matches!(self.repr, Repr::Dense(_))
     }
 
     #[must_use]
@@ -150,6 +204,7 @@ impl NodeStore {
                 chunk.coords[chunk.ids.binary_search(&id).ok()?]
             }
             Repr::Dense(dense) => dense.get(id)?,
+            Repr::Packed(packed) => packed.get(id)?,
         };
         Some(lon_lat_to_world(
             f64::from(lon) * 1e-7,
