@@ -8,13 +8,11 @@ A single Rust binary that turns OpenStreetMap PBF data into vector tiles: [Short
 
 - **Tile formats:** MLT by default (`mlt-core`, wire format v1), or MVT.
 - **Archives:** PMTiles or MBTiles.
-- **Updates:** a build kept with `--persist` can apply OSM replication diffs, and `rustile update` rewrites only the changed tiles.
 
 It is modelled on Planetiler, which is the reference both for behaviour and for benchmarks. The priorities, in order:
 
 1. throughput and predictable memory;
-2. MLT first;
-3. exact incremental updates.
+2. MLT first.
 
 ## Codebase structure
 
@@ -27,10 +25,10 @@ Cargo workspace, edition 2024, MSRV 1.90 (`rust-version`), `publish = false` eve
 | `rustile-osm` | PBF reading (`osmpbf` blobs on rayon), node stores, multipolygons | `nodes.rs` (`NodeStore`: sorted, dense or packed), `packed.rs` (the packed layout), `members.rs` (member ways on disk, `MemberIndex`), `multipolygon.rs` |
 | `rustile-sort` | Sorts rendered features by packed key, spilling to disk | `lib.rs` (`pack_key`, `FeatureStore`), `spill.rs` (the default), `fjall_store.rs` (`--store fjall`) |
 | `rustile-mlt` | MLT and MVT encoding through `mlt-core`'s `LayerWriter` | `lib.rs` (`TileEncoder`) |
-| `rustile-archive` | PMTiles and MBTiles writing, reading and in-place updates | `lib.rs`, `mbtiles.rs`, `read.rs` |
+| `rustile-archive` | PMTiles and MBTiles writing and reading | `lib.rs`, `mbtiles.rs`, `read.rs` |
 | `rustile-sources` | Shapefile sources: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326) | `lib.rs` |
 | `rustile-shortbread` | The Shortbread profile | `lib.rs` (layers via the `layer!` macro, `Profile` impl, `merge` rules), `areas.rs`, `lines.rs`, `points.rs`, `tables.rs`, `natural_earth.rs`, `tests.rs` |
-| `rustile-cli` | The `rustile` binary: `build`, `update`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `merge.rs` (low-zoom merging at encode time), `state.rs` (fjall update state), `update.rs`, `osc.rs` (change files and replication), `inspect.rs`, `diff.rs`, `progress.rs` |
+| `rustile-cli` | The `rustile` binary: `build`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `merge.rs` (low-zoom merging at encode time), `inspect.rs`, `diff.rs`, `progress.rs` |
 
 Outside `crates/`:
 
@@ -38,7 +36,7 @@ Outside `crates/`:
 - `viewer/index.html`: a MapLibre GL JS 6.19 viewer for the archives served by Martin.
 - `compose.yaml`: Martin 2.1.0 on `:3000` and the viewer on `:8080`.
 - `.github/workflows/`: `ci.yml` (`mise run check`), `bench.yml` (Romania against Planetiler, on pushes to `master`), `docker.yml` (the image).
-- `data/`: git-ignored. Holds `in/` (downloads), `out/` (archives served by `mise run serve`), `state/` (update state) and `bench/`.
+- `data/`: git-ignored. Holds `in/` (downloads), `out/` (archives served by `mise run serve`) and `bench/`.
 
 ### How a build flows
 
@@ -62,14 +60,11 @@ flowchart TD
     runs --> merge["Per tile: merge layers (Profile::merge),<br/>size filter after merging"]
     merge --> encode["TileEncoder: MLT or MVT"]
     encode --> archive[("Archive: PMTiles or MBTiles<br/>written to .part, then renamed")]
-
-    p1 & p2 & p3 -. "--persist" .-> state[("Update state (fjall):<br/>nodes, ways, relations")]
-    store -. "--persist" .-> features[("Update state:<br/>tiles, element_tiles")]
 ```
 
 **The profile:**
 
-- `Profile::process` runs once per element, from many threads, and must be a pure function of that element: its tags, its kept parent relations and its lazily built geometry. Incremental updates depend on this.
+- `Profile::process` runs once per element, from many threads, and must be a pure function of that element: its tags, its kept parent relations and its lazily built geometry. Determinism depends on this.
 - Geometry is built only when the profile emits something, so elements that produce nothing never pay for node lookups.
 - Layers and columns are fixed per profile (`LayerSchema`, `ColumnType`). `LayerId` is a position in `Profile::layers()`, and `ColId` is a position in the layer's columns.
 
@@ -80,7 +75,7 @@ flowchart TD
   - `MAX_ZOOM` is 15, because z15 ids are below 2^31.
 - **Source key:** `(id << 2 | kind) << 8 | seq`, with kind Node 0, Way 1, Relation 2, Shape 3. `seq` is the feature's index among its element's features.
   - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`).
-  - The update state uses the source key to find and delete an element's features.
+  - Features with equal packed keys are sorted by it, which keeps the output deterministic.
 
 **Render constants** (`pipeline.rs`, in tile units, where 1 px = 16 units at extent 4096):
 
@@ -91,8 +86,6 @@ flowchart TD
 | Minimum size | 1 px, or 0.0625 px at the max zoom |
 
 Merged layers skip the size filter at render time. They are filtered after merging instead.
-
-**Update state** (`state.rs`): one fjall database. Its keyspaces are documented at the top of `state.rs`: `nodes`, `ways`, `node_ways`, `relations`, `way_rels`, `tiles`, `element_tiles` and `meta`. `update.rs` describes the update algorithm in its module doc.
 
 ## Rules
 
@@ -105,7 +98,7 @@ Merged layers skip the size filter at render time. They are filtered after mergi
 - **Formatting:** `rustfmt.toml` sets style edition 2024 and max width 100. TOML is formatted with taplo.
 - **Visibility:** use `pub(crate)` inside `rustile-cli`; keep crate APIs small.
 - **Doc comments say what something is and why, in plain sentences.** Comments explain decisions and pitfalls, not what the code does. Units are always stated: world coordinates (0..1, y south), Web Mercator metres, tile units or pixels of a 256 px tile.
-- **Determinism is a feature.** The same input and settings must produce byte-identical archives, regardless of thread count, store backend (`spill`/`fjall`) or node store. Several tests and checks rely on this, and so does the update guarantee. Never let output order depend on hash-map iteration, thread scheduling or an unstable sort of equal keys.
+- **Determinism is a feature.** The same input and settings must produce byte-identical archives, regardless of thread count, store backend (`spill`/`fjall`) or node store. Several tests and checks rely on this. Never let output order depend on hash-map iteration, thread scheduling or an unstable sort of equal keys.
 - **Performance changes are measured.** Run Romania before and after (wall time and peak RSS), and confirm the output is byte-identical unless the change is meant to alter it. Record notable numbers in the commit message or the README.
 - **Dependencies:** add them to `[workspace.dependencies]`, avoid default features you don't need, and keep `cargo deny check` green. Licenses are allow-listed in `deny.toml`, and sources must be crates.io.
 
@@ -137,7 +130,6 @@ mise run fix       # clippy --fix, then fmt
   - **Look at it:** `mise run build:monaco` or `build:romania`, then `mise run serve`, and open <http://localhost:8080/?source=…>.
   - **Statistics:** `rustile inspect <archive>` gives tiles and bytes per zoom, features and bytes per layer, and the largest tiles.
   - **Against Planetiler:** `mise run bench:romania` builds both, then `mise run diff:romania` compares layer summaries. Use a `--no-merge` build for comparable counts. The `bench.yml` workflow does the same on every push to `master` that touches the code.
-  - **Updates must stay exact.** Build an old extract with `--persist`, apply a diff with `rustile update --osc`, and compare the result tile for tile against a fresh build of the same PBF patched with `osmium apply-changes`. Pass `--bounds` explicitly, because osmium drops the header bbox. Re-applying a diff must change nothing.
 
 ## Release
 
@@ -152,7 +144,7 @@ mise run fix       # clippy --fix, then fmt
   2. Update `Cargo.lock` with `cargo check`.
   3. Commit, tag `vX.Y.Z` and push the tag.
 
-  The version is part of the build fingerprint (checkpoint and resume) and of the update state, so a new version invalidates old checkpoints.
+  The version is part of the build fingerprint (checkpoint and resume), so a new version invalidates old checkpoints.
 - **Bump the Rust toolchain in the `Dockerfile`'s `rust:<ver>-alpine` image deliberately.** `mise.toml` uses `rust = latest` for development.
 
 ## Knowledge
@@ -176,16 +168,11 @@ Things learned the hard way. Check here before redoing an experiment.
   - `--sort-budget` defaults to 1/8 of RAM, clamped to 256 MiB–3 GiB.
   - fjall is slower for this, because of its journal and compaction.
 - **fjall FIFO compaction lost data in a test,** and it would also hit the L0 write halt at planet scale. Don't use it.
-- **Bulk-loaded fjall tables sit in the last LSM level,** where fjall neither pins nor caches filters, so point lookups read multi-MB bloom filters. The state keyspaces use `expect_point_read_hits`, which took the update render phase from 33 s to 0.9 s.
-  - The exception is `node_overlay` (nodes changed by updates), where nearly every lookup misses: it keeps its filters and pins them on every level (`filter_block_pinning_policy(PinningPolicy::all(true))`). Without filters, a second planet update spent half an hour on lookups. With unpinned filters, once compacted to the last level, every lookup re-read an 8.9 MB filter block: over 30 minutes, then a checksum error. fjall stores keyspace options at creation, so changing them needs a new keyspace name and a migration (see `State::open_db`).
-- **fjall ingests a keyspace on one thread.** The big state tables (`ways`, `node_ways`, `way_rels`, `tiles`, `element_tiles`) are split into 8 keyspaces by a hash of the key's first id, each fed by its own external sort (`PartSorter` in `state.rs`) and ingested on its own thread. One keyspace took 487 s for Europe's 4.95 billion `node_ways` keys; 8 keyspaces behind one merge thread 247 s.
-- **The state keeps the build's packed node file** (`nodes.packed`, linked from the work directory) instead of writing the nodes into fjall, which took 5 minutes on one thread and about 60 GB for Europe. The `nodes` keyspace only holds nodes changed by updates (empty value: deleted).
-- **Updates copy raw tile bytes** from the old archive instead of looking up each tile through a reader: 8 s → 0.3 s.
 - **mimalloc** is the global allocator. It took a native Romania MLT build from 8.1 s to 6.3–6.9 s.
-- **The packed node store** (`--nodes packed`, chosen by `auto` for inputs above 10 GB) delta-codes each PBF block's nodes into groups of 64 ids, in a file written once in order and then memory-mapped. On Europe it took the build from 11:36 to 6:11 against dense, with byte-identical output: an 18 GB file instead of about 50 GB touched of a 108 GB sparse file, and 0.9M major page faults instead of 47M. It needs a file sorted by id. `--persist` works with sorted or packed, not dense.
+- **The packed node store** (`--nodes packed`, chosen by `auto` for inputs above 10 GB) delta-codes each PBF block's nodes into groups of 64 ids, in a file written once in order and then memory-mapped. On Europe it took the build from 11:36 to 6:11 against dense, with byte-identical output: an 18 GB file instead of about 50 GB touched of a 108 GB sparse file, and 0.9M major page faults instead of 47M. It needs a file sorted by id.
   - Frame-of-reference bit packing per group came out worse (about 5 B per node against 4.5 B for delta varints): consecutive ids interleave uploads made far apart at the same time. Storing only the nodes the profile needs saved only 7% on Europe, not worth another pass over the ways.
 - **Sort runs leave the page cache once written** (`fdatasync`, then `POSIX_FADV_DONTNEED`). On the planet, runs written at 100 MB/s pushed the memory-mapped node file (55 GB) out of the cache: pass 2 stalled at 68% with 95% of CPU time in the kernel reclaiming pages.
-- **The PBF is read with drop-behind** (`DropBehind` in `rustile-osm`: `POSIX_FADV_DONTNEED` every 64 MiB). Each pass reads the file once; its fresh pages otherwise fill the cache as the youngest generation and the node file is evicted first. On the planet capped at 60 GB, the start of the ways in pass 2 had minutes of every thread reclaiming pages; dropping the PBF took the build from 25:41 to 21:00. With `--persist` it does not help yet: pass 2 still has 10–20 minutes of reclaim (47:33 and 57:07 builds, against 48:55 with `MADV_RANDOM`). Not yet diagnosed: the way-load sort runs are already dropped from the cache.
+- **The PBF is read with drop-behind** (`DropBehind` in `rustile-osm`: `POSIX_FADV_DONTNEED` every 64 MiB). Each pass reads the file once; its fresh pages otherwise fill the cache as the youngest generation and the node file is evicted first. On the planet capped at 60 GB, the start of the ways in pass 2 had minutes of every thread reclaiming pages; dropping the PBF took the build from 25:41 to 21:00.
 - **Don't `madvise(MADV_RANDOM)` the node file.** With MGLRU (Fedora's default), the kernel does not collect accessed bits from `VM_RAND_READ` mappings, so their pages look unused and are evicted first. Europe went from 13k to 9.6M major faults; the planet build from 25:41 to 37:10.
 - **The dense node store** (`--nodes dense`) is a memory-mapped sparse file indexed by node id (8 bytes per possible id). On an extract nearly every page gets touched, so it thrashes the page cache.
 - **The work directory is always our own** (`<output>.tmp`, or `rustile-<name>` inside `--tmp-dir`), because it is deleted at the end. An earlier bug deleted `/tmp` itself.
@@ -230,15 +217,14 @@ Things learned the hard way. Check here before redoing an experiment.
 - The world-wide OSM features (ocean, country borders and labels) then start at z6.
 - The archive bounds become the whole world.
 
-### Updates
+### Incremental updates (removed)
 
-- **Updates are exact.** Romania plus a one-day diff is byte-identical to a fresh build of the patched PBF, and takes about 3 s. Europe plus 20 hours of official OSM minutely diffs (4.9M nodes, 750k ways, 88k relations, not clipped to Europe) matches a fresh build of the osmium-patched PBF in all 22.5M tiles, and takes 2:42.
-- **Look up state keys in sorted order and in parallel** (`lookup_sorted` in `update.rs`). In hash order on one thread, the Europe update above spent over 70 minutes reading and checksumming a block from disk per node.
-- **An interrupted update is finished by the next one.** The first commit stores the affected elements, the tiles that lost features and the change files (`pending` in `meta`); the steps after it can be repeated. The test `interrupted_update_is_finished_by_the_next` deletes ways on purpose: tiles that only lose features are the ones a plain rerun would miss.
-- **Planet files carry no replication URL.** Follow `https://planet.openstreetmap.org/replication/day` (or `hour`, `minute`) with `rustile update --replication-url ... --sequence N`, where N is the last diff ending at or before the file's timestamp.
-- **A change to a large merged polygon dirties many low-zoom tiles.** They are encoded again from the stored pieces.
-- **With `--osc`, the recorded replication sequence does not advance.** Re-applying later diffs is harmless.
-- **On Docker Desktop, SQLite locks don't cross into the VM.** About 0.5% of Martin's requests fail during the ~0.1 s commit. On one Linux host, they wait instead.
+`build --persist` and `rustile update` existed until commit `ef39436` (December 2026) and were removed: the state cost more disk than rebuilding saves. The code is in that commit's `state.rs`, `update.rs` and `osc.rs`. What it achieved and what was learned, in case it comes back:
+
+- **It was exact:** the planet plus days 5193–5197 of `https://planet.openstreetmap.org/replication/day`, applied as updates, matched a fresh build of the osmium-patched planet in all 270,470,706 tiles. Europe plus 20 hours of minutely diffs matched in all 22.5M tiles.
+- **The cost:** a planet `--persist` build took 47–57 minutes against 21 without state, and kept a 545 GB state (`node_ways` alone at 13.4 bytes per reference in fjall) with peaks around 1.1 TB of disk. A day of planet changes took 5–8 minutes, against about 40 for osmium plus a rebuild. Only hourly or minutely freshness would justify it.
+- **fjall lessons:** bulk-load tables in key order, split over several keyspaces (fjall ingests one keyspace on one thread); use `expect_point_read_hits` where lookups hit, but keep and pin filters (`PinningPolicy::all(true)`) where nearly every lookup misses, or each lookup re-reads a multi-MB filter block; fjall stores keyspace options at creation. Look keys up in sorted order and in parallel: the same Europe update took over 70 minutes in hash order on one thread and 2:42 sorted.
+- **Correctness pitfalls:** the profile must stay a pure function of the element; tiles that only lose features are the ones a rerun misses, so an interrupted update needs a journal; planet files name no replication server.
 
 ### Benchmarks (Romania, same Docker VM: 4 CPUs, 8 GB)
 

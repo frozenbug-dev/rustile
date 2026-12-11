@@ -3,12 +3,9 @@
 mod diff;
 mod inspect;
 mod merge;
-mod osc;
 mod osm_source;
 mod pipeline;
 mod progress;
-mod state;
-mod update;
 
 use std::path::PathBuf;
 
@@ -31,8 +28,7 @@ enum Command {
         /// Input OSM PBF file.
         #[arg(long)]
         osm: PathBuf,
-        /// Output archive: .pmtiles (one static file) or .mbtiles (SQLite, updated in place by
-        /// `rustile update`).
+        /// Output archive: .pmtiles (one static file) or .mbtiles (SQLite).
         #[arg(long, short)]
         output: PathBuf,
         /// Tile format.
@@ -82,41 +78,9 @@ enum Command {
         /// ocean, lakes, country borders and labels at z0-5.
         #[arg(long)]
         natural_earth: Option<PathBuf>,
-        /// Keep the state for `rustile update` in this directory (needs the sorted or packed node
-        /// store).
-        #[arg(long)]
-        persist: Option<PathBuf>,
         /// Do not merge features (for comparing feature counts with tools that do not merge).
         #[arg(long)]
         no_merge: bool,
-    },
-    /// Apply OSM changes to an archive built with `--persist`: only the changed elements are
-    /// rendered again and only the tiles they touch are encoded again.
-    Update {
-        /// The `--persist` directory of the build.
-        #[arg(long)]
-        state: PathBuf,
-        /// The archive the build wrote. A .mbtiles archive is updated in place; a .pmtiles one is
-        /// rewritten.
-        #[arg(long)]
-        archive: PathBuf,
-        /// Change files (.osc or .osc.gz) to apply, in order. Without any, the next diffs are
-        /// downloaded from the replication server in the input file's header.
-        #[arg(long)]
-        osc: Vec<PathBuf>,
-        /// Most replication diffs to apply in one run.
-        #[arg(long, default_value_t = 30)]
-        max_diffs: usize,
-        /// Follow this replication server from now on, e.g.
-        /// `https://planet.openstreetmap.org/replication/hour` for a planet file, whose header
-        /// names none. Needs `--sequence`. Recorded in the state.
-        #[arg(long, requires = "sequence", conflicts_with = "osc")]
-        replication_url: Option<String>,
-        /// With `--replication-url`: the last diff the build's data already contains (the one
-        /// ending at or just before the file's timestamp). Older changes applied again are
-        /// harmless, newer ones missed are not.
-        #[arg(long, requires = "replication_url")]
-        sequence: Option<i64>,
     },
     /// Decode every tile of a .pmtiles or .mbtiles archive (MLT or MVT) and print statistics.
     Inspect {
@@ -259,7 +223,6 @@ fn main() -> anyhow::Result<()> {
             progress,
             nodes,
             natural_earth,
-            persist,
             no_merge,
         } => {
             progress::set_interval(progress);
@@ -287,8 +250,6 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Packed => Some(pipeline::NodeLayout::Packed),
                 },
                 natural_earth,
-                persist,
-                no_merge,
             };
             let profile = Shortbread {
                 natural_earth: config.natural_earth.is_some(),
@@ -299,20 +260,6 @@ fn main() -> anyhow::Result<()> {
                 pipeline::build(&profile, &config)
             }
         }
-        Command::Update {
-            state,
-            archive,
-            osc,
-            max_diffs,
-            replication_url,
-            sequence,
-        } => update::update(&update::UpdateConfig {
-            state,
-            archive,
-            osc,
-            max_diffs,
-            replication: replication_url.zip(sequence),
-        }),
         Command::Diff { a, b, zoom } => {
             let report = diff::diff(&a, &b, zoom)?;
             // Stdout is the command's output.

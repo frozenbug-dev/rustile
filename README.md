@@ -4,11 +4,10 @@
 
 - **Tile formats:** [MapLibre Tiles](https://github.com/maplibre/maplibre-tile-spec) (MLT, the default) or Mapbox Vector Tiles (MVT)
 - **Archive formats:** [PMTiles](https://docs.protomaps.com/pmtiles/) (one static file) or MBTiles (SQLite)
-- **Keeping tiles current:** a build can keep its state, so `rustile update` applies OSM replication diffs and rewrites only the tiles that changed
 
 It is a single Rust binary, in the spirit of [Planetiler](https://github.com/onthegomap/planetiler).
 
-> **Status:** experimental. Monaco and Romania build, update and render correctly; a full planet run has not been done yet.
+> **Status:** experimental. Monaco, Romania, Europe and the whole planet build and render correctly; the planet takes 21 minutes on 16 cores with 64 GB of RAM ([results and screenshots](docs/planet/README.md)).
 
 ## Goals
 
@@ -17,11 +16,10 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
-4. **Incremental updates.** Supply OSM changesets to update your tiles incrementally. Applying a day of changes to Romania takes about 3 seconds instead of a full rebuild, and the result is byte-identical to building the updated extract from scratch.
 
 ## Compared to Planetiler
 
-Planetiler is the mature, planet-proven tool this project learns from. rustile is narrower (one schema, profiles written in Rust) and aims to be faster and to update tiles in place.
+Planetiler is the mature, planet-proven tool this project learns from. rustile is narrower (one schema, profiles written in Rust) and aims to be faster.
 
 | | rustile | Planetiler |
 |---|---|---|
@@ -30,9 +28,8 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
-| Updates from OSM diffs | Yes: `--persist` and `rustile update` | No: rebuild |
 | Merging at low zooms | Yes, for Shortbread's line and area layers | Not in its `shortbread.yml` |
-| Planet builds | Not run yet | Routine |
+| Planet builds | 21 min on 16 cores and 64 GB ([details](docs/planet/README.md)) | Routine |
 
 **Speed and memory** (Romania, with the ocean, the same bounds, both in the same Docker VM with 4 CPUs and 8 GB; Planetiler 0.10.3-SNAPSHOT with its bundled `shortbread.yml`; measured 2026-12-09 with `mise run bench:romania`):
 
@@ -52,7 +49,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 ### Requirements
 
 - Docker, or Rust 1.90 or newer to build the binary yourself.
-- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. Planet build requirements TBD.
+- Disk and memory: temporary disk of about 3–4× the PBF size. A Romania build (335 MB PBF) peaks around 1.4–1.6 GiB of RAM. The planet (96 GB PBF) needs about 330 GB of free disk besides the PBF (250 GB of temporary data, then a 70 GB archive) and took 21 minutes in 64 GB of RAM; the heap peaks around 20 GB, and the rest goes to the page cache for the 55 GB node file, so less memory is slower (untested). Use an SSD, preferably NVMe.
 
 ### 1. Get rustile
 
@@ -75,7 +72,7 @@ cargo install --locked --git https://github.com/frozenbug-dev/rustile rustile-cl
 
 rustile does not download its inputs. You need an OSM extract, and optionally the ocean and low-zoom world data.
 
-**An OSM extract** (required). [Geofabrik](https://download.geofabrik.de) extracts are the easiest choice, because their header records the replication server that `rustile update` follows. The full planet is at [planet.openstreetmap.org](https://planet.openstreetmap.org/pbf/) (about 90 GB).
+**An OSM extract** (required). [Geofabrik](https://download.geofabrik.de) has extracts by continent, country and region. The full planet is at [planet.openstreetmap.org](https://planet.openstreetmap.org/pbf/) (about 90 GB).
 
 ```sh
 curl -fLO https://download.geofabrik.de/europe/romania-latest.osm.pbf
@@ -106,7 +103,7 @@ cd ..
 
 ### 3. Build tiles
 
-A one-off build, written as a single static PMTiles file:
+Written as a single static PMTiles file (use `.mbtiles` for MBTiles):
 
 ```sh
 rustile build --osm romania-latest.osm.pbf -o romania.pmtiles \
@@ -115,23 +112,11 @@ rustile build --osm romania-latest.osm.pbf -o romania.pmtiles \
   --natural-earth natural-earth
 ```
 
-A build you will keep updating: write MBTiles, and keep the state with `--persist`:
-
-```sh
-rustile build --osm romania-latest.osm.pbf -o romania.mbtiles \
-  --water-polygons water-polygons-split-3857 \
-  --simplified-water-polygons simplified-water-polygons-split-3857 \
-  --natural-earth natural-earth \
-  --persist state/romania
-```
-
-Keeping the state makes the build slower (Romania: about 35 s instead of 9 s on an Apple M5) and takes disk (3.4 GB for Romania).
-
 A build prints progress every 10 seconds. If a long build fails after rendering, rerunning the same command resumes from its checkpoint instead of starting over.
 
 ### 4. Serve the tiles
 
-Any server that reads PMTiles or MBTiles works. For example [Martin](https://martin.maplibre.org), which serves every archive in a directory, named after the file (`romania.mbtiles` → `romania`), and picks up new and changed archives without a restart:
+Any server that reads PMTiles or MBTiles works. For example [Martin](https://martin.maplibre.org), which serves every archive in a directory, named after the file (`romania.pmtiles` → `romania`), and picks up new and changed archives without a restart:
 
 ```sh
 docker run --rm -p 3000:3000 -v "$PWD:/data" ghcr.io/maplibre/martin:2.1.0 /data
@@ -139,25 +124,10 @@ docker run --rm -p 3000:3000 -v "$PWD:/data" ghcr.io/maplibre/martin:2.1.0 /data
 
 Martin 2.1.0 or newer is needed to serve MLT from MBTiles. A PMTiles file can also be put on any static file host or object storage and read directly by MapLibre with the [PMTiles protocol](https://docs.protomaps.com/pmtiles/maplibre).
 
-### 5. Keep the tiles up to date
+### 5. Check the output
 
 ```sh
-rustile update --state state/romania --archive romania.mbtiles
-```
-
-It reads the replication server and sequence number that the PBF header recorded (Geofabrik extracts have them), downloads the diffs published since (at most 30 per run), and applies them:
-
-- **MBTiles:** only the changed tiles are replaced, in one transaction, and Martin serves them within a second.
-- **PMTiles:** the whole file is rewritten, copying the unchanged tiles. Romania takes 0.3 s, but on a large archive this costs a full rewrite each time.
-
-Run it on a schedule, for example from cron; when nothing is new it says "up to date" and exits. To apply change files yourself, pass them with `--osc`.
-
-On Docker Desktop (macOS, Windows), file locks do not reach a server running inside the VM, so a few requests can fail during the ~0.1 s commit of an update. On a single Linux host they wait for the commit instead.
-
-### 6. Check the output
-
-```sh
-rustile inspect romania.mbtiles
+rustile inspect romania.pmtiles
 rustile diff romania.pmtiles other-tool.pmtiles
 ```
 
@@ -167,7 +137,6 @@ rustile diff romania.pmtiles other-tool.pmtiles
 
 ```
 rustile build    Build a tile archive from an OSM PBF file
-rustile update   Apply OSM changes to an archive built with --persist
 rustile inspect  Print statistics of an archive
 rustile diff     Compare two archives layer by layer
 ```
@@ -185,7 +154,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | Option | Default | Description |
 |---|---|---|
 | `--osm <PBF>` | required | OSM PBF file: an extract or the planet. |
-| `-o, --output <ARCHIVE>` | required | `.pmtiles` (one static file) or `.mbtiles` (SQLite, updated in place by `rustile update`). Written to `<output>.part`, then renamed. |
+| `-o, --output <ARCHIVE>` | required | `.pmtiles` (one static file) or `.mbtiles` (SQLite). Written to `<output>.part`, then renamed. |
 | `--water-polygons <PATH>` | none | osmdata `water-polygons-split-3857` (directory or `.shp`): the ocean at z10+. |
 | `--simplified-water-polygons <PATH>` | none | osmdata `simplified-water-polygons-split-3857`: the ocean at z0–9. |
 | `--natural-earth <DIR>` | none | Directory of Natural Earth shapefiles: the world's ocean, lakes, country borders and labels at z0–5, plus the `physical_labels` and `bathymetry` layers. With it, z0–5 covers the whole world. |
@@ -212,33 +181,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--tmp-dir <DIR>` | `<output>.tmp` | Where temporary data goes: the build works in `rustile-<output name>` inside it, deleted after a successful build. |
 | `--progress <SECONDS>` | `10` | Seconds between progress logs of the long phases (percent, rate, time left); `0` turns them off. |
 
-**Updates**
-
-| Option | Default | Description |
-|---|---|---|
-| `--persist <DIR>` | off | Keep the state that `rustile update` needs in this directory: the OSM data, reverse indexes and every tile's rendered features. Needs the sorted or packed node store (`auto` picks one of them); `dense` is rejected. |
-
 **Checkpoints.** When reading and rendering took over a minute, the rendered features are checkpointed in the temporary directory before encoding. If the build then fails or is killed, rerunning it with the same inputs, settings and binary skips straight to encoding. Otherwise the old temporary directory is deleted.
-
-### `rustile update`
-
-```
-rustile update --state <DIR> --archive <ARCHIVE> [--osc <FILE>...] [--max-diffs <N>]
-               [--replication-url <URL> --sequence <N>]
-```
-
-Applies OSM changes to an archive built with `--persist`. It renders again only the changed elements and those that depend on them (the ways of a moved node, the relations of a changed way, the members of a changed relation), and re-encodes only the tiles they touch.
-
-| Option | Default | Description |
-|---|---|---|
-| `--state <DIR>` | required | The `--persist` directory of the build. |
-| `--archive <ARCHIVE>` | required | The archive that build wrote. `.mbtiles` is updated in place, in one transaction; `.pmtiles` is rewritten. |
-| `--osc <FILE>...` | none | Change files (`.osc` or `.osc.gz`) to apply, in order. Without any, the next diffs are downloaded from the replication server recorded in the PBF header. |
-| `--max-diffs <N>` | `30` | The most replication diffs to apply in one run. |
-| `--replication-url <URL>` | from the PBF header | Follow this replication server from now on, recorded in the state. Needed for planet files, whose header names none: `https://planet.openstreetmap.org/replication/day` (or `hour`, `minute`). |
-| `--sequence <N>` | | With `--replication-url`: the last diff the build's data already contains, the one ending at or before the file's timestamp (`osmium fileinfo`). Applying older changes again is harmless. |
-
-The state records the replication sequence it is at; each run continues from there and stops at the latest published diff. Change files given with `--osc` do not advance it (their sequence is unknown), and applying a diff twice is harmless. Downloaded diffs are kept in `<state>/changes/`. An update that is stopped part way (killed, out of disk) is finished by the next run before anything new is applied.
 
 ### `rustile inspect`
 
@@ -289,18 +232,17 @@ mise run fix            # apply clippy's fixes and format
 
 ### Workflow
 
-The tasks keep inputs in `data/in/`, archives in `data/out/` and build state in `data/state/`, and run rustile through `cargo run --release`, which builds it first.
+The tasks keep inputs in `data/in/` and archives in `data/out/`, and run rustile through `cargo run --release`, which builds it first.
 
 ```sh
 mise run data:romania        # or data:monaco (small, for trying things), data:planet (~90 GB)
 mise run data:water          # the ocean
 mise run data:natural-earth  # the world at z0–5
-mise run build:romania       # Romania as MBTiles, with its state kept in data/state/romania
+mise run build:romania       # Romania as MLT PMTiles in data/out/
 mise run serve               # Martin on :3000 and the viewer on :8080
-mise run update:romania      # apply the latest Geofabrik diffs to that build
 ```
 
-`mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania-live`.
+`mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania`.
 
 | Task | What it does |
 |---|---|
@@ -308,8 +250,7 @@ mise run update:romania      # apply the latest Geofabrik diffs to that build
 | `data:water` | Download the OSM water polygons (ocean) |
 | `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
 | `build:monaco` | Build Monaco as MLT and MVT PMTiles |
-| `build:romania` | Build Romania as MBTiles, keeping its state for updates |
-| `update:romania` | Apply the latest Geofabrik diffs to that build |
+| `build:romania` | Build Romania as MLT PMTiles |
 | `build:planet` | Build the planet as MLT PMTiles |
 | `serve` | Start Martin (:3000) and the viewer (:8080) |
 | `bench:romania` | Benchmark rustile against Planetiler in Docker |
@@ -333,10 +274,10 @@ The `Dockerfile` cross-compiles static musl binaries with `cargo zigbuild` on th
 | `rustile-osm` | PBF reading, node stores, multipolygon assembly |
 | `rustile-sort` | External sort of rendered features |
 | `rustile-mlt` | MLT and MVT encoding (`mlt-core`) |
-| `rustile-archive` | PMTiles and MBTiles writing, reading and in-place updates |
+| `rustile-archive` | PMTiles and MBTiles writing and reading |
 | `rustile-sources` | Shapefile sources: water polygons, Natural Earth |
 | `rustile-shortbread` | The Shortbread profile |
-| `rustile-cli` | The `rustile` binary: build, update, inspect, diff |
+| `rustile-cli` | The `rustile` binary: build, inspect, diff |
 
 ## License
 

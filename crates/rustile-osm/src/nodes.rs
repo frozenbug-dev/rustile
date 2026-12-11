@@ -21,7 +21,7 @@ use memmap2::MmapMut;
 use rayon::prelude::*;
 use rustile_core::{WorldPoint, lon_lat_to_world};
 
-use crate::packed::{Packed, PackedWriter};
+use crate::packed::Packed;
 
 /// Node ids the dense store can hold (OSM ids are around 1.35e10 in 2026).
 const DENSE_CAPACITY: u64 = 1 << 34;
@@ -131,58 +131,6 @@ impl NodeStore {
             });
         let (ids, coords) = nodes.into_iter().unzip();
         Self::sorted(vec![NodeChunk { ids, coords }], bounds)
-    }
-
-    /// Calls `f` with each node's id and `[lon, lat]` in 1e-7 degrees, in id order. `None` for
-    /// the dense layout, which does not keep ids.
-    pub fn for_each_sorted(&self, mut f: impl FnMut(i64, [i32; 2])) -> Option<()> {
-        match &self.repr {
-            Repr::Sorted { chunks, .. } => {
-                for chunk in chunks {
-                    for (&id, &c) in chunk.ids.iter().zip(&chunk.coords) {
-                        f(id, c);
-                    }
-                }
-            }
-            Repr::Packed(packed) => packed.for_each(f),
-            Repr::Dense(_) => return None,
-        }
-        Some(())
-    }
-
-    /// Writes the nodes as a packed file at `path`, for [`crate::PackedNodes::open`]. A packed
-    /// store's own file is linked there (or copied, across file systems); a sorted store is
-    /// encoded into a new one. The dense layout does not keep ids and is refused.
-    ///
-    /// # Errors
-    /// On I/O errors, and for the dense layout.
-    pub fn save_packed(&self, path: &Path) -> io::Result<()> {
-        match &self.repr {
-            Repr::Packed(packed) => packed.save(path),
-            Repr::Sorted { chunks, .. } => {
-                let mut tmp = path.as_os_str().to_owned();
-                tmp.push(".tmp");
-                let tmp = PathBuf::from(tmp);
-                let writer = PackedWriter::create(&tmp)?;
-                for chunk in chunks {
-                    writer.append(&chunk.ids, &chunk.coords)?;
-                }
-                let packed = writer.finish()?;
-                packed.save(path)?;
-                drop(packed);
-                std::fs::remove_dir_all(&tmp)
-            }
-            Repr::Dense(_) => Err(io::Error::other(
-                "the dense node store does not keep node ids",
-            )),
-        }
-    }
-
-    /// Whether the layout keeps node ids, as [`NodeStore::for_each_sorted`] and
-    /// [`NodeStore::save_packed`] need: all but the dense one.
-    #[must_use]
-    pub fn keeps_ids(&self) -> bool {
-        !matches!(self.repr, Repr::Dense(_))
     }
 
     #[must_use]

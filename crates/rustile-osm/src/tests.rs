@@ -109,10 +109,6 @@ fn dense_and_packed_stores_match_sorted_on_monaco() {
     assert_eq!(sorted.len(), packed.len());
     assert_eq!(sorted.bounds(), dense.bounds());
     assert_eq!(sorted.bounds(), packed.bounds());
-    let (mut a, mut b) = (Vec::new(), Vec::new());
-    sorted.for_each_sorted(|id, c| a.push((id, c))).unwrap();
-    packed.for_each_sorted(|id, c| b.push((id, c))).unwrap();
-    assert!(a == b, "sorted and packed iterate differently");
     let ids = read_ways(
         &path,
         &Progress::default(),

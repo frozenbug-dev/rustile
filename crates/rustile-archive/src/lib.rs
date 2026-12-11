@@ -1,5 +1,5 @@
-//! Tile archives, `PMTiles` and `MBTiles`, chosen by the file's extension: writers, the
-//! in-place `MBTiles` update and a reader of every tile.
+//! Tile archives, `PMTiles` and `MBTiles`, chosen by the file's extension: writers and a reader
+//! of every tile.
 //!
 //! Both are written to `<path>.part` and renamed when complete, so a server watching the
 //! directory (Martin) never opens a half-written archive.
@@ -46,9 +46,9 @@ impl ArchiveInfo<'_> {
 /// The archive formats rustile writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
-    /// One file indexed for HTTP range requests; rewritten by updates.
+    /// One file indexed for HTTP range requests.
     PmTiles,
-    /// SQLite; updated in place.
+    /// SQLite, in the deduplicated layout Martin reads.
     MbTiles,
 }
 

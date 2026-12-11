@@ -19,12 +19,7 @@
 //!
 //! Segment layout (little endian): `groups: u32`, `payload bytes: u32`, then per group
 //! `[group - first group: u32, payload offset: u32, bitmap: u64, lon: i32, lat: i32]`, then the
-//! payload of varints.
-//!
-//! After the segments, in id order, comes their index (`[first: i64, last: i64, offset: u64]`
-//! each) and a trailer: `segments: u64, nodes: u64, index offset: u64`, then [`MAGIC`]. With it
-//! the file can be opened again ([`PackedNodes::open`]): the update state keeps the build's file
-//! as its node table instead of writing billions of nodes into its database.
+//! payload of varints. The segment index stays on the heap.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -37,9 +32,6 @@ use memmap2::Mmap;
 const GROUP: i64 = 64;
 const SEGMENT_HEADER: usize = 8;
 const GROUP_HEADER: usize = 24;
-/// The last bytes of a complete file; the number is the layout version.
-const MAGIC: &[u8; 8] = b"rtnodes1";
-const TRAILER: usize = 32;
 
 /// Where a segment is and which ids it covers.
 #[derive(Debug, Clone, Copy)]
@@ -136,17 +128,6 @@ impl PackedWriter {
                 w[1].first
             )));
         }
-        for s in &segments {
-            inner.file.write_all(&s.first.to_le_bytes())?;
-            inner.file.write_all(&s.last.to_le_bytes())?;
-            inner.file.write_all(&s.offset.to_le_bytes())?;
-        }
-        inner
-            .file
-            .write_all(&(segments.len() as u64).to_le_bytes())?;
-        inner.file.write_all(&(inner.count as u64).to_le_bytes())?;
-        inner.file.write_all(&inner.len.to_le_bytes())?;
-        inner.file.write_all(MAGIC)?;
         let file = inner
             .file
             .into_inner()
@@ -160,7 +141,6 @@ impl PackedWriter {
             firsts: segments.iter().map(|s| s.first).collect(),
             segments,
             count: inner.count,
-            temporary: true,
         })
     }
 }
@@ -246,8 +226,7 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
 }
 
-/// The packed store, read-only. Deletes its file when dropped, unless it was opened from an
-/// existing file.
+/// The packed store, read-only. Deletes its file when dropped.
 #[derive(Debug)]
 pub(crate) struct Packed {
     path: PathBuf,
@@ -256,66 +235,9 @@ pub(crate) struct Packed {
     /// First id of each segment, for the binary search.
     firsts: Vec<i64>,
     count: usize,
-    temporary: bool,
 }
 
 impl Packed {
-    /// Opens a complete file written by [`PackedWriter`], which stays when this is dropped.
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}: not a complete packed node file", path.display()),
-            )
-        };
-        let file = File::open(path)?;
-        // SAFETY: nothing writes the file once it is complete (see `save`).
-        let map = unsafe { Mmap::map(&file)? };
-        let len = map.len();
-        if len < TRAILER || &map[len - 8..] != MAGIC {
-            return Err(invalid());
-        }
-        let trailer = &map[len - TRAILER..];
-        let segments = u64_at(trailer, 0) as usize;
-        let count = u64_at(trailer, 8) as usize;
-        let index = u64_at(trailer, 16) as usize;
-        if index + segments * 24 != len - TRAILER {
-            return Err(invalid());
-        }
-        let segments: Vec<Segment> = map[index..len - TRAILER]
-            .as_chunks::<24>()
-            .0
-            .iter()
-            .map(|s| Segment {
-                first: u64_at(s, 0) as i64,
-                last: u64_at(s, 8) as i64,
-                offset: u64_at(s, 16),
-            })
-            .collect();
-        Ok(Self {
-            path: path.to_path_buf(),
-            map,
-            firsts: segments.iter().map(|s| s.first).collect(),
-            segments,
-            count,
-            temporary: false,
-        })
-    }
-
-    /// Makes the file also available at `path`, for [`Packed::open`]: a hard link when both are
-    /// on one file system, else a copy.
-    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let _ = std::fs::remove_file(path);
-        if std::fs::hard_link(&self.path, path).is_err() {
-            let mut part = path.as_os_str().to_owned();
-            part.push(".part");
-            std::fs::copy(&self.path, &part)?;
-            File::open(&part)?.sync_all()?;
-            std::fs::rename(&part, path)?;
-        }
-        Ok(())
-    }
-
     /// Nodes stored (repeated ids counted once per block).
     pub(crate) fn len(&self) -> usize {
         self.count
@@ -370,69 +292,11 @@ impl Packed {
         }
         Some([c[0] as i32, c[1] as i32])
     }
-
-    /// Calls `f` with each node's id and `[lon, lat]` in 1e-7 degrees, in id order.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(i64, [i32; 2])) {
-        for s in &self.segments {
-            let (headers, payload) = self.segment(s);
-            let first_group = s.first.div_euclid(GROUP);
-            for h in headers.as_chunks::<GROUP_HEADER>().0 {
-                let group = first_group + i64::from(u32_at(h, 0));
-                let mut pos = u32_at(h, 4) as usize;
-                let mut bitmap = u64_at(h, 8);
-                let mut c = [i64::from(i32_at(h, 16)), i64::from(i32_at(h, 20))];
-                let mut first = true;
-                while bitmap != 0 {
-                    let bit = i64::from(bitmap.trailing_zeros());
-                    if !first {
-                        c[0] += read_varint(payload, &mut pos);
-                        c[1] += read_varint(payload, &mut pos);
-                    }
-                    first = false;
-                    f(group * GROUP + bit, [c[0] as i32, c[1] as i32]);
-                    bitmap &= bitmap - 1;
-                }
-            }
-        }
-    }
-}
-
-/// A packed node file kept by [`crate::NodeStore::save_packed`], opened again.
-#[derive(Debug)]
-pub struct PackedNodes(Packed);
-
-impl PackedNodes {
-    /// Opens a file written by [`crate::NodeStore::save_packed`].
-    ///
-    /// # Errors
-    /// When the file cannot be read or is not a complete packed node file.
-    pub fn open(path: &Path) -> io::Result<Self> {
-        Packed::open(path).map(Self)
-    }
-
-    /// `[lon, lat]` of node `id` in 1e-7 degrees.
-    #[must_use]
-    pub fn get(&self, id: i64) -> Option<[i32; 2]> {
-        self.0.get(id)
-    }
-
-    /// Nodes stored.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.len() == 0
-    }
 }
 
 impl Drop for Packed {
     fn drop(&mut self) {
-        if self.temporary {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -509,27 +373,8 @@ mod tests {
         ] {
             assert_eq!(store.get(id), None, "node {id}");
         }
-        let mut all = Vec::new();
-        store.for_each(|id, c| all.push((id, c)));
-        let mut expected: Vec<(i64, [i32; 2])> =
-            a.iter().chain(&b).map(|&i| (i, coord(i))).collect();
-        expected.sort_unstable_by_key(|n| n.0);
-        assert_eq!(all, expected);
-        // Saved and opened again: the same nodes, and the saved file outlives both stores.
-        let saved = dir.join("saved.bin");
-        store.save(&saved).unwrap();
         drop(store);
         assert!(!dir.join("nodes.bin").exists());
-        let opened = Packed::open(&saved).unwrap();
-        assert_eq!(opened.len(), expected.len());
-        let mut all = Vec::new();
-        opened.for_each(|id, c| all.push((id, c)));
-        assert_eq!(all, expected);
-        assert_eq!(opened.get(-129), None);
-        drop(opened);
-        assert!(saved.exists());
-        std::fs::write(&saved, b"short").unwrap();
-        assert!(Packed::open(&saved).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

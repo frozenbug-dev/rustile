@@ -2,29 +2,27 @@
 //!
 //! - `tiles_shallow` maps each tile (TMS rows, as `MBTiles` requires) to a content id;
 //! - `tiles_data` holds each content once;
-//! - the `tiles` view joins them for readers that only know the flat layout;
-//! - `rustile_shared` lists the content ids used by more than one tile, so an update knows which
-//!   contents it may delete when it replaces a tile.
+//! - the `tiles` view joins them for readers that only know the flat layout.
 //!
 //! Only small tiles (up to [`DEDUP_MAX`] bytes) are deduplicated: identical tiles are the
 //! all-ocean, all-land and other fill tiles, which are small, and the hashes of every tile
 //! would take gigabytes on the planet.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use rustile_core::TileCoord;
 use twox_hash::XxHash3_128;
 
 use crate::{ArchiveInfo, generator, part_path, vector_layers};
 
 /// Tiles up to this many bytes (as stored) are deduplicated.
-pub const DEDUP_MAX: usize = 1024;
+const DEDUP_MAX: usize = 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE metadata (name TEXT NOT NULL PRIMARY KEY, value TEXT);
@@ -41,7 +39,6 @@ SELECT tiles_shallow.zoom_level, tiles_shallow.tile_column, tiles_shallow.tile_r
        tiles_data.tile_data
 FROM tiles_shallow
 JOIN tiles_data ON tiles_shallow.tile_data_id = tiles_data.tile_data_id;
-CREATE TABLE rustile_shared (tile_data_id INTEGER PRIMARY KEY);
 ";
 
 /// Writes a new `MBTiles` archive. Tiles may come in any order; each tile once.
@@ -52,8 +49,6 @@ pub struct MbTilesSink {
     gzip: bool,
     /// Content hash → id of the small tiles written so far.
     seen: HashMap<u128, i64>,
-    /// Ids used by more than one tile.
-    shared: BTreeSet<i64>,
     next_id: i64,
     buf: Vec<u8>,
 }
@@ -91,7 +86,6 @@ impl MbTilesSink {
             part,
             gzip: !info.mlt,
             seen: HashMap::new(),
-            shared: BTreeSet::new(),
             next_id: 1,
             buf: Vec::new(),
         })
@@ -106,7 +100,6 @@ impl MbTilesSink {
         let stored = stored_bytes(self.gzip, data, &mut buf)?;
         let key = (stored.len() <= DEDUP_MAX).then(|| XxHash3_128::oneshot(stored));
         let id = if let Some(&id) = key.and_then(|k| self.seen.get(&k)) {
-            self.shared.insert(id);
             id
         } else {
             let id = self.next_id;
@@ -130,14 +123,6 @@ impl MbTilesSink {
     }
 
     pub fn finish(self) -> Result<()> {
-        {
-            let mut insert = self
-                .conn
-                .prepare("INSERT INTO rustile_shared (tile_data_id) VALUES (?1)")?;
-            for id in &self.shared {
-                insert.execute([id])?;
-            }
-        }
         self.conn.execute_batch("COMMIT")?;
         self.conn
             .close()
@@ -146,81 +131,6 @@ impl MbTilesSink {
         std::fs::rename(&self.part, &self.path)
             .with_context(|| format!("renaming {}", self.part.display()))
     }
-}
-
-/// Replaces tiles of an archive [`MbTilesSink`] wrote, in one transaction: `Some(data)`
-/// (uncompressed) stores the tile, `None` removes it. Contents no other tile uses are deleted.
-/// Returns the number of tiles changed.
-pub fn update<'a>(
-    path: &Path,
-    changes: impl IntoIterator<Item = (TileCoord, Option<&'a [u8]>)>,
-) -> Result<usize> {
-    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let ours: bool = conn.query_row(
-        "SELECT COUNT(*) = 1 FROM sqlite_master WHERE type = 'table' AND name = 'rustile_shared'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !ours {
-        bail!(
-            "{}: not an MBTiles archive written by rustile",
-            path.display()
-        );
-    }
-    let format: String = conn
-        .query_row(
-            "SELECT value FROM metadata WHERE name = 'format'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or_default();
-    let gzip = format != "mlt";
-    // Keep every change in memory until the commit, so the file is only written (and the
-    // journal only exists) for the commit itself: readers that cannot see our lock, such as
-    // Martin in a Docker Desktop VM, otherwise find a half-written file and a "hot" journal.
-    conn.execute_batch("PRAGMA cache_size = -1048576")?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut changed = 0;
-    {
-        let mut old_id = tx.prepare(
-            "SELECT tile_data_id FROM tiles_shallow
-             WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
-        )?;
-        let mut delete_data = tx.prepare(
-            "DELETE FROM tiles_data WHERE tile_data_id = ?1
-             AND tile_data_id NOT IN (SELECT tile_data_id FROM rustile_shared)",
-        )?;
-        let mut insert_data = tx.prepare("INSERT INTO tiles_data (tile_data) VALUES (?1)")?;
-        let mut put_tile = tx.prepare(
-            "INSERT OR REPLACE INTO tiles_shallow (zoom_level, tile_column, tile_row, tile_data_id)
-             VALUES (?1, ?2, ?3, ?4)",
-        )?;
-        let mut delete_tile = tx.prepare(
-            "DELETE FROM tiles_shallow WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
-        )?;
-        let mut buf = Vec::new();
-        for (tile, data) in changes {
-            let at = params![tile.z, tile.x, tms_row(tile)];
-            let old: Option<i64> = old_id.query_row(at, |row| row.get(0)).optional()?;
-            if let Some(old) = old {
-                delete_data.execute([old])?;
-            }
-            if let Some(data) = data.filter(|d| !d.is_empty()) {
-                insert_data.execute([stored_bytes(gzip, data, &mut buf)?])?;
-                let id = tx.last_insert_rowid();
-                put_tile.execute(params![tile.z, tile.x, tms_row(tile), id])?;
-            } else if old.is_some() {
-                delete_tile.execute(at)?;
-            } else {
-                // Empty before and after.
-                continue;
-            }
-            changed += 1;
-        }
-    }
-    tx.commit()?;
-    Ok(changed)
 }
 
 /// `MBTiles` numbers rows from the south (TMS).
@@ -320,8 +230,8 @@ mod tests {
     }
 
     #[test]
-    fn writes_deduplicates_and_updates() {
-        let path = dir("update").join("t.mbtiles");
+    fn writes_and_deduplicates() {
+        let path = dir("dedup").join("t.mbtiles");
         let mut sink = MbTilesSink::create(&path, &info(true)).unwrap();
         let ocean = [1u8, 2, 3];
         let big = vec![7u8; DEDUP_MAX + 1];
@@ -334,37 +244,10 @@ mod tests {
 
         // Small identical tiles share one content; big ones do not.
         assert_eq!(count(&path, "tiles_data"), 3);
-        assert_eq!(count(&path, "rustile_shared"), 1);
         let got = tiles(&path);
         assert_eq!(got.len(), 4);
         assert_eq!(got[0], (1, 0, 0, ocean.to_vec()));
-        assert_eq!(got[1], (1, 0, 1, big.clone()));
-
-        // Replace a shared tile and a big one, remove one, add one.
-        let n = update(
-            &path,
-            [
-                (TileCoord::new(1, 0, 0), Some(&[9u8][..])),
-                (TileCoord::new(1, 0, 1), Some(&[8u8][..])),
-                (TileCoord::new(1, 1, 1), None),
-                (TileCoord::new(2, 3, 3), Some(&[5u8][..])),
-                (TileCoord::new(2, 0, 0), None),
-            ],
-        )
-        .unwrap();
-        assert_eq!(n, 4);
-        let got = tiles(&path);
-        assert_eq!(
-            got,
-            [
-                (1, 0, 0, vec![9]),
-                (1, 0, 1, vec![8]),
-                (1, 1, 0, ocean.to_vec()),
-                (2, 3, 3, vec![5]),
-            ]
-        );
-        // The shared ocean content stays (tile 1/1/0 still uses it); both big ones are gone.
-        assert_eq!(count(&path, "tiles_data"), 4);
+        assert_eq!(got[1], (1, 0, 1, big));
     }
 
     #[test]
@@ -378,22 +261,5 @@ mod tests {
         std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&data[..]), &mut out)
             .unwrap();
         assert_eq!(out, "tile");
-
-        update(&path, [(TileCoord::new(0, 0, 0), Some(&b"new"[..]))]).unwrap();
-        let (_, _, _, data) = tiles(&path).remove(0);
-        let mut out = String::new();
-        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&data[..]), &mut out)
-            .unwrap();
-        assert_eq!(out, "new");
-    }
-
-    #[test]
-    fn refuses_foreign_archives() {
-        let path = dir("foreign").join("t.mbtiles");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE tiles (zoom_level INTEGER)")
-            .unwrap();
-        assert!(update(&path, []).is_err());
     }
 }

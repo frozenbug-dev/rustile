@@ -24,19 +24,15 @@ use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
-use crate::state::{State, WayLoader};
 
 /// Reads `path` and renders every feature the profile emits into `store`. Returns the
 /// `[min_lon, min_lat, max_lon, max_lat]` bounds of the data.
-///
-/// With `state`, also stores the nodes, ways and kept relations there for later updates.
 pub(crate) fn read<P: Profile>(
     path: &Path,
     renderer: &Renderer<'_, P>,
     store: &FeatureStore,
     node_store: &NodeStoreKind,
     tmp_dir: &Path,
-    state: Option<&State>,
 ) -> Result<Option<[f64; 4]>> {
     let t = Instant::now();
     let progress = Progress::default();
@@ -66,50 +62,30 @@ pub(crate) fn read<P: Profile>(
         elapsed = ?t.elapsed(),
         "pass 1: nodes and relations"
     );
-    if let Some(state) = state {
-        let t = Instant::now();
-        state.write_nodes(&nodes)?;
-        state.load_relations(&relations)?;
-        info!(elapsed = ?t.elapsed(), "state: nodes and relations stored");
-    }
 
     let t = Instant::now();
     let before = store.len();
     let index = MemberIndex::new(&relations);
     let member_writer = MemberWaysWriter::create(tmp_dir)
         .with_context(|| format!("creating member way storage in {}", tmp_dir.display()))?;
-    let way_loader = state.map(WayLoader::create).transpose()?;
     let progress = Progress::default();
     let blocks = report("pass 2: ways", Unit::Bytes, &progress, || {
         read_ways(
             path,
             &progress,
-            || {
-                (
-                    store.writer(),
-                    MemberBuf::default(),
-                    way_loader.as_ref().map(WayLoader::writer),
-                )
-            },
-            |w, (out, members, loader)| {
-                // Every way, also untagged ones: a relation may take them up later.
-                if let (Some(loader), OsmGeometry::Way { refs }) = (loader, &w.geometry) {
-                    loader.put_way(w.id, refs, w.tags);
-                }
+            || (store.writer(), MemberBuf::default()),
+            |w, (out, members)| {
                 process_way(renderer, w, &nodes, &index, &relations, out, members);
             },
-            |(_, members, _)| member_writer.append(&members),
+            |(_, members)| member_writer.append(&members),
         )
     })
     .with_context(|| format!("reading ways from {}", path.display()))?;
     blocks
         .into_iter()
         .collect::<std::io::Result<()>>()
-        .context("writing member ways or storing ways")?;
+        .context("writing member ways")?;
     let members = member_writer.finish().context("mapping member ways")?;
-    if let (Some(state), Some(loader)) = (state, way_loader) {
-        state.load_ways(loader)?;
-    }
     info!(features = store.len() - before, member_ways = members.len(), elapsed = ?t.elapsed(), "pass 2: ways");
 
     let t = Instant::now();
@@ -130,7 +106,7 @@ pub(crate) fn read<P: Profile>(
     Ok(nodes.bounds())
 }
 
-pub(crate) fn is_area_relation(rel: &OsmRelation) -> bool {
+fn is_area_relation(rel: &OsmRelation) -> bool {
     matches!(rel.tag("type"), Some("multipolygon" | "boundary"))
 }
 
@@ -138,12 +114,12 @@ pub(crate) fn is_area_relation(rel: &OsmRelation) -> bool {
 ///
 /// One flat array sorted by way id (16 bytes per membership, no allocation per way): on the
 /// planet this indexes tens of millions of member ways.
-pub(crate) struct MemberIndex {
+struct MemberIndex {
     entries: Vec<(i64, u32, u32)>,
 }
 
 impl MemberIndex {
-    pub(crate) fn new(relations: &[OsmRelation]) -> Self {
+    fn new(relations: &[OsmRelation]) -> Self {
         let mut entries: Vec<(i64, u32, u32)> = relations
             .par_iter()
             .enumerate()
@@ -169,7 +145,7 @@ impl MemberIndex {
     }
 }
 
-pub(crate) fn process_node<P: Profile>(
+fn process_node<P: Profile>(
     renderer: &Renderer<'_, P>,
     node: &OsmElement<'_>,
     out: &mut Writer<'_>,
@@ -182,7 +158,7 @@ pub(crate) fn process_node<P: Profile>(
     renderer.process(&source, &geometry, out);
 }
 
-pub(crate) fn process_way<P: Profile>(
+fn process_way<P: Profile>(
     renderer: &Renderer<'_, P>,
     way: &OsmElement<'_>,
     store: &NodeStore,
@@ -239,7 +215,7 @@ pub(crate) fn process_way<P: Profile>(
     }
 }
 
-pub(crate) fn process_relation<P: Profile>(
+fn process_relation<P: Profile>(
     renderer: &Renderer<'_, P>,
     rel: &OsmRelation,
     members: &MemberWays,

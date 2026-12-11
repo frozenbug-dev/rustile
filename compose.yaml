@@ -4,9 +4,7 @@ services:
     restart: unless-stopped
     ports:
       - "3000:3000"
-    # Martin reloads an archive when its file changes, so `rustile update` on an .mbtiles file
-    # shows up without a restart. On Docker Desktop, file locks do not cross into the VM, so
-    # requests during an update's commit (~0.1 s) can fail; on one Linux host they wait instead.
+    # Martin picks up new and rebuilt archives in data/out/ without a restart.
     volumes:
       - ./data/out:/files:ro
     command: ["--webui", "enable-for-all", "/files"]

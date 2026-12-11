@@ -14,16 +14,11 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 flate2.workspace = true
-fjall.workspace = true
 libc.workspace = true
 mimalloc.workspace = true
-quick-xml.workspace = true
-pmtiles = { workspace = true, features = ["iter"] }
 rayon.workspace = true
-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-ureq.workspace = true
 rustile-core.workspace = true
 rustile-geom.workspace = true
 rustile-osm.workspace = true

@@ -53,26 +53,22 @@ run = [
 ]
 
 [tasks."build:romania"]
-description = "Build Romania as MBTiles and keep its state for `update:romania` (data/state/romania)"
+description = "Build Romania as MLT into data/out/"
 depends = ["data:romania", "data:water", "data:natural-earth"]
 run = """
 mkdir -p data/out
-cargo run --release -- build --osm data/in/romania.osm.pbf -o data/out/romania-live.mbtiles \
+cargo run --release -- build --osm data/in/romania.osm.pbf -o data/out/romania.pmtiles \
   --natural-earth data/in/natural-earth --water-polygons data/in/water-polygons-split-3857 \
-  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 --persist data/state/romania
+  --simplified-water-polygons data/in/simplified-water-polygons-split-3857
 """
 
-[tasks."update:romania"]
-description = "Apply the latest Geofabrik replication diffs to the Romania build, in place"
-run = "cargo run --release -- update --state data/state/romania --archive data/out/romania-live.mbtiles"
-
 [tasks."build:planet"]
-description = "Build the planet as MLT (needs ~300 GB temp disk; ~128 GB RAM for full speed)"
+description = "Build the planet as MLT (about 420 GB of disk at peak, 64 GB RAM: about 21 min on 16 cores)"
 depends = ["data:planet", "data:water", "data:natural-earth"]
 run = """
 mkdir -p data/out
 /usr/bin/time -v cargo run --release -- build --osm data/in/planet.osm.pbf \
-  -o data/out/planet.pmtiles --nodes dense --natural-earth data/in/natural-earth \
+  -o data/out/planet.pmtiles --natural-earth data/in/natural-earth \
   --water-polygons data/in/water-polygons-split-3857 \
   --simplified-water-polygons data/in/simplified-water-polygons-split-3857
 """

@@ -161,14 +161,8 @@ impl SpillStore {
     /// `budget` is the size of the in-memory chunk in bytes, records included (capped below
     /// 4 GiB).
     pub(crate) fn create(dir: &Path, budget: usize) -> Result<Self, Error> {
-        Self::with_threads(dir, budget, 0)
-    }
-
-    /// Like [`SpillStore::create`], sorting full chunks on `threads` threads (0: one per CPU).
-    pub(crate) fn with_threads(dir: &Path, budget: usize, threads: usize) -> Result<Self, Error> {
         std::fs::create_dir_all(dir)?;
         let sorter = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
             .thread_name(|i| format!("spill-sort-{i}"))
             .build()
             .map_err(io::Error::other)?;
@@ -499,26 +493,6 @@ impl SpillTiles {
         if self.sources[i].read(&mut self.heads[i])? {
             self.heap
                 .push(Reverse((self.heads[i].key, self.heads[i].source, i)));
-        }
-        Ok(())
-    }
-}
-
-impl SpillTiles {
-    /// Calls `f` with every record, in `(key, source)` order.
-    pub(crate) fn for_each_record<E: From<Error>>(
-        mut self,
-        mut f: impl FnMut(u64, u64, &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        while let Some(Reverse((_, _, i))) = self.heap.pop() {
-            let head = &mut self.heads[i];
-            f(head.key, head.source, &head.data)?;
-            if self.sources[i]
-                .read(head)
-                .map_err(|e| E::from(Error::from(e)))?
-            {
-                self.heap.push(Reverse((head.key, head.source, i)));
-            }
         }
         Ok(())
     }
