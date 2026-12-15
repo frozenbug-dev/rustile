@@ -198,7 +198,7 @@ fn vector_layers(info: &ArchiveInfo<'_>) -> serde_json::Value {
             serde_json::json!({
                 "id": layer.name,
                 "fields": fields,
-                "minzoom": info.min_zoom,
+                "minzoom": layer.min_zoom.clamp(info.min_zoom, info.max_zoom),
                 "maxzoom": info.max_zoom,
             })
         })

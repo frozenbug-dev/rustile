@@ -24,6 +24,7 @@ use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
+use crate::streets::{Block, Extension, NodeBlock};
 
 /// Reads `path` and renders every feature the profile emits into `store`. Returns the
 /// `[min_lon, min_lat, max_lon, max_lat]` bounds of the data.
@@ -33,6 +34,7 @@ pub(crate) fn read<P: Profile>(
     store: &FeatureStore,
     node_store: &NodeStoreKind,
     tmp_dir: &Path,
+    streets: Option<&Extension>,
 ) -> Result<Option<[f64; 4]>> {
     let t = Instant::now();
     let progress = Progress::default();
@@ -45,9 +47,14 @@ pub(crate) fn read<P: Profile>(
                 path,
                 &progress,
                 node_store,
-                || store.writer(),
-                |n, out| process_node(renderer, n, out),
-                drop,
+                || (store.writer(), NodeBlock::default()),
+                |n, (out, nodes)| {
+                    process_node(renderer, n, out);
+                    if let Some(ext) = streets {
+                        ext.node(n, nodes, out);
+                    }
+                },
+                |(_, nodes)| nodes,
                 |tags| renderer.profile.keep_relation(tags),
             )
         },
@@ -73,17 +80,20 @@ pub(crate) fn read<P: Profile>(
         read_ways(
             path,
             &progress,
-            || (store.writer(), MemberBuf::default()),
-            |w, (out, members)| {
+            || (store.writer(), MemberBuf::default(), Block::default()),
+            |w, (out, members, block)| {
+                if let Some(ext) = streets {
+                    ext.way(w, &nodes, block, out);
+                }
                 process_way(renderer, w, &nodes, &index, &relations, out, members);
             },
-            |(_, members)| member_writer.append(&members),
+            |(_, members, block)| member_writer.append(&members).map(|()| block),
         )
     })
     .with_context(|| format!("reading ways from {}", path.display()))?;
-    blocks
+    let blocks = blocks
         .into_iter()
-        .collect::<std::io::Result<()>>()
+        .collect::<std::io::Result<Vec<_>>>()
         .context("writing member ways")?;
     let members = member_writer.finish().context("mapping member ways")?;
     info!(features = store.len() - before, member_ways = members.len(), elapsed = ?t.elapsed(), "pass 2: ways");
@@ -96,13 +106,16 @@ pub(crate) fn read<P: Profile>(
         areas.par_iter().for_each_init(
             || store.writer(),
             |out, rel| {
-                process_relation(renderer, rel, &members, &nodes, out);
+                process_relation(renderer, rel, &members, &nodes, out, streets);
                 progress.add(1);
             },
         );
     });
     info!(features = store.len() - before, elapsed = ?t.elapsed(), "pass 3: relations");
 
+    if let Some(ext) = streets {
+        ext.finish(blocks, pass1.results, store);
+    }
     Ok(nodes.bounds())
 }
 
@@ -221,6 +234,7 @@ fn process_relation<P: Profile>(
     members: &MemberWays,
     nodes: &NodeStore,
     out: &mut Writer<'_>,
+    streets: Option<&Extension>,
 ) {
     let tags: Vec<(&str, &str)> = rel.tags.iter().map(|(k, v)| (&**k, &**v)).collect();
     let geometry = RelationGeometry {
@@ -229,6 +243,9 @@ fn process_relation<P: Profile>(
         nodes,
         polygons: OnceCell::new(),
     };
+    if let Some(ext) = streets {
+        ext.area(rel.id, &tags, || geometry.polygons().clone(), out);
+    }
     let source = SourceFeature {
         source: "osm",
         kind: ElementKind::Relation,
