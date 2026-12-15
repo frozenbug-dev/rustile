@@ -46,7 +46,10 @@ pub fn render_network_with_crossings(
     let mut contexts = Vec::new();
     for (i, s) in segments.iter().enumerate() {
         for (end, node) in s.nodes.into_iter().enumerate() {
-            ends.entry(node).or_default().push((i, end));
+            // Negative ids connect walking elevations without creating motor junctions.
+            if node >= 0 {
+                ends.entry(node).or_default().push((i, end));
+            }
         }
         contexts.push(Approaches {
             signals: s.signals,

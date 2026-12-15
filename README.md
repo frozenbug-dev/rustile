@@ -16,7 +16,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
-   - With `--streets`, nine more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
+   - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
 
 ## Compared to Planetiler
 
@@ -25,7 +25,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | | rustile | Planetiler |
 |---|---|---|
 | Language, runtime | Rust, one static binary | Java, JVM |
-| Schemas | Shortbread v1.0 (plus 2 extra layers, and 9 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
+| Schemas | Shortbread v1.0 (plus 2 extra layers, and 11 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
@@ -179,7 +179,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 rustile build --osm data/in/romania.osm.pbf --streets -o data/out/streets.mbtiles
 ```
 
-The same archive contains the usual Shortbread layers and nine additional layers at zoom 15, described under [Street layers](#street-layers---streets). The extension supports MLT and MVT in either archive format. Add `--min-zoom 15` to build just the detailed zoom.
+The same archive contains the usual Shortbread layers and eleven additional layers at zoom 15, described under [Street layers](#street-layers---streets). The extension supports MLT and MVT in either archive format. Add `--min-zoom 15` to build just the detailed zoom.
 
 The [Martin style](viewer/streets.json) draws only the extra layers, from a source named `streets`. [viewer/colorful-streets.json](viewer/colorful-streets.json) is a complete map: [VersaTiles colorful](https://github.com/versatiles-org/versatiles-style) for the Shortbread layers, with the detailed streets taking over from z16 (rebuild it with [viewer/colorful-streets.py](viewer/colorful-streets.py) after changing `streets.json`). Its fonts and icons load from tiles.versatiles.org. To render the example above from the repository root, run the following command and open [Basarab in Bucharest](http://127.0.0.1:3000/style/streets/static/26.06914,44.45043,18.05/800x550.png).
 
@@ -187,6 +187,8 @@ The [Martin style](viewer/streets.json) draws only the extra layers, from a sour
 docker run --rm -p 127.0.0.1:3000:3000 -v "$PWD/data/out:/data:ro" -v "$PWD/viewer:/styles:ro" \
   ghcr.io/maplibre/martin:2.1.0-full --config /styles/martin.yaml
 ```
+
+For an interactive 3D preview, see the [Grade viewer](viewer/structures/README.md). It uses the same tiles, with estimated bridge heights and tunnel entrances generated from connected roads and paths.
 
 The extension keeps the street network in memory during the build. It has been tested on Monaco and Romania. Resource use on larger extracts is still unverified.
 
@@ -243,9 +245,11 @@ Filled from Natural Earth (`--natural-earth`), so they are empty without it:
 
 ### Street layers (`--streets`)
 
-Nine layers at z15 only, added after the Shortbread layers when the build runs with `--streets`. They use a tile extent of 8192 (about 0.1 m per unit) instead of 4096, are not simplified, and road centrelines are straightened by 0.25 m before lanes are built, so edges stay straight when overzoomed to z20 and beyond. They are listed in drawing order, which is also their order in each tile. Within a layer, features are sorted by their OSM `layer`, so bridges draw above the roads they cross. Widths come from OSM tags (`width`, `width:lanes`, `lanes`, `sidewalk`, `cycleway`, `parking:*`, `busway`, ...), with defaults by road class where they are missing. [viewer/streets.json](viewer/streets.json) is a complete style for them.
+Eleven layers at z15 only, added after the Shortbread layers when the build runs with `--streets`. They use a tile extent of 8192 (about 0.1 m per unit) instead of 4096, are not simplified, and road centrelines are straightened by 0.25 m before lanes are built, so edges stay straight when overzoomed to z20 and beyond. They are listed in drawing order, which is also their order in each tile. Within a layer, features are sorted by their OSM `layer`, so bridges draw above the roads they cross. Widths come from OSM tags (`width`, `width:lanes`, `lanes`, `sidewalk`, `cycleway`, `parking:*`, `busway`, ...), with defaults by road class where they are missing. [viewer/streets.json](viewer/streets.json) is a complete style for them.
 
-Every layer except `lane_arrows` has these columns:
+Elevated surfaces, edges and markings can carry a `profile` string linking them to the samples for one span. A junction can instead carry a fixed `height` in metres shared by all adjoining cuts. Both fields are optional.
+
+Every layer except `lane_arrows`, `bridge_profiles` and `tunnel_portals` has these columns:
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -266,6 +270,8 @@ Every layer except `lane_arrows` has these columns:
 | `structure_edges` | lines | `edge` | Outer edges of bridges and tunnels, for parapets or dashed tunnel outlines. |
 | `lane_arrows` | points | — | Turn arrows on lanes with `turn:lanes`, near the end of the lane. Columns: `layer`, `structure`, `turn` (values from `sharp_left` to `sharp_right` joined with `;`, e.g. `left;through`) and `bearing` (direction of travel, degrees clockwise from north). |
 | `signals` | points | `traffic_signals` | Nodes tagged `highway=traffic_signals` or `highway=stop`. |
+| `bridge_profiles` | points | — | Elevated road, walking and cycling centre samples up to 5 m apart. Columns include OSM `layer`, estimated deck `height` above ground, slab `depth` and road `width` in metres, and `bearing` in degrees clockwise from north. The string `profile` identifies the span, `station` orders its samples from zero and `path` marks independent walking and cycling spans. These estimates are for illustration only. |
+| `tunnel_portals` | points | — | Samples of an open ramp from a tunnel mouth toward the surface. Group by `portal` (string), deduplicate by `station` (zero-based integer) and use `count` to check completeness. `run` and `depth` are the estimated length and depth in metres. `layer` is the tunnel's OSM layer. `strips` lists the cross-section left to right facing out of the tunnel, separated by vertical bars. Each entry contains comma-separated kind, width in metres and the marking on its right (`dash`, `solid` or empty). |
 
 ## Development
 

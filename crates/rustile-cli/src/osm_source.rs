@@ -24,7 +24,7 @@ use crate::progress::{Unit, report};
 use rustile_sort::{FeatureStore, Writer};
 
 use crate::pipeline::{Geometry, Renderer};
-use crate::streets::{Block, Extension, NodeBlock};
+use crate::streets::{Extension, NodeBlock};
 
 /// Reads `path` and renders every feature the profile emits into `store`. Returns the
 /// `[min_lon, min_lat, max_lon, max_lat]` bounds of the data.
@@ -34,8 +34,9 @@ pub(crate) fn read<P: Profile>(
     store: &FeatureStore,
     node_store: &NodeStoreKind,
     tmp_dir: &Path,
-    streets: Option<&Extension>,
+    streets: Option<Extension>,
 ) -> Result<Option<[f64; 4]>> {
+    let ext = streets.as_ref();
     let t = Instant::now();
     let progress = Progress::default();
     let pass1 = report(
@@ -50,7 +51,7 @@ pub(crate) fn read<P: Profile>(
                 || (store.writer(), NodeBlock::default()),
                 |n, (out, nodes)| {
                     process_node(renderer, n, out);
-                    if let Some(ext) = streets {
+                    if let Some(ext) = ext {
                         ext.node(n, nodes, out);
                     }
                 },
@@ -62,6 +63,9 @@ pub(crate) fn read<P: Profile>(
     .with_context(|| format!("reading nodes from {}", path.display()))?;
     let nodes = pass1.nodes;
     let relations = pass1.relations;
+    if let Some(ext) = ext {
+        ext.nodes_read(pass1.results);
+    }
     info!(
         nodes = nodes.len(),
         relations = relations.len(),
@@ -80,14 +84,14 @@ pub(crate) fn read<P: Profile>(
         read_ways(
             path,
             &progress,
-            || (store.writer(), MemberBuf::default(), Block::default()),
+            || (store.writer(), MemberBuf::default(), Extension::block(ext)),
             |w, (out, members, block)| {
-                if let Some(ext) = streets {
+                if let Some(ext) = ext {
                     ext.way(w, &nodes, block, out);
                 }
                 process_way(renderer, w, &nodes, &index, &relations, out, members);
             },
-            |(_, members, block)| member_writer.append(&members).map(|()| block),
+            |(_, members, block)| member_writer.append(&members).map(|()| block.finish()),
         )
     })
     .with_context(|| format!("reading ways from {}", path.display()))?;
@@ -106,17 +110,22 @@ pub(crate) fn read<P: Profile>(
         areas.par_iter().for_each_init(
             || store.writer(),
             |out, rel| {
-                process_relation(renderer, rel, &members, &nodes, out, streets);
+                process_relation(renderer, rel, &members, &nodes, out, ext);
                 progress.add(1);
             },
         );
     });
     info!(features = store.len() - before, elapsed = ?t.elapsed(), "pass 3: relations");
 
+    let bounds = nodes.bounds();
     if let Some(ext) = streets {
-        ext.finish(blocks, pass1.results, store);
+        // The street stage needs neither: free their memory and page cache first.
+        drop(areas);
+        drop(index);
+        drop((members, nodes, relations));
+        ext.finish(blocks, store)?;
     }
-    Ok(nodes.bounds())
+    Ok(bounds)
 }
 
 fn is_area_relation(rel: &OsmRelation) -> bool {

@@ -560,7 +560,6 @@ impl CrossSection {
     fn path(t: &Tags<'_>, highway: &str, oneway: Option<Direction>) -> Option<Self> {
         let kind = match highway {
             "cycleway" => CycleTrack(oneway.unwrap_or(Both)),
-            "footway" if t.get("footway") == Some("crossing") => return None,
             "path" | "bridleway"
                 if t.get("bicycle") == Some("designated")
                     && t.get("foot") != Some("designated") =>

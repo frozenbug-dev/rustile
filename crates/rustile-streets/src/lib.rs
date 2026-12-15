@@ -1,5 +1,9 @@
 //! Street strips and markings for the z15 overlay.
 
+mod bridge;
+pub use bridge::{BridgeHeights, BridgeNode, DeckSample};
+mod codec;
+pub use codec::{Decoder, Encoder};
 mod crossings;
 pub use crossings::{Crossing, Stripes};
 mod junction;
@@ -9,10 +13,12 @@ pub use network::{Network, RoadSegment, render_network, render_network_with_cros
 mod offset;
 mod section;
 mod structure;
+mod tunnel;
 pub use junction::{Arm, Junction, junction};
 pub use markings::{Approaches, Arrow, Signal};
 pub use section::{CrossSection, ParkingOrientation};
 pub use structure::{Structure, StructureKind};
+pub use tunnel::{Portal, tunnel_portals};
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +72,8 @@ pub enum MarkingKind {
 /// Street geometry in world coordinates. Parts are in cross-section order from left to right.
 #[derive(Debug)]
 pub struct StreetShapes {
+    /// Distances in metres to the junction cuts at either end.
+    pub trims: [f64; 2],
     pub surface: Vec<Polygon>,
     pub parts: Vec<Vec<Polygon>>,
     pub markings: Vec<(MarkingKind, Ring)>,
@@ -200,6 +208,7 @@ pub fn build(
             points
         });
     Some(StreetShapes {
+        trims,
         surface: frame.band(left, right),
         parts: sides
             .windows(2)

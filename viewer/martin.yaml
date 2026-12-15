@@ -11,3 +11,4 @@ styles:
 sprites:
   paths:
     - /styles/arrows
+    - /styles/patterns

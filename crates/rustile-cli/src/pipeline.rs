@@ -516,20 +516,31 @@ fn read_sources<P: Profile>(
     let header_bounds = rustile_osm::header_bounds(&config.osm)
         .with_context(|| format!("reading the header of {}", config.osm.display()))?;
     let node_store = node_store_kind(config, work)?;
-    let streets = config.streets.then(|| streets::Extension {
-        first_layer: u8::try_from(renderer.profile.layers().len()).expect("below 256 layers"),
-        coverage: config
-            .bounds
-            .or(header_bounds)
-            .map(|b| Coverage::new(b, None)),
-    });
+    let streets = if config.streets {
+        // Each of the street stage's three sorts gets half the feature sort's budget.
+        let budget = match config.store {
+            Backend::Spill { budget } => budget / 2,
+            Backend::Fjall => 1 << 30,
+        };
+        Some(streets::Extension::new(
+            u8::try_from(renderer.profile.layers().len()).expect("below 256 layers"),
+            config
+                .bounds
+                .or(header_bounds)
+                .map(|b| Coverage::new(b, None)),
+            &work.join("streets"),
+            budget,
+        )?)
+    } else {
+        None
+    };
     let node_bounds = crate::osm_source::read(
         &config.osm,
         renderer,
         store,
         &node_store,
         &work.join("osm"),
-        streets.as_ref(),
+        streets,
     )?;
     let bounds = config
         .bounds
@@ -595,7 +606,14 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         format!("exe {}", file(&std::env::current_exe()?)?),
         format!("osm {}", file(&config.osm)?),
         format!("profile {}", profile.name()),
-        format!("streets {}", config.streets),
+        format!(
+            "streets {}",
+            if config.streets {
+                "profiles-v3"
+            } else {
+                "false"
+            }
+        ),
         format!("zooms {} {}", config.min_zoom, config.max_zoom),
         format!("bounds {:?}", config.bounds),
     ];
