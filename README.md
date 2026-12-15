@@ -326,7 +326,8 @@ The `Dockerfile` cross-compiles static musl binaries with `cargo zigbuild` on th
 | `rustile-archive` | PMTiles and MBTiles writing and reading |
 | `rustile-sources` | Shapefile sources: water polygons, Natural Earth |
 | `rustile-shortbread` | The Shortbread profile |
-| `rustile-cli` | The `rustile` binary: build, inspect, diff |
+| `rustile-streets` | Lane-level street geometry for `--streets`: cross-sections, junctions, markings, crossings |
+| `rustile-cli` | The `rustile` binary: build (with the optional `--streets` stage), inspect, diff |
 
 ## License
 

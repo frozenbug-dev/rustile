@@ -28,7 +28,8 @@ Cargo workspace, edition 2024, MSRV 1.90 (`rust-version`), `publish = false` eve
 | `rustile-archive` | PMTiles and MBTiles writing and reading | `lib.rs`, `mbtiles.rs`, `read.rs` |
 | `rustile-sources` | Shapefile sources: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326) | `lib.rs` |
 | `rustile-shortbread` | The Shortbread profile | `lib.rs` (layers via the `layer!` macro, `Profile` impl, `merge` rules), `areas.rs`, `lines.rs`, `points.rs`, `tables.rs`, `natural_earth.rs`, `tests.rs` |
-| `rustile-cli` | The `rustile` binary: `build`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `merge.rs` (low-zoom merging at encode time), `inspect.rs`, `diff.rs`, `progress.rs` |
+| `rustile-streets` | Lane-level street geometry for `--streets`, in metres around a local frame | `section.rs` (cross-sections from tags), `network.rs` (roads, walkways, `render_network`), `junction.rs`, `crossings.rs`, `markings.rs` (lines, arrows, signals), `structure.rs` (bridges, tunnels, `layer`), `offset.rs`, `tests.rs` |
+| `rustile-cli` | The `rustile` binary: `build`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `streets.rs` (the `--streets` stage: collects ways and nodes, straightens, splits per tile, emits the 9 street layers), `merge.rs` (low-zoom merging at encode time), `inspect.rs`, `diff.rs`, `progress.rs` |
 
 Outside `crates/`:
 
