@@ -1,0 +1,22 @@
+{
+  "name": "@rustile/structures",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "earcut": "3.2.5",
+    "gl-matrix": "3.4.4",
+    "maplibre-gl": "6.19.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/earcut": "3.0.0",
+    "prettier": "3.10.3",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  }
+}

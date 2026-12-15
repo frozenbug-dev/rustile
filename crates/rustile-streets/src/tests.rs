@@ -491,8 +491,8 @@ fn shared_nodes_use_the_same_trim_for_stops_lanes_and_junctions() {
 
 #[test]
 fn fork_opens_one_divider_into_two_branch_edges() {
-    let trunk = road(&[("oneway", "yes"), ("lanes", "2")]);
-    let branch = road(&[("oneway", "yes"), ("lanes", "1")]);
+    let trunk = road(&[("bridge", "yes"), ("oneway", "yes"), ("lanes", "2")]);
+    let branch = road(&[("bridge", "yes"), ("oneway", "yes"), ("lanes", "1")]);
     let lines = [
         frame().line(&[[-100., 0.], [0., 0.]]),
         frame().line(&[[0., 0.], [100., 20.]]),
@@ -504,6 +504,14 @@ fn fork_opens_one_divider_into_two_branch_edges() {
         at_start: i != 0,
     });
     let result = junction(&arms).unwrap();
+    assert!(result.edges.len() >= 2);
+    for line in &result.edges {
+        for pair in line.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(|p| frame().local(p));
+            // No parapet across the incoming carriageway.
+            assert!(a[0] > 0. || (a[0] - b[0]).abs() > 0.001);
+        }
+    }
     assert_eq!(result.markings.len(), 3);
     let (kind, shared) = &result.markings[0];
     assert_eq!(*kind, MarkingKind::Lane);
@@ -909,7 +917,13 @@ fn walking_routes_have_unmarked_surfaces_with_mapped_or_default_widths() {
     close(plaza.line_offset, 4.);
     let bike = CrossSection::read(&[("highway", "path"), ("bicycle", "designated")]).unwrap();
     assert!(matches!(bike.parts[0].kind, PartKind::CycleTrack(_)));
-    assert!(CrossSection::read(&[("highway", "footway"), ("footway", "crossing")]).is_none());
+    assert_eq!(
+        CrossSection::read(&[("highway", "footway"), ("footway", "crossing")])
+            .unwrap()
+            .parts[0]
+            .kind,
+        Footway
+    );
 }
 
 #[test]
@@ -1036,4 +1050,187 @@ fn surface_is_read_and_a_junction_keeps_it_only_when_every_arm_agrees() {
         Structure::shared([&sett, &road(&[]).structure].into_iter()).surface,
         None
     );
+}
+
+#[test]
+fn encoded_inputs_decode_to_the_same_values() {
+    let section = CrossSection::read(&[
+        ("highway", "primary"),
+        ("lanes", "3"),
+        ("turn:lanes:forward", "left|through"),
+        ("bridge", "yes"),
+        ("bridge:structure", "arch"),
+        ("layer", "2"),
+        ("surface", "sett"),
+        ("sidewalk", "right"),
+        ("parking:left", "lane"),
+        ("parking:left:orientation", "diagonal"),
+        ("cycleway:right", "lane"),
+        ("busway:left", "lane"),
+    ])
+    .unwrap();
+    let signal = Signal {
+        structure: Structure::read(&[("tunnel", "yes")]),
+        point: [0.1, 0.3],
+        direction: Some(Direction::Backward),
+    };
+    let crossing = Crossing {
+        way_id: 42,
+        structure: Structure::default(),
+        line: vec![[0.25, 0.5], [0.75, 1.0 / 3.0]],
+        at: Some([0.5, 0.4]),
+    };
+    let mut buf = Vec::new();
+    let mut e = Encoder(&mut buf);
+    section.encode(&mut e);
+    signal.encode(&mut e);
+    crossing.encode(&mut e);
+    let mut d = Decoder(&buf);
+    assert_eq!(
+        format!("{:?}", CrossSection::decode(&mut d)),
+        format!("{section:?}")
+    );
+    assert_eq!(
+        format!("{:?}", Signal::decode(&mut d)),
+        format!("{signal:?}")
+    );
+    assert_eq!(
+        format!("{:?}", Crossing::decode(&mut d)),
+        format!("{crossing:?}")
+    );
+    assert_eq!(d.rest(), &[] as &[u8]);
+}
+
+#[test]
+fn bridge_samples_follow_the_road_and_return_to_grade() {
+    let line = east(100.);
+    let section = road(&[("bridge", "yes"), ("width", "10")]);
+    let road = RoadSegment {
+        nodes: [1, 2],
+        line: &line,
+        section: &section,
+        signals: &[],
+        crossings: &[],
+    };
+    let mut a = BridgeNode::default();
+    let mut b = BridgeNode::default();
+    a.connect(2, &line, &section);
+    b.connect(1, &line, &section);
+    let heights = BridgeHeights::solve(&[(1, (a, true)), (2, (b, true))].into());
+    let samples = heights.samples(&road, [0.; 2]);
+    close(samples[0].height, 0.);
+    close(samples.last().unwrap().height, 0.);
+    let middle = &samples[samples.len() / 2];
+    close(middle.height, 5.5);
+    close(middle.bearing, 90.);
+    close(middle.width, 10.);
+    close(middle.depth, 1.4);
+    for pair in samples.windows(2) {
+        assert!(
+            markings::distance(frame().local(pair[0].point), frame().local(pair[1].point)) < 5.001
+        );
+    }
+}
+
+#[test]
+fn different_deck_levels_share_the_height_at_the_trimmed_cut() {
+    let high = road(&[("bridge", "yes"), ("layer", "2")]);
+    let low = road(&[("bridge", "yes"), ("layer", "1")]);
+    let line = east(50.);
+    let mut node = BridgeNode::default();
+    node.connect(1, &line, &high);
+    node.connect(3, &line, &low);
+    let heights = BridgeHeights::solve(
+        &[
+            (1, (BridgeNode::default(), true)),
+            (2, (node, false)),
+            (3, (BridgeNode::default(), true)),
+        ]
+        .into(),
+    );
+    let samples = |nodes, section| {
+        heights.samples(
+            &RoadSegment {
+                nodes,
+                line: &line,
+                section,
+                signals: &[],
+                crossings: &[],
+            },
+            [12., 12.],
+        )
+    };
+    let first = samples([1, 2], &high);
+    let second = samples([2, 3], &low);
+    let end = first.last().unwrap();
+    close(end.height, 5.5);
+    close(end.height, second[0].height);
+    close(frame().local(end.point)[0], 38.);
+    close(frame().local(second[0].point)[0], 12.);
+    close(first[0].height, 0.);
+    close(second.last().unwrap().height, 0.);
+}
+
+#[test]
+fn portal_faces_outward_and_preserves_sidewalks_and_lanes() {
+    let approach = road(&[("sidewalk", "right"), ("lanes", "2"), ("oneway", "yes")]);
+    let tunnel = road(&[("tunnel", "yes"), ("layer", "-1")]);
+    let a = east(100.);
+    let b = frame().line(&[[100., 0.], [130., 0.]]);
+    let roads = [
+        RoadSegment {
+            nodes: [1, 2],
+            line: &a,
+            section: &approach,
+            signals: &[],
+            crossings: &[],
+        },
+        RoadSegment {
+            nodes: [2, 3],
+            line: &b,
+            section: &tunnel,
+            signals: &[],
+            crossings: &[],
+        },
+    ];
+    let portals = tunnel_portals(&roads);
+    assert_eq!(portals.len(), 1);
+    let p = &portals[0];
+    assert_eq!(p.node, 2);
+    assert_eq!(p.layer, -1);
+    assert_eq!(p.strips[0].0.kind, PartKind::Sidewalk);
+    assert_eq!(p.strips[1].1, Some(MarkingKind::Lane));
+    close(frame().local(p.points[0])[0], 100.);
+    close(frame().local(*p.points.last().unwrap())[0], 40.);
+    close(p.depth, 5.4);
+}
+
+#[test]
+fn portal_approaches_stop_at_midpoint_and_skip_forks() {
+    let roadway = road(&[]);
+    let tunnel = road(&[("tunnel", "yes")]);
+    let line = east(20.);
+    let segment = |nodes, section| RoadSegment {
+        nodes,
+        section,
+        line: &line,
+        signals: &[],
+        crossings: &[],
+    };
+    let passage = road(&[("tunnel", "building_passage"), ("layer", "-1")]);
+    assert!(tunnel_portals(&[segment([1, 2], &passage), segment([2, 3], &roadway)]).is_empty());
+    let mut roads = vec![
+        segment([1, 2], &tunnel),
+        segment([2, 3], &roadway),
+        segment([3, 4], &tunnel),
+    ];
+    let portals = tunnel_portals(&roads);
+    assert_eq!(portals.len(), 2);
+    for p in portals {
+        close(p.run, 10.);
+        close(p.depth, 1.8);
+    }
+    roads.push(segment([2, 5], &roadway));
+    roads.push(segment([3, 6], &tunnel));
+    assert!(tunnel_portals(&roads).is_empty());
 }

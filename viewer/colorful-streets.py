@@ -75,7 +75,7 @@ style = {
     "glyphs": base["glyphs"],
     "sprite": [
         {"id": "base", "url": "https://tiles.versatiles.org/assets/sprites/base"},
-        {"id": "arrows", "url": "/sprite/arrows"},
+        {"id": "streets", "url": "/sprite/arrows,patterns"},
     ],
     "sources": {
         SRC: {
@@ -139,7 +139,12 @@ for layer in base["layers"]:
             fade(s, fade_in=True)
         icon = s.get("layout", {}).get("icon-image")
         if isinstance(icon, str):
-            s["layout"] = dict(s["layout"], **{"icon-image": "arrows:" + icon})
+            s["layout"] = dict(s["layout"], **{"icon-image": "streets:" + icon})
+        pattern = s.get("paint", {}).get("fill-pattern")
+        if pattern is not None:
+            # Sprite ids get the "streets:" prefix, also inside zoom steps.
+            prefixed = json.loads(re.sub(r'"(sett-[a-z-]+)"', r'"streets:\1"', json.dumps(pattern)))
+            s["paint"] = dict(s["paint"], **{"fill-pattern": prefixed})
         s["id"] = "detail-" + sid
         layers.append(s)
     layers.append(layer)

@@ -17,8 +17,8 @@
    "url": "https://tiles.versatiles.org/assets/sprites/base"
   },
   {
-   "id": "arrows",
-   "url": "/sprite/arrows"
+   "id": "streets",
+   "url": "/sprite/arrows,patterns"
   }
  ],
  "sources": {
@@ -2384,7 +2384,7 @@
       "metal_grid",
       "wood"
      ],
-     "#6e665c",
+     "#5d6e75",
      [
       "unpaved",
       "gravel",
@@ -2403,6 +2403,109 @@
      ],
      "#8a7b63",
      "#475d66"
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-parking-lot-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "street_surfaces",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "all",
+      [
+       "!",
+       [
+        "in",
+        [
+         "coalesce",
+         [
+          "get",
+          "structure"
+         ],
+         ""
+        ],
+        [
+         "literal",
+         [
+          "bridge",
+          "tunnel"
+         ]
+        ]
+       ]
+      ],
+      [
+       "<",
+       [
+        "coalesce",
+        [
+         "get",
+         "layer"
+        ],
+        0
+       ],
+       1
+      ]
+     ],
+     [
+      "==",
+      [
+       "get",
+       "kind"
+      ],
+      "parking"
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -2701,7 +2804,7 @@
       "metal_grid",
       "wood"
      ],
-     "#6e665c",
+     "#5d6e75",
      [
       "unpaved",
       "gravel",
@@ -2720,6 +2823,109 @@
      ],
      "#8a7b63",
      "#475d66"
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-pavement-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "street_surfaces",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "all",
+      [
+       "!",
+       [
+        "in",
+        [
+         "coalesce",
+         [
+          "get",
+          "structure"
+         ],
+         ""
+        ],
+        [
+         "literal",
+         [
+          "bridge",
+          "tunnel"
+         ]
+        ]
+       ]
+      ],
+      [
+       "<",
+       [
+        "coalesce",
+        [
+         "get",
+         "layer"
+        ],
+        0
+       ],
+       1
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind"
+      ],
+      "parking"
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -2807,7 +3013,7 @@
       "metal_grid",
       "wood"
      ],
-     "#b9aea3",
+     "#b9c4c7",
      [
       "unpaved",
       "gravel",
@@ -2826,6 +3032,98 @@
      ],
      "#cbbd9f",
      "#a6b6bc"
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-walking-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "pedestrian_areas",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "!",
+      [
+       "in",
+       [
+        "coalesce",
+        [
+         "get",
+         "structure"
+        ],
+        ""
+       ],
+       [
+        "literal",
+        [
+         "bridge",
+         "tunnel"
+        ]
+       ]
+      ]
+     ],
+     [
+      "<",
+      [
+       "coalesce",
+       [
+        "get",
+        "layer"
+       ],
+       0
+      ],
+      1
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-walk",
+     19,
+     "streets:sett-walk-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -2924,7 +3222,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -2944,6 +3242,115 @@
       "#8a7b63",
       "#475d66"
      ]
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-junctions-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "intersections",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "!",
+      [
+       "in",
+       [
+        "coalesce",
+        [
+         "get",
+         "structure"
+        ],
+        ""
+       ],
+       [
+        "literal",
+        [
+         "bridge",
+         "tunnel"
+        ]
+       ]
+      ]
+     ],
+     [
+      "<",
+      [
+       "coalesce",
+       [
+        "get",
+        "layer"
+       ],
+       0
+      ],
+      1
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "sidewalk",
+        "pedestrian"
+       ]
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -3051,7 +3458,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -3098,7 +3505,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -3118,6 +3525,121 @@
       "#8a7b63",
       "#475d66"
      ]
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-strips-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "street_parts",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "!",
+      [
+       "in",
+       [
+        "coalesce",
+        [
+         "get",
+         "structure"
+        ],
+        ""
+       ],
+       [
+        "literal",
+        [
+         "bridge",
+         "tunnel"
+        ]
+       ]
+      ]
+     ],
+     [
+      "<",
+      [
+       "coalesce",
+       [
+        "get",
+        "layer"
+       ],
+       0
+      ],
+      1
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "sidewalk",
+        "footway",
+        "pedestrian",
+        "steps",
+        "path",
+        "cycle_lane",
+        "cycle_track",
+        "bus"
+       ]
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -3897,7 +4419,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:through",
+    "icon-image": "streets:through",
     "icon-size": [
      "interpolate",
      [
@@ -3982,7 +4504,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:left",
+    "icon-image": "streets:left",
     "icon-size": [
      "interpolate",
      [
@@ -4067,7 +4589,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:right",
+    "icon-image": "streets:right",
     "icon-size": [
      "interpolate",
      [
@@ -4152,7 +4674,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:slight_left",
+    "icon-image": "streets:slight_left",
     "icon-size": [
      "interpolate",
      [
@@ -4237,7 +4759,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:slight_right",
+    "icon-image": "streets:slight_right",
     "icon-size": [
      "interpolate",
      [
@@ -4322,7 +4844,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:sharp_left",
+    "icon-image": "streets:sharp_left",
     "icon-size": [
      "interpolate",
      [
@@ -4407,7 +4929,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:sharp_right",
+    "icon-image": "streets:sharp_right",
     "icon-size": [
      "interpolate",
      [
@@ -4492,7 +5014,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:merge_to_left",
+    "icon-image": "streets:merge_to_left",
     "icon-size": [
      "interpolate",
      [
@@ -4577,7 +5099,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:merge_to_right",
+    "icon-image": "streets:merge_to_right",
     "icon-size": [
      "interpolate",
      [
@@ -18306,7 +18828,7 @@
       "metal_grid",
       "wood"
      ],
-     "#6e665c",
+     "#5d6e75",
      [
       "unpaved",
       "gravel",
@@ -18325,6 +18847,124 @@
      ],
      "#8a7b63",
      "#475d66"
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-bridge-pavement-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "street_surfaces",
+   "filter": [
+    "all",
+    [
+     "all",
+     [
+      "any",
+      [
+       "==",
+       [
+        "coalesce",
+        [
+         "get",
+         "structure"
+        ],
+        ""
+       ],
+       "bridge"
+      ],
+      [
+       "all",
+       [
+        "!",
+        [
+         "in",
+         [
+          "coalesce",
+          [
+           "get",
+           "structure"
+          ],
+          ""
+         ],
+         [
+          "literal",
+          [
+           "bridge",
+           "tunnel"
+          ]
+         ]
+        ]
+       ],
+       [
+        ">=",
+        [
+         "coalesce",
+         [
+          "get",
+          "layer"
+         ],
+         0
+        ],
+        1
+       ]
+      ]
+     ],
+     [
+      "!=",
+      [
+       "get",
+       "kind"
+      ],
+      "parking"
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -18427,7 +19067,7 @@
       "metal_grid",
       "wood"
      ],
-     "#b9aea3",
+     "#b9c4c7",
      [
       "unpaved",
       "gravel",
@@ -18446,6 +19086,113 @@
      ],
      "#cbbd9f",
      "#a6b6bc"
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-bridge-walking-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "pedestrian_areas",
+   "filter": [
+    "all",
+    [
+     "any",
+     [
+      "==",
+      [
+       "coalesce",
+       [
+        "get",
+        "structure"
+       ],
+       ""
+      ],
+      "bridge"
+     ],
+     [
+      "all",
+      [
+       "!",
+       [
+        "in",
+        [
+         "coalesce",
+         [
+          "get",
+          "structure"
+         ],
+         ""
+        ],
+        [
+         "literal",
+         [
+          "bridge",
+          "tunnel"
+         ]
+        ]
+       ]
+      ],
+      [
+       ">=",
+       [
+        "coalesce",
+        [
+         "get",
+         "layer"
+        ],
+        0
+       ],
+       1
+      ]
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-walk",
+     19,
+     "streets:sett-walk-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -18559,7 +19306,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -18579,6 +19326,130 @@
       "#8a7b63",
       "#475d66"
      ]
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-bridge-junctions-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "intersections",
+   "filter": [
+    "all",
+    [
+     "any",
+     [
+      "==",
+      [
+       "coalesce",
+       [
+        "get",
+        "structure"
+       ],
+       ""
+      ],
+      "bridge"
+     ],
+     [
+      "all",
+      [
+       "!",
+       [
+        "in",
+        [
+         "coalesce",
+         [
+          "get",
+          "structure"
+         ],
+         ""
+        ],
+        [
+         "literal",
+         [
+          "bridge",
+          "tunnel"
+         ]
+        ]
+       ]
+      ],
+      [
+       ">=",
+       [
+        "coalesce",
+        [
+         "get",
+         "layer"
+        ],
+        0
+       ],
+       1
+      ]
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "sidewalk",
+        "pedestrian"
+       ]
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -18701,7 +19572,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -18748,7 +19619,7 @@
        "metal_grid",
        "wood"
       ],
-      "#6e665c",
+      "#5d6e75",
       [
        "unpaved",
        "gravel",
@@ -18768,6 +19639,136 @@
       "#8a7b63",
       "#475d66"
      ]
+    ],
+    "fill-opacity": [
+     "interpolate",
+     [
+      "linear"
+     ],
+     [
+      "zoom"
+     ],
+     0,
+     0.0,
+     15.5,
+     0.0,
+     16.5,
+     1.0
+    ]
+   },
+   "minzoom": 15.5,
+   "layout": {}
+  },
+  {
+   "id": "detail-bridge-strips-sett",
+   "type": "fill",
+   "source": "streets",
+   "source-layer": "street_parts",
+   "filter": [
+    "all",
+    [
+     "any",
+     [
+      "==",
+      [
+       "coalesce",
+       [
+        "get",
+        "structure"
+       ],
+       ""
+      ],
+      "bridge"
+     ],
+     [
+      "all",
+      [
+       "!",
+       [
+        "in",
+        [
+         "coalesce",
+         [
+          "get",
+          "structure"
+         ],
+         ""
+        ],
+        [
+         "literal",
+         [
+          "bridge",
+          "tunnel"
+         ]
+        ]
+       ]
+      ],
+      [
+       ">=",
+       [
+        "coalesce",
+        [
+         "get",
+         "layer"
+        ],
+        0
+       ],
+       1
+      ]
+     ]
+    ],
+    [
+     "in",
+     [
+      "coalesce",
+      [
+       "get",
+       "surface"
+      ],
+      ""
+     ],
+     [
+      "literal",
+      [
+       "sett",
+       "cobblestone",
+       "unhewn_cobblestone"
+      ]
+     ]
+    ],
+    [
+     "!",
+     [
+      "in",
+      [
+       "get",
+       "kind"
+      ],
+      [
+       "literal",
+       [
+        "sidewalk",
+        "footway",
+        "pedestrian",
+        "steps",
+        "path",
+        "cycle_lane",
+        "cycle_track",
+        "bus"
+       ]
+      ]
+     ]
+    ]
+   ],
+   "paint": {
+    "fill-pattern": [
+     "step",
+     [
+      "zoom"
+     ],
+     "streets:sett-road",
+     19,
+     "streets:sett-road-large"
     ],
     "fill-opacity": [
      "interpolate",
@@ -19667,7 +20668,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:through",
+    "icon-image": "streets:through",
     "icon-size": [
      "interpolate",
      [
@@ -19767,7 +20768,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:left",
+    "icon-image": "streets:left",
     "icon-size": [
      "interpolate",
      [
@@ -19867,7 +20868,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:right",
+    "icon-image": "streets:right",
     "icon-size": [
      "interpolate",
      [
@@ -19967,7 +20968,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:slight_left",
+    "icon-image": "streets:slight_left",
     "icon-size": [
      "interpolate",
      [
@@ -20067,7 +21068,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:slight_right",
+    "icon-image": "streets:slight_right",
     "icon-size": [
      "interpolate",
      [
@@ -20167,7 +21168,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:sharp_left",
+    "icon-image": "streets:sharp_left",
     "icon-size": [
      "interpolate",
      [
@@ -20267,7 +21268,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:sharp_right",
+    "icon-image": "streets:sharp_right",
     "icon-size": [
      "interpolate",
      [
@@ -20367,7 +21368,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:merge_to_left",
+    "icon-image": "streets:merge_to_left",
     "icon-size": [
      "interpolate",
      [
@@ -20467,7 +21468,7 @@
     ]
    ],
    "layout": {
-    "icon-image": "arrows:merge_to_right",
+    "icon-image": "streets:merge_to_right",
     "icon-size": [
      "interpolate",
      [

@@ -6,7 +6,7 @@
     44.45248
   ],
   "zoom": 18,
-  "sprite": "/sprite/arrows",
+  "sprite": "/sprite/arrows,patterns",
   "sources": {
     "streets": {
       "type": "vector",
@@ -103,7 +103,15 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+    },
+    {
+      "id": "parking-lot-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_surfaces",
+      "filter": ["all", ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "parking"]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "walking-edge",
@@ -135,7 +143,15 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+    },
+    {
+      "id": "pavement-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_surfaces",
+      "filter": ["all", ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!=", ["get", "kind"], "parking"]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "walking",
@@ -143,7 +159,15 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9aea3", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9c4c7", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+    },
+    {
+      "id": "walking-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "pedestrian_areas",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-walk", 19, "sett-walk-large"]}
     },
     {
       "id": "junctions",
@@ -151,7 +175,15 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+    },
+    {
+      "id": "junctions-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "intersections",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]], ["!", ["in", ["get", "kind"], ["literal", ["sidewalk", "pedestrian"]]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "strips",
@@ -159,7 +191,15 @@
       "source": "streets",
       "source-layer": "street_parts",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+    },
+    {
+      "id": "strips-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_parts",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]], ["!", ["in", ["get", "kind"], ["literal", ["sidewalk", "footway", "pedestrian", "steps", "path", "cycle_lane", "cycle_track", "bus"]]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "lane-dividers",
@@ -352,7 +392,15 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+    },
+    {
+      "id": "bridge-pavement-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_surfaces",
+      "filter": ["all", ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["!=", ["get", "kind"], "parking"]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "bridge-walking",
@@ -360,7 +408,15 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9aea3", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9c4c7", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+    },
+    {
+      "id": "bridge-walking-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "pedestrian_areas",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-walk", 19, "sett-walk-large"]}
     },
     {
       "id": "bridge-junctions",
@@ -368,7 +424,15 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+    },
+    {
+      "id": "bridge-junctions-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "intersections",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]], ["!", ["in", ["get", "kind"], ["literal", ["sidewalk", "pedestrian"]]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "bridge-strips",
@@ -376,7 +440,15 @@
       "source": "streets",
       "source-layer": "street_parts",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#5d6e75", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+    },
+    {
+      "id": "bridge-strips-sett",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_parts",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["coalesce", ["get", "surface"], ""], ["literal", ["sett", "cobblestone", "unhewn_cobblestone"]]], ["!", ["in", ["get", "kind"], ["literal", ["sidewalk", "footway", "pedestrian", "steps", "path", "cycle_lane", "cycle_track", "bus"]]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "sett-road", 19, "sett-road-large"]}
     },
     {
       "id": "bridge-lane-dividers",

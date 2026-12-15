@@ -23,7 +23,7 @@ use std::sync::{Condvar, Mutex};
 
 use rayon::slice::ParallelSliceMut;
 
-use crate::{Error, Tile, key_tile_id};
+use crate::{Error, Tile};
 
 /// Memory a writer buffers (records and bytes) before handing them to the shared chunk, at most.
 /// Smaller budgets get smaller writers: 1/32 of the budget, at least [`MIN_WRITER_BYTES`].
@@ -363,7 +363,8 @@ impl SpillStore {
         Ok(())
     }
 
-    pub(crate) fn tiles(&self) -> Result<SpillTiles, Error> {
+    /// Records in `(key, source)` order, grouped by `key >> shift`.
+    pub(crate) fn tiles(&self, shift: u32) -> Result<SpillTiles, Error> {
         if let Some(e) = self.error.lock().expect("lock poisoned").take() {
             return Err(e.into());
         }
@@ -390,6 +391,7 @@ impl SpillStore {
             heads.push(head);
         }
         Ok(SpillTiles {
+            shift,
             sources,
             heads,
             heap,
@@ -479,6 +481,7 @@ impl Source {
 }
 
 pub(crate) struct SpillTiles {
+    shift: u32,
     sources: Vec<Source>,
     heads: Vec<Head>,
     /// `(key, source, source index)` of each source's current record.
@@ -503,10 +506,10 @@ impl Iterator for SpillTiles {
 
     fn next(&mut self) -> Option<Self::Item> {
         let &Reverse((key, _, _)) = self.heap.peek()?;
-        let tile_id = key_tile_id(key);
+        let tile_id = key >> self.shift;
         let mut tile = Tile::new(tile_id);
         while let Some(&Reverse((key, _, _))) = self.heap.peek()
-            && key_tile_id(key) == tile_id
+            && key >> self.shift == tile_id
         {
             if let Err(e) = self.pop_into(&mut tile) {
                 return Some(Err(e.into()));
