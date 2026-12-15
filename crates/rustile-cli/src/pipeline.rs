@@ -18,6 +18,7 @@ use rustile_sort::{Backend, FeatureStore, Tile, Writer};
 use tracing::info;
 
 use crate::progress::{Unit, report};
+use crate::streets;
 
 /// Settings of one build.
 #[derive(Debug)]
@@ -28,6 +29,7 @@ pub(crate) struct BuildConfig {
     pub(crate) mlt_shared_dict: bool,
     pub(crate) min_zoom: u8,
     pub(crate) max_zoom: u8,
+    pub(crate) streets: bool,
     /// osmdata `water-polygons-split-3857` (directory or `.shp`), for the ocean at high zooms.
     pub(crate) water_polygons: Option<PathBuf>,
     /// osmdata `simplified-water-polygons-split-3857`, for the ocean at low zooms.
@@ -47,7 +49,7 @@ pub(crate) struct BuildConfig {
 }
 
 /// Which tiles are written: those overlapping the bounds, and every tile up to an optional zoom.
-struct Coverage {
+pub(crate) struct Coverage {
     /// `[min_x, min_y, max_x, max_y]` in normalized Web Mercator.
     world: [f64; 4],
     everywhere_until: Option<u8>,
@@ -76,7 +78,7 @@ impl Coverage {
         }
     }
 
-    fn contains(&self, tile: TileCoord) -> bool {
+    pub(crate) fn contains(&self, tile: TileCoord) -> bool {
         if self.everywhere_until.is_some_and(|z| tile.z <= z) {
             return true;
         }
@@ -123,9 +125,9 @@ const PACKED_NODES_ABOVE: u64 = 10 << 30;
 /// Simplification tolerance, buffer and minimum feature size, in tile units
 /// (1 px of a 256 px tile = 16 units at extent 4096).
 const PX: f64 = EXTENT as f64 / 256.0;
-const BUFFER: f64 = 4.0 * PX;
+pub(crate) const BUFFER: f64 = 4.0 * PX;
 const TOLERANCE: f64 = 0.1 * PX;
-const TOLERANCE_AT_MAX_ZOOM: f64 = 0.0625 * PX;
+pub(crate) const TOLERANCE_AT_MAX_ZOOM: f64 = 0.0625 * PX;
 const MIN_SIZE_PX: f64 = 1.0;
 const MIN_SIZE_PX_AT_MAX_ZOOM: f64 = 0.0625;
 
@@ -431,10 +433,15 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     let coverage = Coverage::for_build(bounds, natural_earth);
 
     let t = Instant::now();
+    let mut layers = profile.layers().to_vec();
+    if config.streets {
+        layers.extend(streets::layers());
+    }
     let mut sink = TileSink::create(
         &config.output,
         &archive_info(
-            profile,
+            profile.name(),
+            &layers,
             config.format,
             config.min_zoom,
             max_zoom,
@@ -443,8 +450,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         ),
     )
     .with_context(|| format!("creating {}", config.output.display()))?;
-    let encoder = TileEncoder::new(profile.layers(), config.format, EXTENT)
-        .with_shared_dict(config.mlt_shared_dict);
+    let encoder = TileEncoder::new(&layers, config.format).with_shared_dict(config.mlt_shared_dict);
     let progress = Progress::new(store.len());
     let (tile_count, bytes) = report("encoding", Unit::Count, &progress, || {
         encode_tiles(
@@ -472,16 +478,17 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
 }
 
 /// Archive information of a build: with Natural Earth, clients may ask for any tile.
-fn archive_info(
-    profile: &impl Profile,
+fn archive_info<'a>(
+    name: &'static str,
+    layers: &'a [rustile_core::LayerSchema],
     format: TileFormat,
     min_zoom: u8,
     max_zoom: u8,
     bounds: [f64; 4],
     natural_earth: bool,
-) -> ArchiveInfo<'_> {
+) -> ArchiveInfo<'a> {
     ArchiveInfo {
-        name: profile.name(),
+        name,
         mlt: matches!(format, TileFormat::Mlt(_)),
         min_zoom,
         max_zoom,
@@ -494,7 +501,7 @@ fn archive_info(
             f64::midpoint(bounds[0], bounds[2]),
             f64::midpoint(bounds[1], bounds[3]),
         ],
-        layers: profile.layers(),
+        layers,
     }
 }
 
@@ -509,8 +516,21 @@ fn read_sources<P: Profile>(
     let header_bounds = rustile_osm::header_bounds(&config.osm)
         .with_context(|| format!("reading the header of {}", config.osm.display()))?;
     let node_store = node_store_kind(config, work)?;
-    let node_bounds =
-        crate::osm_source::read(&config.osm, renderer, store, &node_store, &work.join("osm"))?;
+    let streets = config.streets.then(|| streets::Extension {
+        first_layer: u8::try_from(renderer.profile.layers().len()).expect("below 256 layers"),
+        coverage: config
+            .bounds
+            .or(header_bounds)
+            .map(|b| Coverage::new(b, None)),
+    });
+    let node_bounds = crate::osm_source::read(
+        &config.osm,
+        renderer,
+        store,
+        &node_store,
+        &work.join("osm"),
+        streets.as_ref(),
+    )?;
     let bounds = config
         .bounds
         .or(header_bounds)
@@ -575,6 +595,7 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         format!("exe {}", file(&std::env::current_exe()?)?),
         format!("osm {}", file(&config.osm)?),
         format!("profile {}", profile.name()),
+        format!("streets {}", config.streets),
         format!("zooms {} {}", config.min_zoom, config.max_zoom),
         format!("bounds {:?}", config.bounds),
     ];
@@ -648,6 +669,9 @@ fn validate(config: &BuildConfig) -> Result<()> {
             "--output: directory {} does not exist",
             parent.display()
         ));
+    }
+    if config.streets && config.max_zoom != streets::ZOOM {
+        problems.push(format!("--streets requires --max-zoom {}", streets::ZOOM));
     }
     if config.min_zoom > config.max_zoom {
         problems.push(format!(
@@ -885,6 +909,7 @@ mod tests {
             mlt_shared_dict: false,
             min_zoom: 0,
             max_zoom: 14,
+            streets: false,
             water_polygons: None,
             simplified_water_polygons: None,
             bounds: None,
@@ -923,5 +948,66 @@ mod tests {
         assert_eq!(layers[0], layers[1]);
         assert!(layers[0]["streets"] > 100); // merged at every zoom
         assert!(layers[0]["buildings"] > 1000);
+    }
+
+    #[test]
+    fn monaco_streets_extend_only_z15_in_both_formats() {
+        let osm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
+        if !osm.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustile-streets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = Shortbread::default();
+        let mut config = BuildConfig {
+            osm,
+            min_zoom: 14,
+            max_zoom: 15,
+            ..test_config(dir.join("base.pmtiles"))
+        };
+        build(&profile, &config).unwrap();
+        let base = crate::inspect::inspect(&config.output).unwrap().layers;
+        let checkpoint = fingerprint(&profile, &config).unwrap();
+        config.streets = true;
+        assert_ne!(checkpoint, fingerprint(&profile, &config).unwrap());
+        let mut counts = Vec::new();
+        for (name, format) in [
+            ("mlt.pmtiles", TileFormat::Mlt(MltTarget::Web)),
+            ("mvt.mbtiles", TileFormat::Mvt),
+        ] {
+            config.output = dir.join(name);
+            config.format = format;
+            build(&profile, &config).unwrap();
+            let mut combined = false;
+            crate::inspect::for_each_tile(&config.output, |coord, _, _, layers| {
+                let has = |name: &str| layers.iter().any(|l| l.name() == name);
+                if coord.z < 15 {
+                    assert!(streets::layers().iter().all(|l| !has(l.name)));
+                }
+                combined |= has("streets") && has("street_parts") && has("lane_markings");
+                Ok(())
+            })
+            .unwrap();
+            assert!(combined);
+            let mut layers = crate::inspect::inspect(&config.output).unwrap().layers;
+            counts.push(layers.clone());
+            for layer in streets::layers() {
+                assert!(
+                    layers.remove(layer.name).is_some_and(|count| count > 0),
+                    "{}",
+                    layer.name
+                );
+            }
+            assert_eq!(layers, base);
+        }
+        assert_eq!(counts[0], counts[1]);
+        config.max_zoom = 14;
+        assert!(
+            validate(&config)
+                .unwrap_err()
+                .to_string()
+                .contains("--streets")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

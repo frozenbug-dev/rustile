@@ -6,6 +6,7 @@ mod merge;
 mod osm_source;
 mod pipeline;
 mod progress;
+mod streets;
 
 use std::path::PathBuf;
 
@@ -42,8 +43,12 @@ enum Command {
         mlt_shared_dict: bool,
         #[arg(long, default_value_t = 0)]
         min_zoom: u8,
-        #[arg(long, default_value_t = 14)]
-        max_zoom: u8,
+        /// Highest zoom (14 by default, 15 with --streets).
+        #[arg(long)]
+        max_zoom: Option<u8>,
+        /// Add detailed street polygons, paths and lane markings at zoom 15.
+        #[arg(long)]
+        streets: bool,
         /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
         #[arg(long)]
         water_polygons: Option<PathBuf>,
@@ -214,6 +219,7 @@ fn main() -> anyhow::Result<()> {
             mlt_shared_dict,
             min_zoom,
             max_zoom,
+            streets,
             water_polygons,
             simplified_water_polygons,
             bounds,
@@ -232,7 +238,8 @@ fn main() -> anyhow::Result<()> {
                 format: tile_format(format, mlt_target),
                 mlt_shared_dict,
                 min_zoom,
-                max_zoom,
+                max_zoom: max_zoom.unwrap_or(if streets { streets::ZOOM } else { 14 }),
+                streets,
                 water_polygons,
                 simplified_water_polygons,
                 bounds,

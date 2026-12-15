@@ -1,0 +1,13 @@
+# Mount viewer/ at /styles and the directory containing streets.mbtiles at /data.
+web_ui: enable-for-all
+mbtiles:
+  paths:
+    - /data/streets.mbtiles
+styles:
+  paths:
+    - /styles/streets.json
+    - /styles/colorful-streets.json
+  rendering: true
+sprites:
+  paths:
+    - /styles/arrows

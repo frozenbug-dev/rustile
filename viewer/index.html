@@ -134,6 +134,8 @@
     const tj = await (await fetch(`${MARTIN}/${id}`)).json();
     map = new maplibregl.Map({
       container: 'map', style: s, hash: true,
+      // MSAA: smooths the edges of the z15 street polygons and thin lane markings.
+      canvasContextAttributes: { antialias: true },
       center: tj.center ? [tj.center[0], tj.center[1]] : [0, 0], zoom: tj.center?.[2] ?? 2,
     });
     window.viewerMap = map; // for scripts (bench/screenshots/shoot.sh) that wait for the tiles

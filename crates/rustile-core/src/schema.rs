@@ -32,6 +32,11 @@ impl ColumnDef {
 /// The name and columns of an output layer.
 #[derive(Debug, Clone, Copy)]
 pub struct LayerSchema {
+    /// Lowest zoom advertised for this layer, clamped to the archive range.
+    pub min_zoom: u8,
+    /// Coordinate resolution of the layer in its tiles. Most layers use [`crate::EXTENT`];
+    /// detailed z15 geometry needs a finer grid to stay straight when overzoomed.
+    pub extent: u32,
     pub name: &'static str,
     pub columns: &'static [ColumnDef],
 }

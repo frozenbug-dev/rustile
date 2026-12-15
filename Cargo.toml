@@ -43,8 +43,10 @@ rustile-sort = { path = "crates/rustile-sort" }
 rustile-mlt = { path = "crates/rustile-mlt" }
 rustile-archive = { path = "crates/rustile-archive" }
 rustile-shortbread = { path = "crates/rustile-shortbread" }
+rustile-streets = { path = "crates/rustile-streets" }
 rustile-sources = { path = "crates/rustile-sources" }
 
+i_overlay = "9.2.1"
 mlt-core = "0.26"
 pmtiles = { version = "0.28", default-features = false, features = ["write"] }
 fjall = "3.1.13"

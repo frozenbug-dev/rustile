@@ -16,6 +16,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
+   - With `--streets`, nine more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
 
 ## Compared to Planetiler
 
@@ -24,7 +25,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | | rustile | Planetiler |
 |---|---|---|
 | Language, runtime | Rust, one static binary | Java, JVM |
-| Schemas | Shortbread v1.0 (plus 2 extra layers) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
+| Schemas | Shortbread v1.0 (plus 2 extra layers, and 9 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
@@ -78,7 +79,7 @@ rustile does not download its inputs. You need an OSM extract, and optionally th
 curl -fLO https://download.geofabrik.de/europe/romania-latest.osm.pbf
 ```
 
-**The ocean** (optional). Without these there is no ocean. Two shapefile sets from [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html): the simplified one for z0–9 (24 MB) and the full one for z10+ (935 MB).
+**The ocean** (optional). rustile does not assemble the sea from OSM coastlines, so without these the `ocean` layer is empty from z6 up (and at every zoom without `--natural-earth`). Lakes and rivers come from OSM and are not affected. Two shapefile sets from [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html): the simplified one for z0–9 (24 MB) and the full one for z10+ (935 MB).
 
 ```sh
 for f in simplified-water-polygons-split-3857 water-polygons-split-3857; do
@@ -168,8 +169,26 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--mlt-target <TARGET>` | `web` | What the MLT encoding is tuned for: `web` (MapLibre GL JS), `native` (MapLibre Native, tessellated polygons), `min-size` (fewest raw bytes), `diffable` (small binary diffs between builds), `fast` (quickest encoding). Each is an [`mlt-core` encoder profile](https://docs.rs/mlt-core/0.26.0/mlt_core/encoder/enum.Profile.html), where the codecs each one uses are listed. Ignored for MVT. |
 | `--mlt-shared-dict` | off | Allow MLT shared string dictionaries. Needs MapLibre GL JS 6; no smaller on Shortbread. |
 | `--min-zoom <Z>` | `0` | Lowest zoom to write. |
-| `--max-zoom <Z>` | `14` | Highest zoom to write. |
+| `--max-zoom <Z>` | `14`, or `15` with `--streets` | Highest zoom to write. |
+| `--streets` | off | Add detailed street geometry to the Shortbread tiles at z15. Requires a maximum zoom of 15. |
 | `--no-merge` | off | Do not merge features at low zooms. Use it to compare feature counts with tools that do not merge. |
+
+**Detailed streets**
+
+```sh
+rustile build --osm data/in/romania.osm.pbf --streets -o data/out/streets.mbtiles
+```
+
+The same archive contains the usual Shortbread layers and nine additional layers at zoom 15, described under [Street layers](#street-layers---streets). The extension supports MLT and MVT in either archive format. Add `--min-zoom 15` to build just the detailed zoom.
+
+The [Martin style](viewer/streets.json) draws only the extra layers, from a source named `streets`. [viewer/colorful-streets.json](viewer/colorful-streets.json) is a complete map: [VersaTiles colorful](https://github.com/versatiles-org/versatiles-style) for the Shortbread layers, with the detailed streets taking over from z16 (rebuild it with [viewer/colorful-streets.py](viewer/colorful-streets.py) after changing `streets.json`). Its fonts and icons load from tiles.versatiles.org. To render the example above from the repository root, run the following command and open [Basarab in Bucharest](http://127.0.0.1:3000/style/streets/static/26.06914,44.45043,18.05/800x550.png).
+
+```sh
+docker run --rm -p 127.0.0.1:3000:3000 -v "$PWD/data/out:/data:ro" -v "$PWD/viewer:/styles:ro" \
+  ghcr.io/maplibre/martin:2.1.0-full --config /styles/martin.yaml
+```
+
+The extension keeps the street network in memory during the build. It has been tested on Monaco and Romania. Resource use on larger extracts is still unverified.
 
 **Performance**
 
@@ -213,10 +232,40 @@ Build with `--no-merge` when the reference does not merge features (Planetiler's
 
 The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
-Two of rustile's own, filled from Natural Earth (`--natural-earth`):
+### rustile's own layers
 
-- `physical_labels`: points with `kind`, `name`, `name_en`, `name_de` and `rank`, for continents, oceans, seas, bays, straits, mountain ranges, deserts and islands.
-- `bathymetry`: ocean depth bands, with `depth` from 200 to 10,000 m, at z0–8.
+Filled from Natural Earth (`--natural-earth`), so they are empty without it:
+
+| Layer | Geometry | Columns | Contents |
+|---|---|---|---|
+| `physical_labels` | points | `kind`, `name`, `name_en`, `name_de`, `rank` | Continents, oceans, seas, bays, straits, mountain ranges, deserts and islands. |
+| `bathymetry` | polygons | `depth` | Ocean depth bands at z0–8, with `depth` from 200 to 10,000 m. |
+
+### Street layers (`--streets`)
+
+Nine layers at z15 only, added after the Shortbread layers when the build runs with `--streets`. They use a tile extent of 8192 (about 0.1 m per unit) instead of 4096, are not simplified, and road centrelines are straightened by 0.25 m before lanes are built, so edges stay straight when overzoomed to z20 and beyond. They are listed in drawing order, which is also their order in each tile. Within a layer, features are sorted by their OSM `layer`, so bridges draw above the roads they cross. Widths come from OSM tags (`width`, `width:lanes`, `lanes`, `sidewalk`, `cycleway`, `parking:*`, `busway`, ...), with defaults by road class where they are missing. [viewer/streets.json](viewer/streets.json) is a complete style for them.
+
+Every layer except `lane_arrows` has these columns:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `kind` | string | What the feature is; the values per layer are below. |
+| `layer` | integer | OSM `layer`, clamped to −5..5. |
+| `structure` | string | `bridge`, `tunnel` or `covered`; absent at ground level. Roads with a negative `layer` and no `tunnel=no` or `cutting` count as tunnels. |
+| `structure_type` | string | The value of `bridge=*` or `tunnel=*` when it is not `yes`, such as `viaduct` or `building_passage`. |
+| `surface` | string | The OSM `surface` value, such as `asphalt`, `sett` or `gravel`; absent when untagged. Only on the area layers (`pedestrian_areas`, `bridge_areas`, `street_surfaces`, `intersections`, `street_parts`). Strips take their way's value, and an intersection keeps it only when every road meeting there has the same one. |
+
+| Layer | Geometry | `kind` values | Contents |
+|---|---|---|---|
+| `pedestrian_areas` | polygons | `pedestrian`, `footway`, `path`, `steps`, `sidewalk` | Pedestrian plazas (closed ways with `area=yes` or `area:highway`, and multipolygons, holes kept) and separately mapped footways, paths and sidewalks, buffered to their width with round ends so meeting paths join. Paths are clipped against carriageways at the same level. |
+| `bridge_areas` | polygons | `deck` | Bridge outlines mapped as `man_made=bridge`. |
+| `street_surfaces` | polygons | `road`, `parking` | `road`: the full cross-section of each road between junctions: carriageway, parking, cycle lanes and sidewalks. `parking`: parking lots (`amenity=parking`), except underground, multi-storey, rooftop and building ones. |
+| `intersections` | polygons | `carriageway`, `sidewalk` | Junction areas joining the road arms, with rounded corners and the sidewalk around them. |
+| `street_parts` | polygons | `driving`, `turn`, `bus`, `parking`, `cycle_lane`, `cycle_track`, `sidewalk`, `shoulder` | Single strips of a road's cross-section, also continued through intersections. |
+| `lane_markings` | lines | `center`, `lane`, `edge`, `stop`, `bus`, `cycle`, `parking`, `parking_space`, `crossing` | Painted lines: centre and lane dividers, edge lines, stop lines at signals and stop signs, bus and cycle lane borders, parking bay outlines and dividers, and the stripes of marked pedestrian crossings. Crossings come from `highway=crossing` nodes on the road (not `unmarked`, `no` or `informal`); the stripes follow a `footway=crossing` way through the node when one is mapped, and run straight across the road otherwise. |
+| `structure_edges` | lines | `edge` | Outer edges of bridges and tunnels, for parapets or dashed tunnel outlines. |
+| `lane_arrows` | points | — | Turn arrows on lanes with `turn:lanes`, near the end of the lane. Columns: `layer`, `structure`, `turn` (values from `sharp_left` to `sharp_right` joined with `;`, e.g. `left;through`) and `bearing` (direction of travel, degrees clockwise from north). |
+| `signals` | points | `traffic_signals` | Nodes tagged `highway=traffic_signals` or `highway=stop`. |
 
 ## Development
 

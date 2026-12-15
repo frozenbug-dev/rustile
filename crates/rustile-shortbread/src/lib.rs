@@ -25,6 +25,8 @@ macro_rules! layer {
             pub const ID: LayerId = LayerId($id);
             layer!(@cols 0u16, $($col,)*);
             pub const SCHEMA: LayerSchema = LayerSchema {
+                min_zoom: 0,
+                extent: rustile_core::EXTENT,
                 name: $name,
                 columns: &[$(ColumnDef::new($col_name, T::$ty)),*],
             };

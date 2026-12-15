@@ -1377,6 +1377,7 @@ dependencies = [
  "rustile-shortbread",
  "rustile-sort",
  "rustile-sources",
+ "rustile-streets",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1437,6 +1438,15 @@ dependencies = [
  "rustile-core",
  "rustile-geom",
  "shapefile",
+]
+
+[[package]]
+name = "rustile-streets"
+version = "0.1.0"
+dependencies = [
+ "i_overlay",
+ "rustile-core",
+ "rustile-geom",
 ]
 
 [[package]]

@@ -1,0 +1,1039 @@
+use super::*;
+use i_overlay::{core::fill_rule::FillRule, float::simplify::SimplifyShape};
+use rustile_core::{EXTENT, TileGeom, lon_lat_to_world};
+use rustile_geom::{RenderOptions, WorldGeom, polygons_area, render};
+
+const BACKWARD: StreetPart = StreetPart {
+    kind: PartKind::Driving(Direction::Backward),
+    width: 3.0,
+};
+const FORWARD: StreetPart = StreetPart {
+    kind: PartKind::Driving(Direction::Forward),
+    width: 3.0,
+};
+const STREET: [StreetPart; 3] = [
+    BACKWARD,
+    FORWARD,
+    StreetPart {
+        kind: PartKind::Sidewalk,
+        width: 1.5,
+    },
+];
+
+fn frame() -> Frame {
+    Frame::new(lon_lat_to_world(26.1, 44.43))
+}
+
+fn east(length: f64) -> Ring {
+    frame().line(&[[0., 0.], [length, 0.]])
+}
+
+fn local(polys: &[Polygon]) -> Vec<Polygon> {
+    let f = frame();
+    polys
+        .iter()
+        .map(|poly| {
+            poly.iter()
+                .map(|ring| ring.iter().map(|&p| f.local(p)).collect())
+                .collect()
+        })
+        .collect()
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 0.001, "{a} != {b}");
+}
+
+#[test]
+fn strips_follow_width_and_left_is_north() {
+    let shapes = build(&east(100.), &STREET, 3., false, [0., 0.]).unwrap();
+    assert_eq!(shapes.parts.len(), 3);
+    close(polygons_area(&local(&shapes.surface)), 750.);
+    for (part, (area, y)) in shapes
+        .parts
+        .iter()
+        .zip([(300., 1.5), (300., -1.5), (150., -3.75)])
+    {
+        let polygons = local(part);
+        close(polygons_area(&polygons), area);
+        let ring = &polygons[0][0];
+        assert_eq!(ring.len(), 4);
+        close(ring.iter().map(|p| p[1]).sum::<f64>() / 4., y);
+    }
+}
+
+#[test]
+fn trimmed_ends_are_square() {
+    let shapes = build(&east(100.), &STREET, 3., false, [10., 20.]).unwrap();
+    for (edge, y) in shapes.edges.iter().zip([3., -4.5]) {
+        for (&p, x) in edge.iter().zip([10., 80.]) {
+            let point = frame().local(p);
+            close(point[0], x);
+            close(point[1], y);
+        }
+    }
+    close(polygons_area(&local(&shapes.surface)), 525.);
+}
+
+#[test]
+fn short_streets_fill_the_gap_between_junctions() {
+    assert!(build(&east(0.2), &STREET, 3., false, [10., 10.]).is_none());
+    let shapes = build(&east(0.9), &STREET, 3., false, [10., 0.]).unwrap();
+    close(polygons_area(&local(&shapes.surface)), 0.495 * 7.5);
+}
+
+#[test]
+fn center_marking_only_between_opposing_lanes() {
+    let shapes = build(&east(100.), &STREET, 3., true, [0., 0.]).unwrap();
+    assert_eq!(shapes.markings.len(), 1);
+    let (kind, line) = &shapes.markings[0];
+    assert_eq!(*kind, MarkingKind::Center);
+    for &p in line {
+        close(frame().local(p)[1], 0.);
+    }
+    assert!(shapes.oneway.is_none());
+}
+
+#[test]
+fn reverse_oneway_follows_traffic_after_trimming() {
+    let shapes = build(&east(100.), &[BACKWARD; 2], 3., true, [10., 5.]).unwrap();
+    let line = shapes.oneway.unwrap();
+    close(frame().local(line[0])[0], 95.);
+    close(frame().local(line[1])[0], 10.);
+    assert_eq!(shapes.markings[0].0, MarkingKind::Lane);
+}
+
+#[test]
+fn hairpin_keeps_simple_rings() {
+    let line = frame().line(&[[0., 0.], [50., 0.], [0., 15.]]);
+    let shapes = build(&line, &STREET, 3., false, [0., 0.]).unwrap();
+    for part in shapes.parts.iter().chain([&shapes.surface]) {
+        let polygons = local(part);
+        assert!(polygons_area(&polygons) > 0.);
+        let clean = polygons.simplify_shape(FillRule::EvenOdd);
+        assert_eq!(polygons.len(), clean.len());
+        close(polygons_area(&polygons), polygons_area(&clean));
+    }
+}
+
+#[test]
+fn right_angle_has_a_filled_outer_corner_and_no_inner_overlap() {
+    let line = frame().line(&[[0., 0.], [10., 0.], [10., 0.], [10., 10.]]);
+    let shapes = build(&line, &STREET[..2], 3., true, [0., 0.]).unwrap();
+    close(polygons_area(&local(&shapes.parts[0])), 51.);
+    close(polygons_area(&local(&shapes.parts[1])), 69.);
+    close(polygons_area(&local(&shapes.surface)), 120.);
+}
+
+#[test]
+fn piata_victoriei_renders_four_lanes_at_z15() {
+    // OpenStreetMap contributors, way 22878024, Piața Victoriei, Bucharest.
+    let line = [
+        (26.086_142_5, 44.451_904_1),
+        (26.086_199_6, 44.451_930_7),
+        (26.086_242_1, 44.451_957_3),
+        (26.086_269_0, 44.451_982_0),
+        (26.086_302_9, 44.452_027_8),
+        (26.086_323_9, 44.452_073_9),
+        (26.086_340_2, 44.452_120_0),
+        (26.086_352_9, 44.452_166_4),
+        (26.086_361_0, 44.452_211_9),
+        (26.086_364_2, 44.452_244_9),
+        (26.086_365_0, 44.452_287_1),
+    ]
+    .map(|(lon, lat)| lon_lat_to_world(lon, lat));
+    let shapes = build(&line, &[FORWARD; 4], 6., true, [0., 0.]).unwrap();
+    let opts = RenderOptions {
+        extent: EXTENT,
+        buffer: 64.,
+        tolerance: 1.,
+        min_size: 0.,
+    };
+    assert_eq!(shapes.parts.len(), 4);
+    assert_eq!(shapes.markings.len(), 3);
+    for part in shapes.parts.into_iter().chain([shapes.surface]) {
+        let mut count = 0;
+        render(&WorldGeom::Polygons(part), 15, &opts, |_, geom| {
+            let TileGeom::Polygons(polygons) = geom else {
+                panic!("expected polygons")
+            };
+            count += polygons.len();
+        });
+        assert!(count > 0);
+    }
+}
+
+#[test]
+fn near_reversal_keeps_markings_on_the_road() {
+    let line = frame().line(&[[0., 0.], [10., 0.], [0., 0.01]]);
+    let shapes = build(&line, &[FORWARD; 4], 6., true, [0., 0.]).unwrap();
+    for (_, marking) in shapes.markings {
+        for p in marking {
+            let [x, y] = frame().local(p);
+            assert!((-6.0..=16.0).contains(&x) && y.abs() < 6.1);
+        }
+    }
+}
+
+#[test]
+fn repeated_nodes_and_zero_length_ways_are_skipped() {
+    assert!(build(&east(0.), &STREET, 3., false, [0., 0.]).is_none());
+    let line = frame().line(&[[0., 0.], [5., 0.], [5., 0.], [5., 10.]]);
+    let shapes = build(&line, &STREET, 3., false, [6., 1.]).unwrap();
+    close(polygons_area(&local(&shapes.surface)), 8. * 7.5);
+}
+
+fn road(tags: &[(&str, &str)]) -> CrossSection {
+    let mut tags = tags.to_vec();
+    tags.push(("highway", "residential"));
+    CrossSection::read(&tags).unwrap()
+}
+
+#[test]
+fn strips_follow_osm_side_order_and_preserve_the_travel_center() {
+    use PartKind::{CycleLane, CycleTrack, Parking, Sidewalk};
+    let section = road(&[
+        ("lanes", "2"),
+        ("sidewalk", "both"),
+        ("sidewalk:left", "separate"),
+        ("cycleway:left", "track"),
+        ("parking:both", "lane"),
+        ("cycleway:right", "lane"),
+    ]);
+    let parking = Parking(ParkingOrientation::Parallel);
+    assert_eq!(
+        section.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+        [
+            CycleTrack(Direction::Backward),
+            parking,
+            BACKWARD.kind,
+            FORWARD.kind,
+            CycleLane(Direction::Forward),
+            parking,
+            Sidewalk
+        ]
+    );
+    close(section.line_offset, 7.2);
+    let shapes = section.render(&east(23.), &Approaches::default()).unwrap();
+    assert!(shapes.markings.iter().any(|m| m.0 == MarkingKind::Cycle));
+    close(polygons_area(&local(&shapes.parts[6])), 34.5);
+    let separate = road(&[("highway", "footway"), ("footway", "sidewalk")]);
+    assert_eq!(separate.parts[0].kind, Sidewalk);
+}
+
+#[test]
+fn parking_bays_follow_the_curb_and_leave_end_margins() {
+    let section = road(&[
+        ("oneway", "yes"),
+        ("parking:lane:right", "parallel"),
+        ("parking:right:width", "2"),
+    ]);
+    let shapes = section.render(&east(23.), &Approaches::default()).unwrap();
+    assert_eq!(shapes.markings.len(), 5);
+    for (i, (kind, line)) in shapes.markings.iter().enumerate() {
+        assert_eq!(*kind, MarkingKind::ParkingSpace);
+        close(frame().local(line[0])[0], 0.5 + 5.5 * i as f64);
+        close(frame().local(line[0])[1], -1.5);
+        close(frame().local(line[1])[1], -3.5);
+    }
+    let short = section.render(&east(5.), &Approaches::default()).unwrap();
+    assert_eq!(short.markings.len(), 0);
+    let diagonal = road(&[
+        ("oneway", "yes"),
+        ("parking:right", "lane"),
+        ("parking:right:orientation", "diagonal"),
+    ]);
+    let line = &diagonal
+        .render(&east(30.), &Approaches::default())
+        .unwrap()
+        .markings[0]
+        .1;
+    close(
+        frame().local(line[1])[0] - frame().local(line[0])[0],
+        4.5 / 60_f64.to_radians().tan(),
+    );
+    close(frame().local(line[1])[1], -6.);
+}
+
+#[test]
+fn center_turn_and_contraflow() {
+    let section = road(&[
+        ("lanes", "3"),
+        ("lanes:both_ways", "1"),
+        ("turn:lanes:both_ways", "left"),
+    ]);
+    assert_eq!(section.parts[1].kind, PartKind::Turn);
+    assert_eq!(section.turns[1].as_deref(), Some("left"));
+    let shapes = section.render(&east(60.), &Approaches::default()).unwrap();
+    assert_eq!(shapes.markings.len(), 2);
+    assert!(shapes.markings.iter().all(|m| m.0 == MarkingKind::Center));
+    let bike = road(&[("oneway", "yes"), ("cycleway", "opposite_lane")]);
+    assert_eq!(bike.parts[0].kind, PartKind::CycleLane(Direction::Backward));
+    assert_eq!(bike.parts.len(), 2);
+}
+
+#[test]
+fn turn_arrows_obey_traffic_and_intersection_direction() {
+    let section = road(&[
+        ("lanes", "3"),
+        ("turn:lanes:backward", "through;left;reverse|right"),
+        ("turn:lanes:forward", "through"),
+    ]);
+    let ctx = Approaches {
+        arms: [3, 2],
+        trims: [4., 0.],
+        ..Approaches::default()
+    };
+    let shapes = section.render(&east(100.), &ctx).unwrap();
+    assert_eq!(shapes.arrows.len(), 4);
+    assert_eq!(shapes.arrows[0].turn, "right");
+    assert_eq!(shapes.arrows[2].turn, "left;through");
+    close(shapes.arrows[0].bearing, 270.);
+    close(frame().local(shapes.arrows[0].point)[0], 9.5);
+    close(frame().local(shapes.arrows[1].point)[0], 39.5);
+}
+
+#[test]
+fn signals_stop_incoming_lanes_and_clear_crossings() {
+    let section = road(&[("cycleway", "lane"), ("parking:right", "lane")]);
+    let stops = |x, dir, trims, crossings: &[Ring]| {
+        let signal = Signal {
+            structure: Structure::default(),
+            point: frame().world([x, 0.]),
+            direction: dir,
+        };
+        let ctx = Approaches {
+            arms: [2, 3],
+            trims,
+            signals: &[signal],
+            crossings,
+        };
+        section
+            .render(&east(100.), &ctx)
+            .unwrap()
+            .markings
+            .into_iter()
+            .filter(|m| m.0 == MarkingKind::Stop)
+            .map(|m| m.1.into_iter().map(|p| frame().local(p)).collect::<Ring>())
+            .collect::<Vec<_>>()
+    };
+    let both = stops(50., None, [0., 0.], &[]);
+    assert_eq!(both.len(), 2);
+    close(both[0][0][0], 49.);
+    close(both[0][0][1], 0.);
+    close(both[0][1][1], -3.);
+    close(both[1][0][0], 51.);
+    close(both[1][0][1], 3.);
+    let at_node = stops(100., None, [0., 8.], &[]);
+    assert_eq!(at_node.len(), 1);
+    close(at_node[0][0][0], 91.5);
+    let zebra = frame().line(&[[48., -5.], [48., 5.]]);
+    let before = stops(48., Some(Direction::Forward), [0., 0.], &[zebra]);
+    assert_eq!(before.len(), 1);
+    close(before[0][0][0], 45.75);
+}
+
+#[test]
+fn tapered_continuation_pairs_center_and_sidewalk_edges() {
+    let a = road(&[("lanes", "2"), ("sidewalk", "both")]);
+    let b = road(&[("lanes", "3"), ("sidewalk", "both")]);
+    let first = frame().line(&[[-50., 0.], [0., 0.]]);
+    let second = east(50.);
+    let result = junction(&[
+        Arm {
+            line: &first,
+            section: &a,
+            at_start: false,
+        },
+        Arm {
+            line: &second,
+            section: &b,
+            at_start: true,
+        },
+    ])
+    .unwrap();
+    close(result.trims[0], 6.01);
+    assert_eq!(result.strips.len(), 2);
+    assert_eq!(result.markings.len(), 1);
+    let (kind, line) = &result.markings[0];
+    assert_eq!(*kind, MarkingKind::Center);
+    assert_eq!(line.len(), 13);
+    close(frame().local(line[0])[1], 0.);
+    close(frame().local(line[12])[1], 1.5);
+}
+
+#[test]
+fn four_arms_have_rounded_sidewalk_corners_and_clear_asphalt() {
+    let section = road(&[("lanes", "2"), ("sidewalk", "both")]);
+    let lines =
+        [[50., 0.], [-50., 0.], [0., 50.], [0., -50.]].map(|end| frame().line(&[[0., 0.], end]));
+    let arms = lines.each_ref().map(|line| Arm {
+        line,
+        section: &section,
+        at_start: true,
+    });
+    let result = junction(&arms).unwrap();
+    for cut in result.trims {
+        close(cut, 9.5);
+    }
+    assert_eq!(result.markings.len(), 0);
+    assert!(polygons_area(&local(&result.sidewalk)) > 0.);
+    assert!(polygons_area(&local(&result.carriageway)) > 19. * 6. * 2. - 36.);
+}
+
+#[test]
+fn bucharest_oblique_intersection_covers_every_approach() {
+    // OSM node 1340445076 from ThroughJunctionTest.
+    let origin = lon_lat_to_world(26.098_296_7, 44.444_006_8);
+    let frame = Frame::new(origin);
+    let lines = [
+        [lon_lat_to_world(26.098_331_6, 44.443_936), origin],
+        [origin, lon_lat_to_world(26.098_122_5, 44.443_919_4)],
+        [origin, lon_lat_to_world(26.098_216_1, 44.444_166_9)],
+        [lon_lat_to_world(26.098_365, 44.444_064_5), origin],
+    ];
+    let primary = road(&[
+        ("highway", "primary"),
+        ("oneway", "yes"),
+        ("lanes", "4"),
+        ("sidewalk", "right"),
+    ]);
+    let tertiary = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let sidewalks = road(&[("oneway", "yes"), ("lanes", "2"), ("sidewalk", "both")]);
+    let sections = [&primary, &tertiary, &primary, &sidewalks];
+    let arms = [0, 1, 2, 3].map(|i| Arm {
+        line: &lines[i],
+        section: sections[i],
+        at_start: i == 1 || i == 2,
+    });
+    let result = junction(&arms).unwrap();
+    for (i, &half) in [7., 3., 7., 3.].iter().enumerate() {
+        let end = frame.local(lines[i][usize::from(arms[i].at_start)]);
+        let (p, d) = markings::sample(&[[0., 0.], end], result.trims[i] - 0.01);
+        for j in -50..=50 {
+            let probe = frame.world(markings::beside(p, d, (half - 0.2) * f64::from(j) / 50.));
+            assert!(
+                result
+                    .carriageway
+                    .iter()
+                    .any(|poly| rustile_geom::point_in_ring(probe, &poly[0])
+                        && !poly[1..]
+                            .iter()
+                            .any(|ring| rustile_geom::point_in_ring(probe, ring))),
+                "arm {i} across {j}"
+            );
+        }
+    }
+}
+
+#[test]
+fn angled_sidewalk_ends_never_reach_the_road_center() {
+    let section = road(&[
+        ("lanes", "4"),
+        ("sidewalk", "both"),
+        ("cycleway", "lane"),
+        ("parking:both", "lane"),
+    ]);
+    for y in [-4., -1., 1., 4.] {
+        let line = frame().line(&[[0., 0.], [95., y]]);
+        let shapes = section
+            .render(
+                &line,
+                &Approaches {
+                    trims: [12., 0.],
+                    ..Approaches::default()
+                },
+            )
+            .unwrap();
+        for i in [0, section.parts.len() - 1] {
+            let strip = local(&shapes.parts[i]);
+            assert_eq!(strip.len(), 1);
+            assert_eq!(strip[0][0].len(), 4);
+            for &[x, h] in &strip[0][0] {
+                let lateral = (95. * h - y * x) / 95_f64.hypot(y);
+                assert!(lateral.abs() > 9.69);
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_nodes_use_the_same_trim_for_stops_lanes_and_junctions() {
+    let section = road(&[
+        ("lanes", "2"),
+        ("turn:lanes:backward", "right"),
+        ("sidewalk", "both"),
+    ]);
+    let lines =
+        [[60., 0.], [-60., 0.], [0., 60.], [0., -60.]].map(|end| frame().line(&[[0., 0.], end]));
+    let signals = [Signal::read(lines[0][0], &[("highway", "traffic_signals")]).unwrap()];
+    let segments = [0, 1, 2, 3].map(|i| RoadSegment {
+        nodes: [if i == 3 { 2 } else { 1 }, 10 + i as i64],
+        line: &lines[i],
+        section: &section,
+        signals: &signals,
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    assert_eq!(network.junctions.len(), 1);
+    let trim = network.junctions[&1].trims[0];
+    let first = network.roads[0].as_ref().unwrap();
+    close(frame().local(first.edges[0][0])[0], trim);
+    let stop = first
+        .markings
+        .iter()
+        .find(|m| m.0 == MarkingKind::Stop)
+        .unwrap();
+    close(frame().local(stop.1[0])[0], trim + 0.5);
+    close(frame().local(first.arrows[0].point)[0], trim + 5.5);
+    assert_eq!(network.roads[3].as_ref().unwrap().arrows.len(), 0);
+}
+
+#[test]
+fn fork_opens_one_divider_into_two_branch_edges() {
+    let trunk = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let branch = road(&[("oneway", "yes"), ("lanes", "1")]);
+    let lines = [
+        frame().line(&[[-100., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [100., 20.]]),
+        frame().line(&[[0., 0.], [100., -20.]]),
+    ];
+    let arms = [0, 1, 2].map(|i| Arm {
+        line: &lines[i],
+        section: if i == 0 { &trunk } else { &branch },
+        at_start: i != 0,
+    });
+    let result = junction(&arms).unwrap();
+    assert_eq!(result.markings.len(), 3);
+    let (kind, shared) = &result.markings[0];
+    assert_eq!(*kind, MarkingKind::Lane);
+    for (kind, line) in &result.markings[1..] {
+        assert_eq!(*kind, MarkingKind::Edge);
+        close(
+            frame().local(line[0])[0],
+            frame().local(*shared.last().unwrap())[0],
+        );
+        close(frame().local(line[0])[1], 0.);
+    }
+}
+
+#[test]
+fn busways_reuse_counted_lanes_or_add_an_outer_lane() {
+    use Direction::{Backward, Forward};
+    use PartKind::Bus;
+    let counted = road(&[
+        ("lanes", "3"),
+        ("oneway", "yes"),
+        ("busway", "lane"),
+        ("turn:lanes", "left|through|right"),
+    ]);
+    assert_eq!(counted.parts.len(), 3);
+    assert_eq!(counted.parts[2].kind, Bus(Forward));
+    assert_eq!(counted.turns[2].as_deref(), Some("right"));
+    let shapes = counted.render(&east(80.), &Approaches::default()).unwrap();
+    assert_eq!(shapes.markings[1].0, MarkingKind::Bus);
+    let additional = road(&[("busway:both", "lane")]);
+    assert_eq!(
+        additional.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+        [Bus(Backward), BACKWARD.kind, FORWARD.kind, Bus(Forward)]
+    );
+    let contra = road(&[("oneway", "yes"), ("busway", "opposite_lane")]);
+    assert_eq!(contra.parts[0].kind, Bus(Backward));
+    assert_eq!(contra.parts[1].kind, FORWARD.kind);
+}
+
+#[test]
+fn per_lane_bus_tags_do_not_duplicate_busways() {
+    use PartKind::Bus;
+    let section = road(&[
+        ("lanes", "4"),
+        ("bus:lanes:forward", "|designated"),
+        ("psv:lanes:backward", "|designated"),
+        ("busway:both", "lane"),
+    ]);
+    assert_eq!(section.parts.len(), 4);
+    assert_eq!(section.parts[0].kind, Bus(Direction::Backward));
+    assert_eq!(section.parts[3].kind, Bus(Direction::Forward));
+    let dedicated = road(&[("highway", "busway"), ("oneway", "yes")]);
+    assert_eq!(dedicated.parts[0].kind, Bus(Direction::Forward));
+}
+
+#[test]
+fn unmarked_and_cycle_only_crossings_do_not_get_stripes() {
+    for tag in [
+        ("crossing", "no"),
+        ("crossing", "informal"),
+        ("crossing", "unmarked"),
+        ("crossing:markings", "no"),
+        ("highway", "cycleway"),
+    ] {
+        assert!(Crossing::read(1, &east(10.), &[("footway", "crossing"), tag]).is_none());
+    }
+}
+
+#[test]
+fn crossings_stop_at_curbs_and_extend_from_a_midway_node() {
+    let section = road(&[("sidewalk", "both"), ("cycleway", "track")]);
+    let line = east(100.);
+    let segments = [RoadSegment {
+        nodes: [1, 2],
+        line: &line,
+        section: &section,
+        signals: &[],
+        crossings: &[],
+    }];
+    let crossings = [
+        (50., -8., 8.),
+        (50., -8., 0.),
+        (100., -8., 0.),
+        (50., 20., 30.),
+        (50., 0., 8.),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (x, a, b))| {
+        Crossing::read(
+            i as i64,
+            &frame().line(&[[x, a], [x, b]]),
+            &[("footway", "crossing")],
+        )
+        .unwrap()
+    })
+    .collect::<Vec<_>>();
+    let result = render_network_with_crossings(&segments, &crossings);
+    assert_eq!(result.crossings.len(), 4);
+    for (stripe, (id, length)) in result
+        .crossings
+        .iter()
+        .zip([(0, 6.), (1, 6.), (2, 3.), (4, 6.)])
+    {
+        assert_eq!(stripe.way_id, id);
+        assert_eq!(stripe.lines.len(), 1);
+        close(line_length(&stripe.lines[0]) * frame().scale, length);
+    }
+}
+
+#[test]
+fn stripes_leave_islands_clear_and_move_stop_lines_back() {
+    let section = road(&[("lanes", "2"), ("oneway", "yes"), ("busway", "lane")]);
+    let lines = [0., 10.].map(|y| frame().line(&[[0., y], [100., y]]));
+    let signals = [Signal {
+        structure: Structure::default(),
+        point: frame().world([48., 0.]),
+        direction: None,
+    }];
+    let segments = [0, 1].map(|i| RoadSegment {
+        nodes: [i as i64, i as i64 + 2],
+        line: &lines[i],
+        section: &section,
+        signals: &signals,
+        crossings: &[],
+    });
+    let crossing = Crossing {
+        structure: Structure::default(),
+        way_id: 7,
+        line: frame().line(&[[48., -9.], [48., 19.]]),
+        at: None,
+    };
+    // A crossing node only stripes the carriageway it sits on, not the one across the island.
+    let node = Crossing {
+        at: Some(frame().world([48., 10.])),
+        ..crossing.clone()
+    };
+    let network = render_network_with_crossings(&segments, &[crossing, node]);
+    assert_eq!(network.crossings[0].lines.len(), 2);
+    for line in &network.crossings[0].lines {
+        close(line_length(line) * frame().scale, 6.);
+    }
+    assert_eq!(network.crossings[1].lines.len(), 1);
+    close(
+        frame().local(network.crossings[1].lines[0][0])[1].round(),
+        7.,
+    );
+    let bar = network.roads[0]
+        .as_ref()
+        .unwrap()
+        .markings
+        .iter()
+        .find(|m| m.0 == MarkingKind::Stop)
+        .unwrap();
+    close(frame().local(bar.1[0])[0], 45.75);
+    close(line_length(&bar.1) * frame().scale, 6.);
+}
+
+#[test]
+fn zebra_stripes_use_the_final_junction_footprint() {
+    let section = road(&[("lanes", "2"), ("sidewalk", "both")]);
+    let line = east(50.);
+    let segments = [RoadSegment {
+        nodes: [1, 2],
+        line: &line,
+        section: &section,
+        signals: &[],
+        crossings: &[],
+    }];
+    let ctx = Approaches {
+        trims: [10., 0.],
+        ..Approaches::default()
+    };
+    let crossing = Crossing {
+        structure: Structure::default(),
+        way_id: 8,
+        line: frame().line(&[[5., -8.], [5., 8.]]),
+        at: None,
+    };
+    let mut junctions = std::collections::BTreeMap::new();
+    assert!(
+        crossing
+            .clip(&segments, std::slice::from_ref(&ctx), &junctions)
+            .is_none()
+    );
+    let ring = frame().line(&[[0., -2.], [10., -2.], [10., 2.], [0., 2.]]);
+    junctions.insert(
+        1,
+        Junction {
+            carriageway: vec![vec![ring]],
+            ..Junction::default()
+        },
+    );
+    let stripes = crossing.clip(&segments, &[ctx], &junctions).unwrap();
+    assert_eq!(stripes.lines.len(), 1);
+    close(line_length(&stripes.lines[0]) * frame().scale, 4.);
+}
+
+#[test]
+fn titulescu_driveways_keep_a_connection_to_the_main_road() {
+    // OSM ways 828356534 and 1178769394 meet Șoseaua Nicolae Titulescu
+    // just 4.4 m apart. There is too little room for both rounded corners.
+    let main = road(&[
+        ("highway", "primary"),
+        ("lanes", "2"),
+        ("oneway", "yes"),
+        ("width", "9"),
+        ("sidewalk", "right"),
+    ]);
+    let service = road(&[("highway", "service")]);
+    let west = lon_lat_to_world(26.083_423_2, 44.452_253_5);
+    let east = lon_lat_to_world(26.083_478_8, 44.452_255_5);
+    let lines = [
+        vec![lon_lat_to_world(26.083_640_6, 44.452_261_3), east],
+        vec![east, west],
+        vec![west, lon_lat_to_world(26.083_133_5, 44.452_249_6)],
+        vec![
+            lon_lat_to_world(26.082_880_5, 44.452_63),
+            lon_lat_to_world(26.083_243, 44.452_379_9),
+            lon_lat_to_world(26.083_315_7, 44.452_328_9),
+            west,
+        ],
+        vec![
+            east,
+            lon_lat_to_world(26.083_375_4, 44.452_327_6),
+            lon_lat_to_world(26.083_331_6, 44.452_358_5),
+            lon_lat_to_world(26.082_873_8, 44.452_680_7),
+        ],
+    ];
+    let nodes = [[1, 2], [2, 3], [3, 4], [5, 3], [2, 6]];
+    let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+        nodes: nodes[i],
+        line: &lines[i],
+        section: if i < 3 { &main } else { &service },
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    assert!(network.junctions.contains_key(&3));
+    assert!(!network.junctions.contains_key(&2));
+    // Both the driveway and its neighbours must reach the rejected junction.
+    for (i, at_start, widths) in [
+        (0, false, [4.5, 6.5]),
+        (1, true, [4.5, 6.5]),
+        (4, true, [1.375, 1.375]),
+    ] {
+        let edges = &network.roads[i].as_ref().unwrap().edges;
+        for (edge, width) in edges.iter().zip(widths) {
+            let p = if at_start {
+                edge[0]
+            } else {
+                *edge.last().unwrap()
+            };
+            let [x, y] = Frame::new(east).local(p);
+            close(x.hypot(y), width);
+        }
+    }
+}
+
+#[test]
+fn structures_follow_osm_overrides_and_shared_arm_tags() {
+    use StructureKind::{Bridge, Covered, Ground, Tunnel};
+    let viaduct = road(&[("bridge", "viaduct"), ("layer", "7")]).structure;
+    assert_eq!(viaduct.kind, Bridge);
+    assert_eq!(viaduct.subtype.as_deref(), Some("viaduct"));
+    assert_eq!(viaduct.layer, 5);
+    let bridge = road(&[("bridge", "yes")]).structure;
+    assert_eq!(bridge.level(), 1);
+    let shared = Structure::shared([&bridge, &viaduct].into_iter());
+    assert_eq!(shared.kind, Bridge);
+    assert_eq!(shared.layer, 5);
+    assert_eq!(shared.subtype, None);
+    assert_eq!(
+        Structure::shared([&bridge, &Structure::default()].into_iter()).kind,
+        Ground
+    );
+    for (tag, kind) in [
+        (("bridge", "no"), Tunnel),
+        (("tunnel", "no"), Ground),
+        (("cutting", "yes"), Ground),
+        (("covered", "yes"), Covered),
+        (("tunnel", "building_passage"), Tunnel),
+    ] {
+        let s = road(&[("layer", "-9"), tag]).structure;
+        assert_eq!(s.kind, kind);
+        assert_eq!(s.layer, -5);
+    }
+}
+
+#[test]
+fn surface_signals_and_crossings_only_mark_the_surface_road() {
+    let sections = [
+        road(&[("bridge", "yes")]),
+        road(&[]),
+        road(&[("tunnel", "yes")]),
+    ];
+    let line = east(100.);
+    let signals =
+        [Signal::read(frame().world([48., 0.]), &[("highway", "traffic_signals")]).unwrap()];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        nodes: [i as i64, i as i64 + 3],
+        line: &line,
+        section: &sections[i],
+        signals: &signals,
+        crossings: &[],
+    });
+    let crossing = Crossing::read(
+        1,
+        &frame().line(&[[48., -10.], [48., 10.]]),
+        &[("footway", "crossing")],
+    )
+    .unwrap();
+    let network = render_network_with_crossings(&segments, &[crossing]);
+    assert!(network.junctions.is_empty());
+    assert_eq!(network.crossings.len(), 1);
+    assert_eq!(network.crossings[0].structure.kind, StructureKind::Ground);
+    for (i, street) in network.roads.into_iter().enumerate() {
+        assert_eq!(
+            street
+                .unwrap()
+                .markings
+                .iter()
+                .any(|m| m.0 == MarkingKind::Stop),
+            i == 1
+        );
+    }
+}
+
+#[test]
+fn separate_sidewalk_is_cut_at_the_curb_but_passes_under_a_bridge() {
+    let sidewalk = CrossSection::read(&[("highway", "footway"), ("footway", "sidewalk")]).unwrap();
+    let sections = [road(&[]), road(&[("bridge", "yes")]), sidewalk];
+    let lines = [
+        frame().line(&[[0., 0.], [60., 0.]]),
+        frame().line(&[[0., 10.], [60., 10.]]),
+        frame().line(&[[30., -20.], [30., 20.]]),
+        frame().line(&[[10., 0.], [50., 0.]]),
+        frame().line(&[[10., 3.], [50., 3.]]),
+    ];
+    let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+        nodes: [i as i64, i as i64 + 5],
+        line: &lines[i],
+        section: &sections[i.min(2)],
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    let path = network.roads[2].as_ref().unwrap();
+    assert_eq!(path.surface, path.parts[0]);
+    assert_eq!(path.surface.len(), 2);
+    // Two half caps of the 16-sided round ends, radius 1 m, stick out of the band.
+    let cap = 8. * (PI / 8.).sin();
+    close(polygons_area(&local(&path.surface)), 2. * (40. - 6.) + cap);
+    assert_eq!(path.edges.len(), 4);
+    assert!(network.roads[3].is_none());
+    let parallel = network.roads[4].as_ref().unwrap();
+    // At each end only the quarter of the round cap beyond the band and the curb is new.
+    close(polygons_area(&local(&parallel.surface)), 40. + cap / 2.);
+}
+
+#[test]
+fn junction_clips_an_independent_sidewalk_without_removing_the_crossing() {
+    let street = road(&[]);
+    let sidewalk = CrossSection::read(&[("highway", "footway"), ("footway", "sidewalk")]).unwrap();
+    let lines = [[60., 0.], [-60., 0.], [0., 60.], [0., -60.], [1., 1.]]
+        .map(|end| frame().line(&[[0., 0.], end]));
+    let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+        nodes: [if i == 4 { 2 } else { 1 }, i as i64 + 10],
+        line: &lines[i],
+        section: if i == 4 { &sidewalk } else { &street },
+        signals: &[],
+        crossings: &[],
+    });
+    let crossing = Crossing::read(
+        1,
+        &frame().line(&[[10., -9.], [10., 9.]]),
+        &[("footway", "crossing")],
+    )
+    .unwrap();
+    let network = render_network_with_crossings(&segments, &[crossing]);
+    assert!(network.roads[4].is_none());
+    assert_eq!(network.crossings.len(), 1);
+    assert_eq!(network.junctions.len(), 1);
+}
+
+#[test]
+fn walking_routes_have_unmarked_surfaces_with_mapped_or_default_widths() {
+    use PartKind::{Footway, Path, Pedestrian, Steps};
+    for (highway, kind, width) in [
+        ("footway", Footway, 2.),
+        ("pedestrian", Pedestrian, 5.),
+        ("path", Path, 1.5),
+        ("bridleway", Path, 1.5),
+        ("steps", Steps, 2.),
+    ] {
+        let section = CrossSection::read(&[("highway", highway)]).unwrap();
+        assert_eq!(section.parts[0].kind, kind);
+        assert!(kind.is_pedestrian());
+        let shapes = section.render(&east(20.), &Approaches::default()).unwrap();
+        assert!(shapes.markings.is_empty() && shapes.arrows.is_empty());
+        close(polygons_area(&local(&shapes.surface)), width * 20.);
+    }
+    let plaza = CrossSection::read(&[("highway", "pedestrian"), ("width", "8 m")]).unwrap();
+    close(plaza.line_offset, 4.);
+    let bike = CrossSection::read(&[("highway", "path"), ("bicycle", "designated")]).unwrap();
+    assert!(matches!(bike.parts[0].kind, PartKind::CycleTrack(_)));
+    assert!(CrossSection::read(&[("highway", "footway"), ("footway", "crossing")]).is_none());
+}
+
+#[test]
+fn walking_areas_require_polygon_tags_and_exclude_indoor_spaces() {
+    let area = PartKind::pedestrian_area;
+    let plaza = [("highway", "pedestrian"), ("area", "yes")];
+    assert_eq!(area(&plaza), Some(PartKind::Pedestrian));
+    assert!(CrossSection::read(&plaza).is_none());
+    assert_eq!(
+        area(&[("area:highway", "footway"), ("footway", "sidewalk")]),
+        Some(PartKind::Sidewalk)
+    );
+    assert_eq!(
+        area(&[("highway", "pedestrian"), ("type", "multipolygon")]),
+        Some(PartKind::Pedestrian)
+    );
+    assert_eq!(area(&[("highway", "footway")]), None);
+    assert_eq!(
+        area(&[("area:highway", "pedestrian"), ("indoor", "yes")]),
+        None
+    );
+    assert_eq!(area(&[("area:highway", "footway"), ("area", "no")]), None);
+    assert_eq!(
+        area(&[("area:highway", "footway"), ("footway", "crossing")]),
+        None
+    );
+}
+
+#[test]
+fn footways_meeting_at_a_right_angle_leave_no_gap() {
+    let footway = CrossSection::read(&[("highway", "footway")]).unwrap();
+    let lines = [
+        frame().line(&[[0., 0.], [20., 0.]]),
+        frame().line(&[[20., 0.], [20., 20.]]),
+    ];
+    let segments = [0, 1].map(|i| RoadSegment {
+        nodes: [-2 * i as i64 - 1, -2 * i as i64 - 2],
+        line: &lines[i],
+        section: &footway,
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    let corner = frame().world([20.6, -0.6]);
+    let covered = network.roads.iter().flatten().any(|r| {
+        r.surface.iter().any(|poly| {
+            let ring = &poly[0];
+            let mut inside = false;
+            for (a, b) in ring.iter().zip(ring.iter().skip(1)) {
+                if (a[1] > corner[1]) != (b[1] > corner[1])
+                    && corner[0] < a[0] + (corner[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        })
+    });
+    assert!(covered, "the outside corner of the bend is a gap");
+}
+
+#[test]
+fn width_lanes_sets_each_lane_in_osm_lane_order() {
+    let travel = |tags: &[(&str, &str)]| {
+        CrossSection::read(tags)
+            .unwrap()
+            .parts
+            .iter()
+            .filter(|p| p.kind.travel())
+            .map(|p| p.width)
+            .collect::<Vec<_>>()
+    };
+    // One-way: left to right in the direction of travel; an empty value keeps the default.
+    assert_eq!(
+        travel(&[
+            ("highway", "primary"),
+            ("oneway", "yes"),
+            ("lanes", "3"),
+            ("width:lanes", "3.75||2.75 m"),
+        ]),
+        [3.75, 3.5, 2.75]
+    );
+    // Two-way: backward lanes are listed from their own driver's left, so they come out
+    // reversed in way order. A centre turn lane takes `width:lanes:both_ways`, and a whole
+    // road `width` no longer rescales lanes that have their own widths.
+    assert_eq!(
+        travel(&[
+            ("highway", "secondary"),
+            ("lanes:backward", "2"),
+            ("lanes:both_ways", "1"),
+            ("lanes:forward", "1"),
+            ("width:lanes:backward", "3.5|3"),
+            ("width:lanes:both_ways", "2.5"),
+            ("width:lanes:forward", "3.2"),
+            ("width", "30"),
+        ]),
+        [3., 3.5, 2.5, 3.2]
+    );
+    // A plain `width:lanes` on a two-way road covers all lanes in way order.
+    assert_eq!(
+        travel(&[
+            ("highway", "primary"),
+            ("lanes", "2"),
+            ("width:lanes", "3.75|")
+        ]),
+        [3.75, 3.5]
+    );
+}
+
+#[test]
+fn surface_is_read_and_a_junction_keeps_it_only_when_every_arm_agrees() {
+    let sett = road(&[("surface", "sett")]).structure;
+    assert_eq!(sett.surface.as_deref(), Some("sett"));
+    let path = CrossSection::read(&[("highway", "footway"), ("surface", "gravel")]).unwrap();
+    assert_eq!(path.structure.surface.as_deref(), Some("gravel"));
+    let same = Structure::shared([&sett, &sett.clone()].into_iter());
+    assert_eq!(same.surface.as_deref(), Some("sett"));
+    let asphalt = road(&[("surface", "asphalt")]).structure;
+    assert_eq!(
+        Structure::shared([&sett, &asphalt].into_iter()).surface,
+        None
+    );
+    assert_eq!(
+        Structure::shared([&sett, &road(&[]).structure].into_iter()).surface,
+        None
+    );
+}

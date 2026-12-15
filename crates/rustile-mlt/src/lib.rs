@@ -48,17 +48,15 @@ pub enum TileFormat {
 pub struct TileEncoder<'s> {
     layers: &'s [LayerSchema],
     format: TileFormat,
-    extent: u32,
     shared_dict: bool,
 }
 
 impl<'s> TileEncoder<'s> {
     #[must_use]
-    pub fn new(layers: &'s [LayerSchema], format: TileFormat, extent: u32) -> Self {
+    pub fn new(layers: &'s [LayerSchema], format: TileFormat) -> Self {
         Self {
             layers,
             format,
-            extent,
             shared_dict: false,
         }
     }
@@ -79,7 +77,7 @@ impl<'s> TileEncoder<'s> {
         let mut mvt = MvtTileBuilder::new();
         for group in features.chunk_by(|a, b| a.layer == b.layer) {
             let schema = &self.layers[usize::from(group[0].layer.0)];
-            let writer = self.write_layer(schema, group)?;
+            let writer = Self::write_layer(schema, group)?;
             match self.format {
                 TileFormat::Mlt(target) => {
                     out.extend(writer.encode(target.config().with_shared_dict(self.shared_dict))?);
@@ -94,11 +92,10 @@ impl<'s> TileEncoder<'s> {
     }
 
     fn write_layer<'a>(
-        &self,
         schema: &'a LayerSchema,
         features: &'a [RenderedFeature],
     ) -> Result<LayerWriter<'a>, MltError> {
-        let mut writer = LayerWriter::new(schema.name, self.extent)?;
+        let mut writer = LayerWriter::new(schema.name, schema.extent)?;
 
         // Only columns used in this tile become MLT columns.
         let mut used = vec![false; schema.columns.len()];
@@ -197,6 +194,8 @@ mod tests {
 
     const LAYERS: &[LayerSchema] = &[
         LayerSchema {
+            min_zoom: 0,
+            extent: 4096,
             name: "pois",
             columns: &[
                 ColumnDef::new("name", ColumnType::Str),
@@ -204,6 +203,8 @@ mod tests {
             ],
         },
         LayerSchema {
+            min_zoom: 0,
+            extent: 4096,
             name: "land",
             columns: &[ColumnDef::new("kind", ColumnType::Str)],
         },
@@ -241,16 +242,14 @@ mod tests {
             TileFormat::Mlt(MltTarget::Fast),
             TileFormat::Mvt,
         ] {
-            let bytes = TileEncoder::new(LAYERS, format, 4096)
-                .encode(&features)
-                .unwrap();
+            let bytes = TileEncoder::new(LAYERS, format).encode(&features).unwrap();
             assert_ne!(bytes.len(), 0, "{format:?}");
         }
     }
 
     #[test]
     fn mlt_output_decodes() {
-        let bytes = TileEncoder::new(LAYERS, TileFormat::Mlt(MltTarget::Web), 4096)
+        let bytes = TileEncoder::new(LAYERS, TileFormat::Mlt(MltTarget::Web))
             .encode(&features())
             .unwrap();
         let layers = mlt_core::Parser::default().parse_layers(&bytes).unwrap();
