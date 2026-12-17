@@ -1,5 +1,11 @@
-import type { Map as StreetMap } from 'maplibre-gl'
-import { Mesh, type Frame, type Point, colors } from './mesh'
+import { MAX_SECTIONS } from '../core/types'
+import { frameOf } from '../geometry/polyline'
+import { material, colors } from '../materials'
+import type { Frame, Point, Vertex } from '../core/types'
+import { Mesh } from '../geometry/mesh'
+import type { Features } from '../sources/features'
+
+import { GAUGE } from './trackGeometry'
 
 type Strip = { kind: string; width: number; mark: string }
 type Approach = {
@@ -9,16 +15,15 @@ type Approach = {
   depth: number
   strips: Strip[]
 }
-type Vertex = [number, number, number]
-export function portals(map: StreetMap, frame: Frame) {
+export function portals(features: Features, frame: Frame) {
   const groups = new Map<string, Approach>()
-  for (const f of map.querySourceFeatures('streets', { sourceLayer: 'tunnel_portals' })) {
+  for (const f of features('tunnel_portals')) {
     if (f.geometry.type !== 'Point') continue
     const { portal, station, count, run, depth, strips } = f.properties
     if (
       !Number.isInteger(count) ||
       count < 2 ||
-      count > 21 ||
+      count > MAX_SECTIONS ||
       !(run > 0 && depth > 0) ||
       typeof strips !== 'string'
     )
@@ -63,10 +68,8 @@ export function entrance(
   const sections = points.map(([x, y], i) => {
     const a = points[Math.max(0, i - 1)],
       b = points[Math.min(points.length - 1, i + 1)]
-    const dx = b[0] - a[0],
-      dy = b[1] - a[1],
-      len = Math.hypot(dx, dy) || 1
-    return { x, y, u: dy / len, v: -dx / len }
+    const { nx, ny } = frameOf(a, b)
+    return { x, y, u: nx, v: ny }
   })
   const cuts = new Float32Array(sections.flatMap(({ x, y, u, v }) => [x, y, u, v]))
   const floor = (d: number) => -depth * (1 - Math.min(1, Math.max(0, d / run))) ** 1.45
@@ -110,30 +113,38 @@ export function entrance(
       const tramway = kind === 'tramway'
       const track = kind === 'track'
       const color = sidewalk
-        ? 0xa6b6bc
+        ? material.sidewalk
         : track
-          ? 0x8b8d88
+          ? material.ballast
           : tramway
-            ? 0x66757a
-            : (colors[kind] ?? 0x475d66)
+            ? material.tramBed
+            : (colors[kind] ?? material.asphalt)
       face(a, b, left, right, color, sidewalk ? 0.08 : 0)
       if (tramway) {
         // Grooved rails in a paved bed, as trams have on the surface and on bridges.
         const c = left + width / 2
         for (const s of [-1, 1]) {
-          face(a, b, c + s * 0.7175 - 0.045, c + s * 0.7175 + 0.045, 0xc9d0d3, 0.04)
-          face(a, b, c + s * 0.6575 - 0.015, c + s * 0.6575 + 0.015, 0x2b363c, 0.045)
+          face(a, b, c + s * (GAUGE / 2) - 0.045, c + s * (GAUGE / 2) + 0.045, material.steel, 0.04)
+          face(
+            a,
+            b,
+            c + s * (GAUGE / 2 - 0.06) - 0.015,
+            c + s * (GAUGE / 2 - 0.06) + 0.015,
+            material.groove,
+            0.045,
+          )
         }
       }
       if (track) {
         // Standard gauge on sleepers, lit like the floor so it darkens into the bore.
         const c = left + width / 2
         for (let d = Math.ceil(a / 0.65) * 0.65; d < b; d += 0.65)
-          face(d, Math.min(b, d + 0.24), c - 1.3, c + 1.3, 0x6b5e52, 0.1)
-        for (const s of [-1, 1]) face(a, b, c + s * 0.7175 - 0.04, c + s * 0.7175 + 0.04, 0xc9d0d3, 0.2)
+          face(d, Math.min(b, d + 0.24), c - 1.3, c + 1.3, material.sleeper, 0.1)
+        for (const s of [-1, 1])
+          face(a, b, c + s * (GAUGE / 2) - 0.04, c + s * (GAUGE / 2) + 0.04, material.steel, 0.2)
       }
       if (mark) {
-        const paint = 0xfffdf1
+        const paint = material.paint
         if (mark === 'dash') {
           for (let d = Math.floor(a / 5) * 5; d < b; d += 5)
             if (d + 2.25 > a)
