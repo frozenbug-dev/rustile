@@ -1,20 +1,21 @@
+import type { Point } from '../src/core/types'
 import { expect, test } from '@playwright/test'
-import { railPortals, surface, tracks } from '../src/renderer/rails'
-import { entrance } from '../src/renderer/portal'
-import { Mesh, type Frame, type Point } from '../src/renderer/mesh'
-import type { profiles } from '../src/renderer/deck'
-import type { Map as StreetMap } from 'maplibre-gl'
+import { railPortals, surface, tracks } from '../src/structures/rails'
+import { entrance } from '../src/structures/tunnels'
+import { Mesh, stride } from '../src/geometry/mesh'
+import { pieces } from '../src/sources/tracks'
+import { frame } from './frame'
+import { profiles } from '../src/sources/profiles'
 
 type Line = { kind: string; bridge?: boolean; tunnel?: boolean; path: Point[] }
-const frame = { point: (p: Point) => p } as Frame
-function mapOf(lines: Line[]) {
+function tracksOf(lines: Line[]) {
   const features = lines.map(({ kind, bridge, tunnel, path }) => ({
     properties: { kind, bridge, tunnel },
-    geometry: { type: 'LineString', coordinates: path },
+    geometry: { type: 'LineString' as const, coordinates: path },
   }))
-  return { querySourceFeatures: () => features } as unknown as StreetMap
+  return pieces(() => features, frame)
 }
-const heights = (mesh: Mesh) => mesh.data.filter((_, i) => i % 7 === 2)
+const heights = (mesh: Mesh) => mesh.data.filter((_, i) => i % stride === 2)
 
 test('tram ramps follow the surface track across tile copies and share road ramps', () => {
   // The surface track is split by a tile edge, with both copies overlapping in the buffer.
@@ -59,7 +60,7 @@ test('tram ramps follow the surface track across tile copies and share road ramp
       ],
     },
   ]
-  const [ramp, ...rest] = railPortals(mapOf(lines), frame, [])
+  const [ramp, ...rest] = railPortals(tracksOf(lines), frame, [])
   expect(rest).toHaveLength(0)
   // 5.6 m deep at 7% gives an 80 m ramp, longer than the first copy.
   expect(ramp.cuts).toHaveLength(15 * 4)
@@ -68,8 +69,8 @@ test('tram ramps follow the surface track across tile copies and share road ramp
   expect(Math.min(...heights(ramp.mesh))).toBeCloseTo(-5.6)
 
   // The surface track is drawn at grade except where the ramp draws its own rails.
-  const all = surface(mapOf(lines), new Mesh(frame), [])
-  const outside = surface(mapOf(lines), new Mesh(frame), [ramp])
+  const all = surface(tracksOf(lines), new Mesh(frame), [])
+  const outside = surface(tracksOf(lines), new Mesh(frame), [ramp])
   expect(outside).toBeGreaterThan(0)
   expect(outside).toBeLessThan(all - 30)
 
@@ -87,7 +88,7 @@ test('tram ramps follow the surface track across tile copies and share road ramp
     },
   )
   const before = road.mesh.data.length
-  expect(railPortals(mapOf(lines), frame, [road])).toHaveLength(0)
+  expect(railPortals(tracksOf(lines), frame, [road])).toHaveLength(0)
   expect(road.mesh.data.length).toBeGreaterThan(before)
 })
 
@@ -116,10 +117,10 @@ test('rail bridges get their own deck rising from the abutments', () => {
       ],
     },
   ]
-  const none = { deckAt: () => undefined } as unknown as ReturnType<typeof profiles>
+  const none = profiles(() => [], frame)
   const mesh = new Mesh(frame),
     shade = new Mesh(frame)
-  const { decks, samples } = tracks(mapOf(lines), mesh, shade, none)
+  const { decks, samples } = tracks(tracksOf(lines), mesh, shade, none)
   expect(decks).toBe(1)
   expect(mesh.data.every(Number.isFinite)).toBe(true)
   const z = heights(mesh)

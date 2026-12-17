@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test'
-import { profiles } from '../src/renderer/deck'
-import type { Frame, Point } from '../src/renderer/mesh'
-import type { Map as StreetMap } from 'maplibre-gl'
+import { profiles } from '../src/sources/profiles'
+import { frame } from './frame'
 
 test('adjacent ramps and walking spans keep their own grades across tile buffers', () => {
   const point = (profile: string, station: number, height: number, path = false) => ({
@@ -15,7 +14,7 @@ test('adjacent ramps and walking spans keep their own grades across tile buffers
       bearing: 90,
       depth: path ? 0.45 : 1.2,
     },
-    geometry: { type: 'Point', coordinates: [station * 5, path ? 1 : 0] },
+    geometry: { type: 'Point' as const, coordinates: [station * 5, path ? 1 : 0] },
   })
   const features = [
     point('up', 1, 5),
@@ -26,8 +25,8 @@ test('adjacent ramps and walking spans keep their own grades across tile buffers
     point('stairs', 0, 0, true),
     point('stairs', 1, 2, true),
   ]
-  const map = { querySourceFeatures: () => features } as unknown as StreetMap
-  const result = profiles(map, { point: (p: Point) => p } as Frame)
+  const read = () => features
+  const result = profiles(read, frame)
   expect(result.spanAt('up', [2.5, 1])?.height).toBe(4.5)
   expect(result.spanAt('down', [2.5, 1])?.height).toBe(2.5)
   expect(result.spanAt('stairs', [2.5, 1])?.height).toBe(1)

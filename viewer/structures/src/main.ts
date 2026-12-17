@@ -1,15 +1,10 @@
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
-import {
-  setWorkerUrl,
-  Map as StreetMap,
-  NavigationControl,
-  Popup,
-  type StyleSpecification,
-} from 'maplibre-gl'
+import { setWorkerUrl, Map as StreetMap, NavigationControl, Popup } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import './style.css'
 import { sites } from './sites'
-import { attach } from './renderer'
+import { attach } from './index'
+import { loadStyle } from './app/style'
 
 setWorkerUrl(workerUrl)
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
@@ -69,45 +64,11 @@ async function load(reset = false) {
   el('error').hidden = true
   status('Loading streets…')
   try {
-    const get = async (path: string) => {
-      const response = await fetch(server + path)
-      if (!response.ok) throw Error(response.statusText)
-      return response.json()
-    }
-    const [catalog, metadata, style] = (await Promise.all([
-      get('/catalog'),
-      get('/' + encodeURIComponent(source)),
-      get('/style/' + styleName),
-    ])) as [
-      { tiles: Record<string, { content_type: string }> },
-      { vector_layers?: { id: string }[] },
-      StyleSpecification,
-    ]
+    const { style, detail, hasPortals } = await loadStyle(server, source, styleName)
     if (token !== request) return
-    const detail = metadata.vector_layers?.some((l) => l.id === 'street_surfaces')
     if (!detail && styleName === 'streets') {
       theme.value = 'colorful-streets'
       return load(reset)
-    }
-    const mlt = catalog.tiles[source]?.content_type === 'application/vnd.maplibre-tile'
-    style.sources.streets = {
-      type: 'vector',
-      url: server + '/' + encodeURIComponent(source),
-      encoding: mlt ? 'mlt' : 'mvt',
-      attribution: '© OpenStreetMap contributors',
-    }
-    if (detail) {
-      style.layers = style.layers.filter(
-        (l) => !/^(label-address-|symbol-transit-|poi-|label-street-)/.test(l.id),
-      )
-    } else {
-      // The combined style fades centerlines out when detailed streets take over.
-      style.layers = style.layers.filter((l) => !l.id.startsWith('detail-'))
-      for (const layer of style.layers) {
-        if (layer.type !== 'line' || layer.maxzoom !== 16.5) continue
-        delete layer.maxzoom
-        if (layer.paint) delete layer.paint['line-opacity']
-      }
     }
     const prev =
       map && !reset
@@ -142,12 +103,7 @@ async function load(reset = false) {
         status('Standard tiles · missing --streets')
         return
       }
-      renderer = attach(
-        current,
-        styleName === 'streets' ? '' : 'detail-',
-        metadata.vector_layers?.some((l) => l.id === 'tunnel_portals') ?? false,
-        status,
-      )
+      renderer = attach(current, styleName === 'streets' ? '' : 'detail-', hasPortals, status)
       renderer.setEnabled(enabled)
     })
     current.on('click', (e) => {

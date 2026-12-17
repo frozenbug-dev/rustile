@@ -34,6 +34,29 @@ Tram and rail lines come from the Shortbread `streets` layer (`rail`, `light_rai
 
 The ramps are illustrative. Building passages keep their surface geometry. Branching entrances, approaches shorter than 4 m and incomplete sample groups are skipped. Older archives without `tunnel_portals` keep the flat tunnel style. Rebuild with `--streets` to enable the entrances.
 
+## Reuse the layer
+
+Import `attach` from `src/index.ts` in a Vite app. Call it once the MapLibre style has loaded with a vector source named `streets`. Pass an empty prefix for the streets style or `detail-` for the combined style. Set `hasPortals` from the archive’s `tunnel_portals` layer metadata.
+
+```ts
+import { attach } from './src/index'
+
+const structures = attach(map, 'detail-', hasPortals, (text) => {
+  statusElement.textContent = text
+})
+structures.setEnabled(true)
+```
+
+Call `structures.dispose()` before replacing the style or removing the map. This restores the original visibility and filters, removes event listeners and releases GPU resources.
+
+## Renderer layout
+
+- `app/style.ts` loads Martin metadata and prepares the demo style. The controls and URL state live in `main.ts`.
+- `maplibre/` converts coordinates to local metres, manages flat layers and schedules scene rebuilds when tiles settle.
+- `scene.ts` reads each requested source layer once per rebuild through `sources/`. All rail builders share the same projected tracks. It batches clipped openings first, then shadows and solid geometry.
+- `structures/` builds decks, piers, railways and tunnels from local geometry. Shared mesh operations live in `geometry/` and surface colors live in `materials.ts`. These modules can run in tests without a map or GPU.
+- `rendering/webgl.ts` compiles the GLSL files in `rendering/shaders/`, binds the vertex layout and uniforms, and uploads a new buffer when the scene changes.
+
 ## Verify
 
 ```sh
