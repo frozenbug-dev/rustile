@@ -1,5 +1,9 @@
 //! Street strips and markings for the z15 overlay.
 
+mod bridge;
+pub use bridge::{BridgeHeights, BridgeNode, DeckSample};
+mod codec;
+pub use codec::{Decoder, Encoder};
 mod crossings;
 pub use crossings::{Crossing, Stripes};
 mod junction;
@@ -7,12 +11,16 @@ mod markings;
 mod network;
 pub use network::{Network, RoadSegment, render_network, render_network_with_crossings};
 mod offset;
+mod parking;
+pub use parking::round_parking_lot;
 mod section;
 mod structure;
+mod tunnel;
 pub use junction::{Arm, Junction, junction};
 pub use markings::{Approaches, Arrow, Signal};
 pub use section::{CrossSection, ParkingOrientation};
 pub use structure::{Structure, StructureKind};
+pub use tunnel::{Portal, tunnel_portals};
 #[cfg(test)]
 mod tests;
 
@@ -56,16 +64,21 @@ pub enum MarkingKind {
     Center,
     Lane,
     Cycle,
+    CycleCrossing,
     Edge,
     Bus,
     Parking,
     ParkingSpace,
     Stop,
+    /// The edge of a tread, across a staircase.
+    Step,
 }
 
 /// Street geometry in world coordinates. Parts are in cross-section order from left to right.
 #[derive(Debug)]
 pub struct StreetShapes {
+    /// Distances in metres to the junction cuts at either end.
+    pub trims: [f64; 2],
     pub surface: Vec<Polygon>,
     pub parts: Vec<Vec<Polygon>>,
     pub markings: Vec<(MarkingKind, Ring)>,
@@ -178,6 +191,11 @@ pub fn build(
     let right = &sides[parts.len()];
     let mut markings = Vec::new();
     if marked {
+        if parts.len() == 1 && matches!(parts[0].kind, PartKind::CycleTrack(_)) {
+            for side in [left, right] {
+                markings.push((MarkingKind::CycleCrossing, frame.line(&side.edge)));
+            }
+        }
         for (pair, boundary) in parts.windows(2).zip(&sides[1..]) {
             if let Some(kind) = MarkingKind::between(pair[0].kind, pair[1].kind) {
                 markings.push((kind, frame.line(&boundary.edge)));
@@ -185,6 +203,15 @@ pub fn build(
         }
     }
     markings::parking(&frame, &line, parts, line_offset, &mut markings);
+    if let [
+        StreetPart {
+            kind: PartKind::Steps,
+            width,
+        },
+    ] = parts
+    {
+        markings::steps(&frame, &line, line_offset, *width, &mut markings);
+    }
     let mut directions = parts.iter().filter_map(|p| match p.kind {
         PartKind::Driving(d) => Some(d),
         _ => None,
@@ -200,6 +227,7 @@ pub fn build(
             points
         });
     Some(StreetShapes {
+        trims,
         surface: frame.band(left, right),
         parts: sides
             .windows(2)

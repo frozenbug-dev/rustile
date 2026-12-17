@@ -1,12 +1,17 @@
 //! Marked pedestrian crossings, clipped to the asphalt between curbs.
 use crate::{
     Approaches, Frame, Junction, RoadSegment, Side,
-    markings::{distance, project, sample},
+    markings::{beside, distance, project, sample},
     trim,
 };
-use i_overlay::{core::fill_rule::FillRule, float::clip::FloatClip, string::clip::ClipRule};
+use i_overlay::{
+    core::{fill_rule::FillRule, overlay_rule::OverlayRule},
+    float::{clip::FloatClip, simplify::SimplifyShape, single::SingleFloatOverlay},
+    mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle},
+    string::clip::ClipRule,
+};
 use rustile_core::WorldPoint;
-use rustile_geom::{Polygon, Ring};
+use rustile_geom::{Polygon, Ring, line_length};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -23,8 +28,68 @@ pub struct Crossing {
 pub struct Stripes {
     pub way_id: i64,
     pub structure: crate::Structure,
-    /// Separate lines in world coordinates, leaving gaps at traffic islands.
-    pub lines: Vec<Ring>,
+    /// Clipped centrelines in world coordinates, used to set back stop bars.
+    pub(crate) lines: Vec<Ring>,
+    /// Individual painted bars clipped to the finished carriageway, in world coordinates.
+    pub polygons: Vec<Polygon>,
+}
+
+impl Stripes {
+    pub(super) fn paint(
+        &mut self,
+        segments: &[RoadSegment<'_>],
+        roads: &[Option<crate::StreetShapes>],
+        junctions: &BTreeMap<i64, Junction>,
+    ) {
+        const HALF_WIDTH: f64 = 1.5;
+        for line in &self.lines {
+            let frame = Frame::new(line[0]);
+            let local = |r: &Ring| r.iter().map(|&p| frame.local(p)).collect::<Ring>();
+            let path = local(line);
+            let length = line_length(&path);
+            if length < 0.5 {
+                continue;
+            }
+            let bounds = Bounds::new(line, (HALF_WIDTH + 0.25) / frame.scale);
+            let areas = crate::network::carriageway(
+                segments,
+                roads,
+                junctions,
+                self.structure.level(),
+                false,
+                &bounds,
+            )
+            .map(|p| p.iter().map(local).collect::<Polygon>())
+            .collect::<Vec<_>>();
+            // Union before insetting so lane seams do not cut across the paint.
+            // Leave room for independent rounding of curb and paint on the z15 grid.
+            let mask = areas
+                .simplify_shape(FillRule::NonZero)
+                .outline(&OutlineStyle::new(-0.16));
+            if mask.is_empty() {
+                continue;
+            }
+            // Centre half-metre bars at one-metre intervals along each crossing.
+            let count = length.round() as u32;
+            let mut bars = Vec::new();
+            for i in 0..count {
+                let along = f64::midpoint(length - f64::from(count), 1.) + f64::from(i);
+                let (p, d) = sample(&path, along);
+                let corner =
+                    |offset, side| beside([p[0] + offset * d[0], p[1] + offset * d[1]], d, side);
+                bars.push(vec![
+                    corner(-0.25, -HALF_WIDTH),
+                    corner(0.25, -HALF_WIDTH),
+                    corner(0.25, HALF_WIDTH),
+                    corner(-0.25, HALF_WIDTH),
+                ]);
+            }
+            for polygon in bars.overlay(&mask, OverlayRule::Intersect, FillRule::NonZero) {
+                self.polygons
+                    .push(polygon.iter().map(|r| frame.line(r)).collect());
+            }
+        }
+    }
 }
 
 impl Crossing {
@@ -142,6 +207,7 @@ impl Crossing {
             way_id: self.way_id,
             structure: self.structure.clone(),
             lines,
+            polygons: Vec::new(),
         })
     }
 }
@@ -172,7 +238,7 @@ impl Bounds {
     }
 }
 
-fn intersects(a: &[WorldPoint], b: &[WorldPoint]) -> bool {
+pub(super) fn intersects(a: &[WorldPoint], b: &[WorldPoint]) -> bool {
     let side = |line: &[WorldPoint], p: WorldPoint| {
         (line[1][0] - line[0][0]) * (p[1] - line[0][1])
             - (line[1][1] - line[0][1]) * (p[0] - line[0][0])

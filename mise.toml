@@ -92,6 +92,11 @@ cargo run --release -- diff data/bench/romania-rustile-nomerge.pmtiles data/benc
 description = "Serve the archives in data/out/ with Martin on :3000 and the viewer on :8080"
 run = "mkdir -p data/out && docker compose up"
 
+[tasks.structures]
+description = "Open the MapLibre bridge and tunnel viewer on :5184 with Martin on :3001"
+dir = "viewer/structures"
+run = "npm run dev -- --port 5184 --strictPort"
+
 [tasks.fmt]
 description = "Format Rust and TOML"
 run = ["cargo fmt --all", "taplo fmt"]

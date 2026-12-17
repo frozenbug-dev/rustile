@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Grade · Rustile</title>
+  </head>
+  <body>
+    <main id="map" aria-label="Interactive street map"></main>
+    <aside id="panel" class="glass">
+      <header>
+        <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
+          <rect fill="#116756" width="34" height="34" rx="10" />
+          <path
+            fill="none"
+            stroke="#f8fff8"
+            stroke-width="2.1"
+            d="M5 11h24M5 15h24M8 15v10m18-10v10M8 23q9-14 18 0"
+          /></svg
+        ><strong>Grade</strong><small>RUSTILE</small
+        ><button id="collapse" title="Collapse panel" aria-expanded="true">−</button>
+      </header>
+      <section>
+        <div class="location">
+          <select aria-label="Review location" id="sites"></select>
+          <div id="place"></div>
+        </div>
+        <div class="row">
+          <button id="prev" title="Previous location">←</button
+          ><button id="next" title="Next location">→</button
+          ><button id="reset" title="Restore camera">Reset view</button>
+        </div>
+        <hr />
+        <label for="pitch">Pitch <output id="tilt"></output></label>
+        <input id="pitch" type="range" min="0" max="75" step="1" />
+        <label for="bearing">Bearing <output id="angle"></output></label>
+        <input id="bearing" type="range" min="-180" max="180" step="1" />
+        <hr />
+        <div class="row">
+          <label for="theme">Basemap</label
+          ><select id="theme">
+            <option value="colorful-streets">Colorful</option>
+            <option value="streets">Plain</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="inspect" aria-pressed="false">Inspect</button><button id="share">Copy link</button>
+        </div>
+      </section>
+    </aside>
+    <div id="mode" class="glass"><button id="flat">2D</button><button id="raised">3D</button></div>
+    <div class="glass" id="readout">
+      <span id="zoom"></span><span id="status" role="status">Loading streets…</span>
+    </div>
+    <div id="error" hidden role="alert"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

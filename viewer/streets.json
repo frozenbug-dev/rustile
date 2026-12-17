@@ -6,7 +6,8 @@
     44.45248
   ],
   "zoom": 18,
-  "sprite": "/sprite/arrows",
+  "glyphs": "https://tiles.versatiles.org/assets/glyphs/{fontstack}/{range}.pbf",
+  "sprite": "/sprite/arrows,patterns",
   "sources": {
     "streets": {
       "type": "vector",
@@ -31,7 +32,7 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
-      "paint": {"line-color": "#70858e", "line-width": 1.6, "line-dasharray": [4, 3]}
+      "paint": {"line-color": "#7c888c", "line-width": 0.8, "line-dasharray": [4, 3]}
     },
     {
       "id": "tunnel-junction-curb",
@@ -39,7 +40,7 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
-      "paint": {"line-color": "#445f6b", "line-width": 2, "line-dasharray": [4, 3]}
+      "paint": {"line-color": "#7c888c", "line-width": 1, "line-dasharray": [4, 3]}
     },
     {
       "id": "tunnel-pavement",
@@ -47,7 +48,7 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["==", ["coalesce", ["get", "structure"], ""], "tunnel"], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": "#8da2aa"}
+      "paint": {"fill-color": "#b4bfc3"}
     },
     {
       "id": "tunnel-walking",
@@ -55,7 +56,25 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
-      "paint": {"fill-color": "#c4d0d2"}
+      "paint": {"fill-color": "#dbe6ea"}
+    },
+    {
+      "id": "tunnel-walking-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "pedestrian_areas",
+      "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
+    },
+    {
+      "id": "tunnel-step-treads",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "minzoom": 18,
+      "filter": ["all", ["==", ["coalesce", ["get", "structure"], ""], "tunnel"], ["==", ["get", "kind"], "step"]],
+      "layout": {"line-cap": "butt"},
+      "paint": {"line-color": "#8a9ca3", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 18, 0.35, 20, 1.2, 22, 4.8]}
     },
     {
       "id": "tunnel-junctions",
@@ -63,7 +82,15 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#c4d0d2", "#8da2aa"]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#dbe6ea", "#b4bfc3"]}
+    },
+    {
+      "id": "tunnel-junctions-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "intersections",
+      "filter": ["all", ["==", ["coalesce", ["get", "structure"], ""], "tunnel"], ["in", ["get", "kind"], ["literal", ["sidewalk", "pedestrian"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
     },
     {
       "id": "tunnel-lane-dividers",
@@ -72,6 +99,14 @@
       "source-layer": "lane_markings",
       "filter": ["all", ["==", ["coalesce", ["get", "structure"], ""], "tunnel"], ["in", ["get", "kind"], ["literal", ["lane"]]]],
       "paint": {"line-color": "#dce6e6", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.71, 19, 1.41, 22, 11.3], "line-dasharray": [16.67, 26.67]}
+    },
+    {
+      "id": "tunnel-cycle-crossings",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "filter": ["all", ["==", ["coalesce", ["get", "structure"], ""], "tunnel"], ["in", ["get", "kind"], ["literal", ["cycle_crossing"]]]],
+      "paint": {"line-color": "#dce6e6", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.94, 19, 1.88, 22, 15.04], "line-dasharray": [3, 3]}
     },
     {
       "id": "tunnel-center-and-edges",
@@ -87,15 +122,7 @@
       "source": "streets",
       "source-layer": "structure_edges",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "tunnel"],
-      "paint": {"line-color": "#445f6b", "line-width": 2, "line-dasharray": [4, 3]}
-    },
-    {
-      "id": "parking-lot-edge",
-      "type": "line",
-      "source": "streets",
-      "source-layer": "street_surfaces",
-      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "parking"]],
-      "paint": {"line-color": "#263b42", "line-width": 2}
+      "paint": {"line-color": "#7c888c", "line-width": 1, "line-dasharray": [4, 3]}
     },
     {
       "id": "parking-lot",
@@ -103,7 +130,16 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]}
+    },
+    {
+      "id": "parking-lot-edge",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "street_surfaces",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "parking"]],
+      "layout": {"line-join": "round"},
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "walking-edge",
@@ -111,7 +147,7 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"line-color": "#70858e", "line-width": 1.6}
+      "paint": {"line-color": "#7c888c", "line-width": 0.8}
     },
     {
       "id": "curb",
@@ -119,7 +155,7 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"line-color": "#263b42", "line-width": 3}
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "junction-curb",
@@ -127,7 +163,7 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"line-color": "#263b42", "line-width": 3}
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "pavement",
@@ -135,7 +171,7 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]}
     },
     {
       "id": "walking",
@@ -143,7 +179,25 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9aea3", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#cbdadf"]}
+    },
+    {
+      "id": "walking-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "pedestrian_areas",
+      "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
+    },
+    {
+      "id": "step-treads",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "minzoom": 18,
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["==", ["get", "kind"], "step"]],
+      "layout": {"line-cap": "butt"},
+      "paint": {"line-color": "#8a9ca3", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 18, 0.35, 20, 1.2, 22, 4.8]}
     },
     {
       "id": "junctions",
@@ -151,15 +205,39 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#cbdadf", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]]}
+    },
+    {
+      "id": "junctions-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "intersections",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["sidewalk", "pedestrian"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
     },
     {
       "id": "strips",
       "type": "fill",
       "source": "streets",
       "source-layer": "street_parts",
-      "filter": ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!", ["in", ["get", "kind"], ["literal", ["cycle_lane", "cycle_track"]]]]],
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#cbdadf", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"], "bus", "#e19d91", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]]}
+    },
+    {
+      "id": "strips-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_parts",
+      "filter": ["all", ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["!", ["in", ["get", "kind"], ["literal", ["cycle_lane", "cycle_track"]]]]], ["in", ["get", "kind"], ["literal", ["sidewalk", "footway", "pedestrian", "steps", "path"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
+    },
+    {
+      "id": "cycle-strips",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_parts",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["cycle_lane", "cycle_track"]]]],
+      "paint": {"fill-color": "#86d2c0"}
     },
     {
       "id": "lane-dividers",
@@ -168,6 +246,14 @@
       "source-layer": "lane_markings",
       "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["lane"]]]],
       "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.71, 19, 1.41, 22, 11.3], "line-dasharray": [16.67, 26.67]}
+    },
+    {
+      "id": "cycle-crossings",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["cycle_crossing"]]]],
+      "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.94, 19, 1.88, 22, 15.04], "line-dasharray": [3, 3]}
     },
     {
       "id": "parking-boundary",
@@ -211,11 +297,19 @@
     },
     {
       "id": "crossings",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "filter": ["all", ["==", ["geometry-type"], "Polygon"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
+      "paint": {"fill-opacity": 0.5, "fill-color": "#fffdf1"}
+    },
+    {
+      "id": "crossings-legacy",
       "type": "line",
       "source": "streets",
       "source-layer": "lane_markings",
-      "filter": ["all", ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
-      "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 1.77, 17, 7.06, 18, 14.13, 19, 28.26, 22, 226.05], "line-dasharray": [0.1667, 0.1667]}
+      "filter": ["all", ["==", ["geometry-type"], "LineString"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], ["<", ["coalesce", ["get", "layer"], 0], 1]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
+      "paint": {"line-opacity": 0.5, "line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 1.77, 17, 7.06, 18, 14.13, 19, 28.26, 22, 226.05], "line-dasharray": [0.1667, 0.1667]}
     },
     {
       "id": "turn-through",
@@ -316,19 +410,12 @@
       "paint": {"line-color": "#263b42", "line-width": 10, "line-blur": 5, "line-opacity": 0.48}
     },
     {
-      "id": "bridge-deck",
-      "type": "fill",
-      "source": "streets",
-      "source-layer": "bridge_areas",
-      "paint": {"fill-color": "#a6b6bc"}
-    },
-    {
       "id": "bridge-walking-edge",
       "type": "line",
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"line-color": "#263b42", "line-width": 3}
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "bridge-curb",
@@ -336,7 +423,7 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"line-color": "#263b42", "line-width": 3}
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "bridge-junction-curb",
@@ -344,7 +431,7 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"line-color": "#263b42", "line-width": 3}
+      "paint": {"line-color": "#7c888c", "line-width": 1.5}
     },
     {
       "id": "bridge-pavement",
@@ -352,7 +439,7 @@
       "source": "streets",
       "source-layer": "street_surfaces",
       "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["!=", ["get", "kind"], "parking"]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]}
     },
     {
       "id": "bridge-walking",
@@ -360,7 +447,25 @@
       "source": "streets",
       "source-layer": "pedestrian_areas",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#b9aea3", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#a6b6bc"]}
+      "paint": {"fill-color": ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#cbbd9f", "#cbdadf"]}
+    },
+    {
+      "id": "bridge-walking-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "pedestrian_areas",
+      "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
+    },
+    {
+      "id": "bridge-step-treads",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "minzoom": 18,
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["==", ["get", "kind"], "step"]],
+      "layout": {"line-cap": "butt"},
+      "paint": {"line-color": "#8a9ca3", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 18, 0.35, 20, 1.2, 22, 4.8]}
     },
     {
       "id": "bridge-junctions",
@@ -368,15 +473,32 @@
       "source": "streets",
       "source-layer": "intersections",
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#a6b6bc", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "pedestrian"], "#cbdadf", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]]}
+    },
+    {
+      "id": "bridge-junctions-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "intersections",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["sidewalk", "pedestrian"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
     },
     {
       "id": "bridge-strips",
       "type": "fill",
       "source": "streets",
       "source-layer": "street_parts",
+      "layout": {"fill-sort-key": ["+", ["*", 2, ["coalesce", ["get", "layer"], 0]], ["match", ["get", "kind"], ["cycle_lane", "cycle_track"], 1, 0]]},
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
-      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#a6b6bc", ["cycle_lane", "cycle_track"], "#49ae9b", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"], "bus", "#b56155", ["match", ["coalesce", ["get", "surface"], ""], ["sett", "cobblestone", "unhewn_cobblestone", "paving_stones", "paving_stones:lanes", "stone", "bricks", "brick", "grass_paver", "concrete:plates", "concrete:lanes", "metal_grid", "wood"], "#6e665c", ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#475d66"]]}
+      "paint": {"fill-color": ["match", ["get", "kind"], ["sidewalk", "footway", "pedestrian", "steps", "path"], "#cbdadf", ["cycle_lane", "cycle_track"], "#86d2c0", "parking", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"], "bus", "#e19d91", ["match", ["coalesce", ["get", "surface"], ""], ["unpaved", "gravel", "fine_gravel", "compacted", "dirt", "earth", "ground", "mud", "sand", "grass", "pebblestone", "rock", "woodchips", "clay"], "#8a7b63", "#838f93"]]}
+    },
+    {
+      "id": "bridge-strips-dots",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "street_parts",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["sidewalk", "footway", "pedestrian", "steps", "path"]]]],
+      "paint": {"fill-pattern": ["step", ["zoom"], "path-dots-small", 19, "path-dots"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.5, 1]}
     },
     {
       "id": "bridge-lane-dividers",
@@ -385,6 +507,14 @@
       "source-layer": "lane_markings",
       "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["lane"]]]],
       "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.71, 19, 1.41, 22, 11.3], "line-dasharray": [16.67, 26.67]}
+    },
+    {
+      "id": "bridge-cycle-crossings",
+      "type": "line",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["cycle_crossing"]]]],
+      "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 0.65, 17, 0.65, 18, 0.94, 19, 1.88, 22, 15.04], "line-dasharray": [3, 3]}
     },
     {
       "id": "bridge-parking-boundary",
@@ -428,11 +558,19 @@
     },
     {
       "id": "bridge-crossings",
+      "type": "fill",
+      "source": "streets",
+      "source-layer": "lane_markings",
+      "filter": ["all", ["==", ["geometry-type"], "Polygon"], ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
+      "paint": {"fill-opacity": 0.5, "fill-color": "#fffdf1"}
+    },
+    {
+      "id": "bridge-crossings-legacy",
       "type": "line",
       "source": "streets",
       "source-layer": "lane_markings",
-      "filter": ["all", ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
-      "paint": {"line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 1.77, 17, 7.06, 18, 14.13, 19, 28.26, 22, 226.05], "line-dasharray": [0.1667, 0.1667]}
+      "filter": ["all", ["==", ["geometry-type"], "LineString"], ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]], ["in", ["get", "kind"], ["literal", ["crossing"]]]],
+      "paint": {"line-opacity": 0.5, "line-color": "#fffdf1", "line-width": ["interpolate", ["exponential", 2], ["zoom"], 15, 1.77, 17, 7.06, 18, 14.13, 19, 28.26, 22, 226.05], "line-dasharray": [0.1667, 0.1667]}
     },
     {
       "id": "bridge-turn-through",
@@ -521,7 +659,7 @@
       "source": "streets",
       "source-layer": "structure_edges",
       "filter": ["==", ["coalesce", ["get", "structure"], ""], "bridge"],
-      "paint": {"line-color": "#263b42", "line-width": 3.5}
+      "paint": {"line-color": "#7c888c", "line-width": 1.75}
     },
     {
       "id": "bridge-rail",
@@ -539,6 +677,16 @@
       "filter": ["any", ["==", ["coalesce", ["get", "structure"], ""], "bridge"], ["all", ["!", ["in", ["coalesce", ["get", "structure"], ""], ["literal", ["bridge", "tunnel"]]]], [">=", ["coalesce", ["get", "layer"], 0], 1]]],
       "minzoom": 17,
       "paint": {"circle-color": "#ff775d", "circle-stroke-color": "#fffdf1", "circle-stroke-width": 1.5, "circle-radius": 3.5}
+    },
+    {
+      "id": "label-street-names",
+      "type": "symbol",
+      "source": "streets",
+      "source-layer": "street_labels",
+      "minzoom": 15,
+      "filter": ["all", ["has", "name"], ["in", ["get", "kind"], ["literal", ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "busway", "service", "pedestrian", "track", "footway", "steps", "path", "cycleway"]]]],
+      "layout": {"symbol-placement": "line", "symbol-spacing": 350, "text-field": ["get", "name"], "text-font": ["noto_sans_regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 15, 11, 19, 16]},
+      "paint": {"text-color": "#333344", "text-halo-color": "#ffffff", "text-halo-width": 2, "text-halo-blur": 0.5}
     }
   ]
 }

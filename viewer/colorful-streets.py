@@ -49,6 +49,16 @@ def at(points, z):
     return points[-1][1]
 
 
+def sprite_names(pattern):
+    """Prefix our sprite's pattern names, including those inside zoom expressions."""
+    if isinstance(pattern, str):
+        return "streets:" + pattern
+    if isinstance(pattern, list):
+        # The first item is the expression's operator, never a sprite name.
+        return pattern[:1] + [sprite_names(p) for p in pattern[1:]]
+    return pattern
+
+
 def fade(layer, fade_in):
     """Multiply the layer's opacity by a linear ramp over FADE (0 to 1 when fading in)."""
     for prop in OPACITY.get(layer["type"], []):
@@ -75,7 +85,7 @@ style = {
     "glyphs": base["glyphs"],
     "sprite": [
         {"id": "base", "url": "https://tiles.versatiles.org/assets/sprites/base"},
-        {"id": "arrows", "url": "/sprite/arrows"},
+        {"id": "streets", "url": "/sprite/arrows,patterns"},
     ],
     "sources": {
         SRC: {
@@ -104,7 +114,11 @@ for layer in base["layers"]:
         continue  # a separate VersaTiles source that rustile does not produce
     layer = retarget(layer)
     lid = layer["id"]
-    if replaced.match(lid) or lid in ("bridge", "street-pedestrian-zone"):
+    if lid == "site-parking":
+        # Only car parks have rounded replacements in street_surfaces.
+        layers.append(dict(layer, id="site-bicycle-parking", filter=["==", ["get", "kind"], "bicycle_parking"]))
+        layer["filter"] = ["==", ["get", "kind"], "parking"]
+    if replaced.match(lid) or lid in ("bridge", "street-pedestrian-zone", "site-parking"):
         layer["maxzoom"] = FADE[1]
         fade(layer, fade_in=False)
     if lid.startswith("marking-oneway"):
@@ -112,25 +126,23 @@ for layer in base["layers"]:
     if lid == "background":
         layers.append(layer)
         continue
-    # Ground and tunnel detail replaces colorful's road lines. Bridge decks and
-    # shadows go below colorful's bridge rails, so trams on a bridge show on its
-    # deck; the bridge roads go above colorful's rails, so railway yards pass
-    # underneath overpasses.
+    # Keep the bridge shadow below the rails and draw raised roads above them.
     group = None
     if lid == "slot-below-streets":
         group = "ground"
-    elif lid.startswith("bridge-") and not any(l["id"] == "detail-bridge-deck" for l in layers):
-        group = "deck"
+    elif lid.startswith("bridge-") and not any(l["id"] == "detail-bridge-shadow" for l in layers):
+        group = "shadow"
     elif lid == "slot-below-symbols":
         group = "bridge"
     for s in streets["layers"] if group else []:
         sid = s["id"]
         kind = (
-            "deck" if sid in ("bridge-shadow", "bridge-deck")
+            "shadow" if sid == "bridge-shadow"
             else "bridge" if sid.startswith("bridge-")
             else "ground"
         )
-        if s["type"] == "background" or kind != group:
+        # Colorful places its own street names above the bridge meshes.
+        if s["type"] == "background" or sid == "label-street-names" or kind != group:
             continue
         s = json.loads(json.dumps(s))
         s["source"] = SRC
@@ -139,7 +151,9 @@ for layer in base["layers"]:
             fade(s, fade_in=True)
         icon = s.get("layout", {}).get("icon-image")
         if isinstance(icon, str):
-            s["layout"] = dict(s["layout"], **{"icon-image": "arrows:" + icon})
+            s["layout"] = dict(s["layout"], **{"icon-image": "streets:" + icon})
+        if "fill-pattern" in s.get("paint", {}):
+            s["paint"]["fill-pattern"] = sprite_names(s["paint"]["fill-pattern"])
         s["id"] = "detail-" + sid
         layers.append(s)
     layers.append(layer)

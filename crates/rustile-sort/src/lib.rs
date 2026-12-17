@@ -186,7 +186,7 @@ impl FeatureStore {
     /// When an earlier write failed or the sorted data cannot be opened.
     pub fn tiles(&self) -> Result<Tiles, Error> {
         Ok(Tiles(match &self.0 {
-            Inner::Spill(s) => TilesInner::Spill(s.tiles()?),
+            Inner::Spill(s) => TilesInner::Spill(s.tiles(LAYER_BITS + SORT_BITS)?),
             Inner::Fjall(s) => TilesInner::Fjall(s.tiles()?),
         }))
     }
@@ -305,6 +305,97 @@ impl Iterator for Tiles {
     }
 }
 
+/// An external sort of arbitrary records by `(key, source)`, for data other than features:
+/// written from many threads, then read back once in order, grouped by `key >> shift`. Uses the
+/// spill backend, so its directory is deleted when the sorter is dropped.
+pub struct Sorter {
+    store: spill::SpillStore,
+    shift: u32,
+}
+
+impl std::fmt::Debug for Sorter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sorter")
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sorter {
+    /// An empty sorter in `dir`; `budget` is its in-memory chunk size in bytes.
+    ///
+    /// # Errors
+    /// When the directory cannot be created.
+    pub fn create(dir: &Path, budget: usize, shift: u32) -> Result<Self, Error> {
+        Ok(Self {
+            store: spill::SpillStore::create(dir, budget)?,
+            shift,
+        })
+    }
+
+    /// A buffered writer, one per thread.
+    pub fn writer(&self) -> SortWriter<'_> {
+        SortWriter(self.store.writer())
+    }
+
+    /// Records written so far.
+    pub fn len(&self) -> u64 {
+        self.store.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Bytes written to disk so far.
+    pub fn disk_space(&self) -> u64 {
+        self.store.disk_space()
+    }
+
+    /// The records in `(key, source)` order, in groups of equal `key >> shift` (the group is
+    /// [`Tile::tile_id`]). Call once, after all writers are dropped.
+    ///
+    /// # Errors
+    /// When an earlier write failed or the runs cannot be opened.
+    pub fn groups(&self) -> Result<Groups, Error> {
+        Ok(Groups(self.store.tiles(self.shift)?))
+    }
+}
+
+/// Buffers records for a [`Sorter`].
+pub struct SortWriter<'a>(spill::SpillWriter<'a>);
+
+impl std::fmt::Debug for SortWriter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SortWriter").finish_non_exhaustive()
+    }
+}
+
+impl SortWriter<'_> {
+    /// Adds a record; equal keys are ordered by `source`. A failed write is returned by
+    /// [`Sorter::groups`].
+    pub fn add(&mut self, key: u64, source: u64, data: &[u8]) {
+        self.0.add(key, source, data);
+    }
+}
+
+/// Groups of records from [`Sorter::groups`].
+pub struct Groups(spill::SpillTiles);
+
+impl std::fmt::Debug for Groups {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Groups").finish_non_exhaustive()
+    }
+}
+
+impl Iterator for Groups {
+    type Item = Result<Tile, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -344,6 +435,31 @@ mod tests {
         ] {
             store_groups_tiles(name, backend);
         }
+    }
+
+    #[test]
+    fn sorter_groups_records_by_shifted_key() {
+        let dir = std::env::temp_dir().join(format!("rustile-sorter-{}", std::process::id()));
+        let sorter = Sorter::create(&dir, 1, 4).unwrap();
+        {
+            let mut w = sorter.writer();
+            for (key, source, data) in [(0x21, 2, b"c"), (0x10, 9, b"b"), (0x2f, 1, b"d")] {
+                w.add(key, source, data);
+            }
+            sorter.writer().add(0x10, 3, b"a");
+        }
+        let groups = sorter
+            .groups()
+            .unwrap()
+            .map(|g| {
+                let g = g.unwrap();
+                let data = g.features().map(|d| d[0]).collect::<Vec<_>>();
+                (g.tile_id, String::from_utf8(data).unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [(1, "ab".into()), (2, "cd".into())]);
+        drop(sorter);
+        assert!(!dir.exists());
     }
 
     fn store_groups_tiles(name: &str, backend: Backend) {

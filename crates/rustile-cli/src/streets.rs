@@ -3,22 +3,28 @@
 //! ordered by sorted way id and node id regardless of PBF worker scheduling.
 
 use crate::pipeline::{BUFFER, Coverage};
+use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rustile_core::{
-    ColId, ColumnDef, ColumnType, EXTENT, LayerId, LayerSchema, RenderedFeature, TileCoord, Value,
-    WorldPoint, lon_lat_to_world,
+    ColId, ColumnDef, ColumnType, EXTENT, LayerId, LayerSchema, RenderedFeature, TileCoord,
+    TileGeom, Value, WorldPoint, lon_lat_to_world,
 };
-use rustile_geom::{Polygon, RenderOptions, Ring, WORLD_METERS, WorldGeom, render};
+use rustile_geom::{Polygon, RenderOptions, Ring, TileMask, WORLD_METERS, WorldGeom, render};
 use rustile_osm::{NodeStore, OsmElement, OsmGeometry};
-use rustile_sort::{FeatureStore, Writer, pack_key};
+use rustile_sort::{FeatureStore, SortWriter, Sorter, Tile as Group, Writer, pack_key};
 use rustile_streets::{
-    CrossSection, Crossing, MarkingKind, PartKind, RoadSegment, Signal, Structure, StructureKind,
-    render_network_with_crossings,
+    BridgeHeights, BridgeNode, CrossSection, Crossing, Decoder, Encoder, MarkingKind, PartKind,
+    RoadSegment, Signal, Structure, StructureKind, render_network_with_crossings,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     f64::consts::PI,
-    sync::Arc,
+    path::Path,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 use tracing::info;
 
@@ -33,6 +39,8 @@ const COLUMNS: &[ColumnDef] = &[
     ColumnDef::new("structure", ColumnType::Str),
     ColumnDef::new("structure_type", ColumnType::Str),
     ColumnDef::new("surface", ColumnType::Str),
+    ColumnDef::new("profile", ColumnType::Str),
+    ColumnDef::new("height", ColumnType::F64),
     ColumnDef::new("turn", ColumnType::Str),
     ColumnDef::new("bearing", ColumnType::F64),
 ];
@@ -48,9 +56,11 @@ enum Layer {
     Edge,
     Arrow,
     Signal,
+    Profile,
+    Portal,
 }
 
-pub(crate) fn layers() -> [LayerSchema; 9] {
+pub(crate) fn layers() -> [LayerSchema; 11] {
     [
         "pedestrian_areas",
         "bridge_areas",
@@ -61,29 +71,70 @@ pub(crate) fn layers() -> [LayerSchema; 9] {
         "structure_edges",
         "lane_arrows",
         "signals",
+        "bridge_profiles",
+        "tunnel_portals",
     ]
     .map(|name| LayerSchema {
         min_zoom: ZOOM,
         extent: STREET_EXTENT,
         name,
-        columns: if name == "lane_arrows" {
+        columns: if name == "tunnel_portals" {
+            const PORTAL: &[ColumnDef] = &[
+                ColumnDef::new("portal", ColumnType::Str),
+                ColumnDef::new("station", ColumnType::I32),
+                ColumnDef::new("count", ColumnType::I32),
+                ColumnDef::new("run", ColumnType::F64),
+                ColumnDef::new("depth", ColumnType::F64),
+                ColumnDef::new("strips", ColumnType::Str),
+                ColumnDef::new("layer", ColumnType::I32),
+            ];
+            PORTAL
+        } else if name == "bridge_profiles" {
+            const PROFILE: &[ColumnDef] = &[
+                ColumnDef::new("layer", ColumnType::I32),
+                ColumnDef::new("height", ColumnType::F64),
+                ColumnDef::new("depth", ColumnType::F64),
+                ColumnDef::new("width", ColumnType::F64),
+                ColumnDef::new("bearing", ColumnType::F64),
+                ColumnDef::new("profile", ColumnType::Str),
+                ColumnDef::new("station", ColumnType::I32),
+                ColumnDef::new("path", ColumnType::Bool),
+                // A separately mapped sidewalk, which the viewer lays beside its road.
+                ColumnDef::new("sidewalk", ColumnType::Bool),
+            ];
+            PROFILE
+        } else if name == "lane_arrows" {
             COLUMNS
         } else {
-            &COLUMNS[..5]
+            &COLUMNS[..7]
         },
     })
 }
 
 pub(crate) struct Extension {
-    pub(crate) first_layer: u8,
-    pub(crate) coverage: Option<Coverage>,
+    first_layer: u8,
+    coverage: Option<Coverage>,
+    shared: SharedNodes,
+    pass_one: OnceLock<PassOne>,
+    /// Road ways from pass 2, by id.
+    ways: Sorter,
+    /// Segments by end node.
+    junctions: Sorter,
+    /// Segments, signals and crossings by derived tile.
+    tiles: Sorter,
 }
 
 struct Tiles<'a, 'b> {
     out: &'a mut Writer<'b>,
     first: u8,
     owner: Option<TileCoord>,
+    paint_masks: BTreeMap<i8, TileMask>,
     key: u64,
+    elevation: Option<(ColId, Value)>,
+}
+
+fn raised(s: &Structure) -> bool {
+    s.kind == StructureKind::Bridge || (s.layer > 0 && s.kind != StructureKind::Tunnel)
 }
 
 impl Tiles<'_, '_> {
@@ -119,10 +170,30 @@ impl Tiles<'_, '_> {
             tolerance: 0.,
             min_size: 0.,
         };
+        let mut attrs = attrs;
+        if !matches!(layer, Layer::Profile)
+            && let Some(attr) = &self.elevation
+        {
+            attrs.push(attr.clone());
+            attrs.sort_by_key(|a| a.0.0);
+        }
+        let surface = matches!(layer, Layer::Surface)
+            || (matches!(layer, Layer::Junction)
+                && matches!(attrs.first(), Some((_, Value::Str(kind))) if kind.as_ref() == "carriageway"));
         let attrs = Arc::from(attrs);
-        render(geometry, ZOOM, &opts, |tile, geom| {
+        render(geometry, ZOOM, &opts, |tile, mut geom| {
             if self.owner.is_some_and(|owner| owner != tile) {
                 return;
+            }
+            if let Some(mask) = self.paint_masks.get_mut(&level) {
+                if surface {
+                    mask.add(&geom);
+                } else if let (Layer::Marking, TileGeom::Polygons(paint)) = (layer, &mut geom) {
+                    mask.clip(paint);
+                    if paint.is_empty() {
+                        return;
+                    }
+                }
             }
             let layer = LayerId(self.first + layer as u8);
             self.out.add(
@@ -145,30 +216,136 @@ impl Tiles<'_, '_> {
                 MarkingKind::Stop => "stop",
                 MarkingKind::Bus => "bus",
                 MarkingKind::Cycle => "cycle",
+                MarkingKind::CycleCrossing => "cycle_crossing",
                 MarkingKind::ParkingSpace => "parking_space",
                 MarkingKind::Parking => "parking",
                 MarkingKind::Center => "center",
                 MarkingKind::Edge => "edge",
                 MarkingKind::Lane => "lane",
+                MarkingKind::Step => "step",
             };
             self.add(Layer::Marking, s, tag, &WorldGeom::Line(line));
         }
     }
 
-    fn network(&mut self, segments: &[RoadSegment<'_>], crossings: &[Crossing]) {
-        let network = render_network_with_crossings(segments, crossings);
-        for c in network.crossings {
-            for line in c.lines {
-                self.add(
-                    Layer::Marking,
-                    &c.structure,
-                    "crossing",
-                    &WorldGeom::Line(line),
-                );
-            }
+    fn portal(&mut self, portal: rustile_streets::Portal) {
+        let strips = portal
+            .strips
+            .iter()
+            .map(|(strip, mark)| {
+                let edge = match mark {
+                    None => "",
+                    Some(MarkingKind::Lane) => "dash",
+                    Some(_) => "solid",
+                };
+                format!("{},{},{edge}", part(strip.kind), strip.width)
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let id = Value::from(portal.node.to_string());
+        let count = portal.points.len() as i32;
+        for (i, p) in portal.points.into_iter().enumerate() {
+            self.emit(
+                Layer::Portal,
+                portal.layer,
+                vec![
+                    (ColId(0), id.clone()),
+                    (ColId(1), (i as i32).into()),
+                    (ColId(2), count.into()),
+                    (ColId(3), portal.run.into()),
+                    (ColId(4), portal.depth.into()),
+                    (ColId(5), strips.as_str().into()),
+                    (ColId(6), i32::from(portal.layer).into()),
+                ],
+                &WorldGeom::Point(p),
+            );
         }
-        for j in network.junctions.into_values() {
+    }
+
+    fn profile(
+        &mut self,
+        segment: &RoadSegment<'_>,
+        heights: &BridgeHeights,
+        trims: [f64; 2],
+        profile: &Value,
+    ) {
+        let level = segment.section.structure.layer;
+        let sidewalk = segment.nodes[0] < 0
+            && segment
+                .section
+                .parts
+                .first()
+                .is_some_and(|p| p.kind == PartKind::Sidewalk);
+        for (i, p) in heights.samples(segment, trims).into_iter().enumerate() {
+            self.emit(
+                Layer::Profile,
+                level,
+                vec![
+                    (ColId(0), i32::from(level).into()),
+                    (ColId(1), p.height.into()),
+                    (ColId(2), p.depth.into()),
+                    (ColId(3), p.width.into()),
+                    (ColId(4), p.bearing.into()),
+                    (ColId(5), profile.clone()),
+                    (ColId(6), (i as i32).into()),
+                    (ColId(7), (segment.nodes[0] < 0).into()),
+                    (ColId(8), sidewalk.into()),
+                ],
+                &WorldGeom::Point(p.point),
+            );
+        }
+    }
+
+    /// A walking path: one continuous pedestrian deck, with any cycle strip drawn
+    /// on top. Walking paths draw no lane markings, only stair treads.
+    fn walking(
+        &mut self,
+        segment: &RoadSegment<'_>,
+        surface: Vec<Polygon>,
+        parts: Vec<Vec<Polygon>>,
+        markings: Vec<(MarkingKind, Ring)>,
+    ) {
+        let s = &segment.section.structure;
+        let strips = &segment.section.parts;
+        self.add(
+            Layer::Walking,
+            s,
+            part(strips[0].kind),
+            &WorldGeom::Polygons(surface),
+        );
+        for (strip, polygons) in strips.iter().zip(parts).skip(1) {
+            self.add(
+                Layer::Part,
+                s,
+                part(strip.kind),
+                &WorldGeom::Polygons(polygons),
+            );
+        }
+        let treads = markings.into_iter().filter(|m| m.0 == MarkingKind::Step);
+        self.markings(s, treads.collect());
+    }
+
+    fn network(
+        &mut self,
+        segments: &[RoadSegment<'_>],
+        crossings: &[Crossing],
+        heights: &BridgeHeights,
+        sources: &[u64],
+    ) {
+        let network = render_network_with_crossings(segments, crossings);
+        for portal in rustile_streets::tunnel_portals(segments, &network) {
+            self.portal(portal);
+        }
+        // Only collect road geometry on levels that need zebra paint.
+        for c in &network.crossings {
+            self.paint_masks.entry(c.structure.layer).or_default();
+        }
+        for (node, j) in network.junctions {
+            self.elevation = heights.height(node).map(|z| (ColId(6), z.into()));
             let s = &j.structure;
+            for edge in j.edges {
+                self.add(Layer::Edge, s, "edge", &WorldGeom::Line(edge));
+            }
             self.markings(s, j.markings);
             for (k, p) in j.strips {
                 self.add(Layer::Part, s, part(k), &WorldGeom::Polygons(p));
@@ -186,20 +363,24 @@ impl Tiles<'_, '_> {
                 &WorldGeom::Polygons(j.carriageway),
             );
         }
-        for (segment, street) in segments.iter().zip(network.roads) {
+        for ((segment, street), source) in segments.iter().zip(network.roads).zip(sources) {
             let Some(street) = street else {
                 continue;
             };
+            self.elevation = None;
+            if raised(&segment.section.structure) {
+                let profile = Value::from(source.to_string());
+                self.elevation = Some((ColId(5), profile.clone()));
+                self.profile(segment, heights, street.trims, &profile);
+            }
             let s = &segment.section.structure;
-            if let [strip] = segment.section.parts.as_slice()
-                && strip.kind.is_pedestrian()
-            {
-                self.add(
-                    Layer::Walking,
-                    s,
-                    part(strip.kind),
-                    &WorldGeom::Polygons(street.surface),
-                );
+            if raised(s) || s.kind == StructureKind::Tunnel {
+                for edge in street.edges {
+                    self.add(Layer::Edge, s, "edge", &WorldGeom::Line(edge));
+                }
+            }
+            if segment.section.walking_path() {
+                self.walking(segment, street.surface, street.parts, street.markings);
                 continue;
             }
             self.add(
@@ -208,11 +389,6 @@ impl Tiles<'_, '_> {
                 "road",
                 &WorldGeom::Polygons(street.surface),
             );
-            if matches!(s.kind, StructureKind::Bridge | StructureKind::Tunnel) {
-                for edge in street.edges {
-                    self.add(Layer::Edge, s, "edge", &WorldGeom::Line(edge));
-                }
-            }
             for (strip, p) in segment.section.parts.iter().zip(street.parts) {
                 self.add(Layer::Part, s, part(strip.kind), &WorldGeom::Polygons(p));
             }
@@ -220,13 +396,24 @@ impl Tiles<'_, '_> {
             for a in street.arrows {
                 let mut attrs = vec![
                     (ColId(1), i32::from(s.layer).into()),
-                    (ColId(5), a.turn.as_str().into()),
-                    (ColId(6), a.bearing.into()),
+                    (ColId(7), a.turn.as_str().into()),
+                    (ColId(8), a.bearing.into()),
                 ];
                 if let Some(tag) = s.kind.tag() {
                     attrs.push((ColId(2), tag.into()));
                 }
                 self.emit(Layer::Arrow, s.layer, attrs, &WorldGeom::Point(a.point));
+            }
+        }
+        self.elevation = None;
+        for c in network.crossings {
+            if !c.polygons.is_empty() {
+                self.add(
+                    Layer::Marking,
+                    &c.structure,
+                    "crossing",
+                    &WorldGeom::Polygons(c.polygons),
+                );
             }
         }
     }
@@ -263,24 +450,120 @@ fn parking_lot(tags: &[(&str, &str)]) -> bool {
         && get("indoor").is_none_or(|v| v == "no")
 }
 
-#[derive(Default)]
-pub(crate) struct Block {
-    ways: Vec<Way>,
-    crossing_ways: Vec<CrossingWay>,
+/// Node ids per chunk of [`SharedNodes`] (as a power of two). Chunks are allocated when a node
+/// id in their range first shows up, so extracts only pay for the id ranges their roads use.
+/// With 2^26 ids per chunk, Romania touched nearly every chunk and paid 3.2 GB like Europe.
+const CHUNK_IDS: u32 = 16;
+/// Node ids from here on (and negative ones) are counted in a map instead: OSM ids are below
+/// 2^34 for years to come.
+const MAX_NODE_ID: u64 = 1 << 36;
+
+/// Node ids used more than once by road ways that are not paths: the junctions where ways are
+/// split and that straightening keeps. Two bits per node id, set from many threads while the
+/// ways are read, so the result does not depend on their order. Covering all of today's OSM
+/// ids (about 13 billion) takes some 3.2 GB.
+struct SharedNodes {
+    chunks: Box<[OnceLock<Box<[AtomicU64]>>]>,
+    /// Use counts of ids outside the chunks, capped at 2.
+    others: Mutex<BTreeMap<i64, u8>>,
 }
 
-/// Nodes kept from pass 1: traffic controls and painted crossings.
+impl SharedNodes {
+    fn new() -> Self {
+        Self {
+            chunks: (0..MAX_NODE_ID >> CHUNK_IDS)
+                .map(|_| OnceLock::new())
+                .collect(),
+            others: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Memory the bitmaps take, in bytes.
+    fn bytes(&self) -> usize {
+        let chunk = 2 * (1 << (CHUNK_IDS - 6)) * size_of::<u64>();
+        self.chunks.iter().filter(|c| c.get().is_some()).count() * chunk
+    }
+
+    /// The chunk of `id`, the word in each half, and the bit.
+    fn locate(id: i64) -> Option<(usize, usize, u64)> {
+        let id = u64::try_from(id).ok().filter(|&id| id < MAX_NODE_ID)?;
+        let local = id & ((1 << CHUNK_IDS) - 1);
+        Some((
+            (id >> CHUNK_IDS) as usize,
+            (local >> 6) as usize,
+            1 << (local & 63),
+        ))
+    }
+
+    fn add(&self, id: i64) {
+        const WORDS: usize = 1 << (CHUNK_IDS - 6);
+        let Some((chunk, word, bit)) = Self::locate(id) else {
+            let mut others = self.others.lock().expect("lock poisoned");
+            let n = others.entry(id).or_insert(0);
+            *n = (*n + 1).min(2);
+            return;
+        };
+        // The first half marks ids seen once, the second ids seen again.
+        let words =
+            self.chunks[chunk].get_or_init(|| (0..2 * WORDS).map(|_| AtomicU64::new(0)).collect());
+        if words[word].fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+            words[WORDS + word].fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    fn contains(&self, id: i64) -> bool {
+        const WORDS: usize = 1 << (CHUNK_IDS - 6);
+        match Self::locate(id) {
+            Some((chunk, word, bit)) => self.chunks[chunk]
+                .get()
+                .is_some_and(|words| words[WORDS + word].load(Ordering::Relaxed) & bit != 0),
+            None => self.others.lock().expect("lock poisoned").get(&id) == Some(&2),
+        }
+    }
+}
+
+/// What pass 1 found: nodes that straightening keeps, and the inputs of signals and crossings.
+#[derive(Default)]
+struct PassOne {
+    signals: Vec<(i64, Signal)>,
+    crossings: Vec<(i64, WorldPoint)>,
+    /// Signal and crossing node ids, sorted.
+    anchors: Vec<i64>,
+}
+
+impl PassOne {
+    fn crossing(&self, id: i64) -> Option<WorldPoint> {
+        self.crossings
+            .binary_search_by_key(&id, |c| c.0)
+            .ok()
+            .map(|i| self.crossings[i].1)
+    }
+}
+
+/// Nodes kept from pass 1, per worker: traffic controls and painted crossings.
 #[derive(Default)]
 pub(crate) struct NodeBlock {
     signals: Vec<(i64, Signal)>,
     crossings: Vec<(i64, WorldPoint)>,
 }
 
-/// A mapped `footway=crossing` way. Crossings are painted from their nodes on the road;
-/// the way only gives the direction the stripes run across it.
-struct CrossingWay {
-    refs: Vec<i64>,
-    line: Ring,
+/// A crossing node on a `footway=crossing` way: `(node, way, position in the way, direction)`.
+/// Crossings are painted from their nodes on the road; the way only gives the direction the
+/// stripes run across it.
+type Across = (i64, i64, usize, Option<[f64; 2]>);
+
+/// Per-worker state of pass 2.
+pub(crate) struct Block<'a> {
+    ways: Option<SortWriter<'a>>,
+    across: Vec<Across>,
+    buf: Vec<u8>,
+}
+
+impl Block<'_> {
+    /// Hands the buffered ways to the sorter and returns the crossing directions.
+    pub(crate) fn finish(self) -> Vec<Across> {
+        self.across
+    }
 }
 
 struct Way {
@@ -291,14 +574,121 @@ struct Way {
     path: bool,
 }
 
+impl Way {
+    fn encode(&self, buf: &mut Vec<u8>) {
+        buf.clear();
+        let mut e = Encoder(buf);
+        e.i64(self.id);
+        e.u8(u8::from(self.path));
+        e.u32(u32::try_from(self.refs.len()).expect("below 2^32 nodes"));
+        for &id in &self.refs {
+            e.i64(id);
+        }
+        e.points(&self.line);
+        self.section.encode(&mut e);
+    }
+
+    fn decode(data: &[u8]) -> Self {
+        let mut d = Decoder(data);
+        let id = d.i64();
+        let path = d.u8() != 0;
+        let refs = (0..d.u32()).map(|_| d.i64()).collect();
+        let line = d.points();
+        Self {
+            id,
+            path,
+            refs,
+            line,
+            section: CrossSection::decode(&mut d),
+        }
+    }
+
+    /// Roads that crossings are painted on.
+    fn shared_at(&self, i: usize, shared: impl Fn(i64) -> bool) -> bool {
+        if self.path {
+            raised(&self.section.structure) && shared(-self.refs[i])
+        } else {
+            shared(self.refs[i])
+        }
+    }
+
+    fn carries_crossings(&self) -> bool {
+        !self.path && self.section.parts.iter().any(|p| p.kind.travel())
+    }
+}
+
+/// Where a segment's neighborhood ends: z15 tiles `lo..=hi` in x and y.
+type Rect = ([u32; 2], [u32; 2]);
+
+/// The sorted records of a derived tile carry their kind in the top bits of the source, so a
+/// tile's roads come first (by way id and segment), then signals and crossings (by node id).
+const SIGNAL: u64 = 1 << 62;
+const CROSSING: u64 = 2 << 62;
+/// Segments of a way are numbered in 12 bits: ways have at most 2,000 nodes.
+const SEGMENT_BITS: u32 = 12;
+
+fn tile_key(tile: TileCoord) -> u64 {
+    (u64::from(tile.x) << ZOOM | u64::from(tile.y)) << 32
+}
+
+fn segment_source(way: i64, seg: usize) -> u64 {
+    assert!(seg < 1 << SEGMENT_BITS, "way {way} has too many segments");
+    (way as u64) << SEGMENT_BITS | seg as u64
+}
+
+/// A segment as sorted: end nodes, line and the way's cross-section.
+fn encode_segment(nodes: [i64; 2], line: &[WorldPoint], section: &CrossSection, buf: &mut Vec<u8>) {
+    let mut e = Encoder(buf);
+    e.i64(nodes[0]);
+    e.i64(nodes[1]);
+    e.points(line);
+    section.encode(&mut e);
+}
+
+fn decode_segment(data: &[u8]) -> ([i64; 2], Ring, CrossSection) {
+    let mut d = Decoder(data);
+    let nodes = [d.i64(), d.i64()];
+    let line = d.points();
+    (nodes, line, CrossSection::decode(&mut d))
+}
+
 impl Extension {
+    /// `dir` holds the street stage's sorts; each gets `budget` bytes of memory.
+    pub(crate) fn new(
+        first_layer: u8,
+        coverage: Option<Coverage>,
+        dir: &Path,
+        budget: usize,
+    ) -> Result<Self> {
+        let sorter = |name: &str, shift| {
+            let path = dir.join(name);
+            Sorter::create(&path, budget, shift)
+                .with_context(|| format!("creating {}", path.display()))
+        };
+        Ok(Self {
+            first_layer,
+            coverage,
+            shared: SharedNodes::new(),
+            pass_one: OnceLock::new(),
+            ways: sorter("ways", 0)?,
+            junctions: sorter("junctions", 0)?,
+            tiles: sorter("tiles", 32)?,
+        })
+    }
+
     fn direct<'a, 'b>(&self, out: &'a mut Writer<'b>, key: u64) -> Tiles<'a, 'b> {
         Tiles {
             out,
             first: self.first_layer,
+            elevation: None,
             owner: None,
+            paint_masks: BTreeMap::new(),
             key,
         }
+    }
+
+    fn pass_one(&self) -> &PassOne {
+        self.pass_one.get().expect("pass 1 finished")
     }
 
     pub(crate) fn node(&self, n: &OsmElement<'_>, nodes: &mut NodeBlock, out: &mut Writer<'_>) {
@@ -316,6 +706,35 @@ impl Extension {
                 &WorldGeom::Point(signal.point),
             );
             nodes.signals.push((n.id, signal));
+        }
+    }
+
+    /// Keeps the signal and crossing nodes of pass 1 for the ways of pass 2.
+    pub(crate) fn nodes_read(&self, blocks: Vec<NodeBlock>) {
+        let mut pass = PassOne::default();
+        for block in blocks {
+            pass.signals.extend(block.signals);
+            pass.crossings.extend(block.crossings);
+        }
+        pass.signals.sort_by_key(|s| s.0);
+        pass.crossings.sort_unstable_by_key(|c| c.0);
+        pass.anchors = pass
+            .signals
+            .iter()
+            .map(|s| s.0)
+            .chain(pass.crossings.iter().map(|c| c.0))
+            .collect();
+        pass.anchors.sort_unstable();
+        pass.anchors.dedup();
+        assert!(self.pass_one.set(pass).is_ok(), "pass 1 read once");
+    }
+
+    /// The pass 2 state of one worker; without the extension it only buffers nothing.
+    pub(crate) fn block(ext: Option<&Self>) -> Block<'_> {
+        Block {
+            ways: ext.map(|e| e.ways.writer()),
+            across: Vec::new(),
+            buf: Vec::new(),
         }
     }
 
@@ -339,8 +758,15 @@ impl Extension {
         };
         let relation =
             tags.contains(&("type", "multipolygon")) || tags.contains(&("type", "boundary"));
+        let mut areas = polygons();
+        if matches!(layer, Layer::Surface) {
+            areas = areas
+                .into_iter()
+                .flat_map(rustile_streets::round_parking_lot)
+                .collect();
+        }
         self.direct(out, (id as u64) << 1 | u64::from(relation))
-            .add(layer, &structure, kind, &WorldGeom::Polygons(polygons()));
+            .add(layer, &structure, kind, &WorldGeom::Polygons(areas));
         true
     }
 
@@ -348,7 +774,7 @@ impl Extension {
         &self,
         w: &OsmElement<'_>,
         nodes: &NodeStore,
-        block: &mut Block,
+        block: &mut Block<'_>,
         out: &mut Writer<'_>,
     ) {
         let OsmGeometry::Way { refs } = w.geometry else {
@@ -373,42 +799,44 @@ impl Extension {
         {
             return;
         }
-        if w.tags.contains(&("footway", "crossing")) {
-            if let Some(line) = points() {
-                block.crossing_ways.push(CrossingWay {
-                    refs: refs.to_vec(),
-                    line,
-                });
-            }
-            return;
-        }
         let Some(section) = CrossSection::read(w.tags) else {
             return;
         };
         let Some(line) = points() else { return };
-        let path = section.parts.len() == 1
-            && (section.parts[0].kind.is_pedestrian()
-                || matches!(section.parts[0].kind, PartKind::CycleTrack(_)));
-        block.ways.push(Way {
+        // Preserve the walking approaches outside the carriageway. The clip
+        // removes asphalt overlap and the crossing node paints the stripes.
+        if w.tags.contains(&("footway", "crossing")) {
+            let pass = self.pass_one();
+            for (i, &id) in refs.iter().enumerate() {
+                if pass.crossing(id).is_some() {
+                    block.across.push((id, w.id, i, tangent(&line, i)));
+                }
+            }
+        }
+        let path = section.is_path();
+        if !path || raised(&section.structure) {
+            for &id in refs {
+                self.shared.add(if path { -id } else { id });
+            }
+        }
+        let way = Way {
             id: w.id,
             refs: refs.to_vec(),
             line,
             section,
             path,
-        });
+        };
+        way.encode(&mut block.buf);
+        if let Some(ways) = &mut block.ways {
+            ways.add(w.id as u64, 0, &block.buf);
+        }
     }
 }
 
-#[derive(Default)]
-struct Neighborhood {
-    roads: Vec<usize>,
-    signals: Vec<Signal>,
-    crossings: Vec<Crossing>,
-}
-
-/// Include adjacent roads beyond the four-pixel output buffer so offsets,
-/// crosswalks and sidewalk cuts use the same context on either side of a tile.
-fn neighbors(line: &[WorldPoint], mut visit: impl FnMut(TileCoord)) {
+/// The z15 tiles whose derivation needs `line`: those it touches, widened beyond the
+/// four-pixel output buffer so offsets, crosswalks and sidewalk cuts use the same context on
+/// either side of a tile.
+fn neighbors(line: &[WorldPoint]) -> Rect {
     const N: u32 = 1 << ZOOM;
     const MARGIN: f64 = 0.125;
     let mut lo = [N; 2];
@@ -420,11 +848,15 @@ fn neighbors(line: &[WorldPoint], mut visit: impl FnMut(TileCoord)) {
             hi[i] = hi[i].max(((v + MARGIN) as u32).min(N - 1));
         }
     }
-    for x in lo[0]..=hi[0] {
-        for y in lo[1]..=hi[1] {
-            visit(TileCoord::new(ZOOM, x, y));
-        }
-    }
+    (lo, hi)
+}
+
+fn rect_tiles((lo, hi): Rect) -> impl Iterator<Item = TileCoord> {
+    (lo[0]..=hi[0]).flat_map(move |x| (lo[1]..=hi[1]).map(move |y| TileCoord::new(ZOOM, x, y)))
+}
+
+fn rect_contains((lo, hi): Rect, tile: TileCoord) -> bool {
+    (lo[0]..=hi[0]).contains(&tile.x) && (lo[1]..=hi[1]).contains(&tile.y)
 }
 
 /// Mapped nodes on a straight street scatter by decimetres, and every lane, curb and
@@ -433,46 +865,34 @@ fn neighbors(line: &[WorldPoint], mut visit: impl FnMut(TileCoord)) {
 const STRAIGHTEN_M: f64 = 0.25;
 
 /// Douglas–Peucker on each stretch between nodes that must stay: way ends, nodes shared
-/// with another road (junctions) and nodes carrying signals or crossings.
-fn straighten(ways: &mut [Way], anchors: &BTreeSet<i64>) {
-    let mut ids = ways
-        .iter()
-        .filter(|w| !w.path)
-        .flat_map(|w| w.refs.iter().copied())
+/// with another road (junctions) and nodes carrying signals or crossings (`anchors`, sorted).
+fn straighten(w: &mut Way, shared: impl Fn(i64) -> bool, anchors: &[i64]) {
+    let n = w.refs.len();
+    if n < 3 {
+        return;
+    }
+    let mut keep = (0..n)
+        .map(|i| {
+            i == 0
+                || i == n - 1
+                || w.shared_at(i, &shared)
+                || anchors.binary_search(&w.refs[i]).is_ok()
+        })
         .collect::<Vec<_>>();
-    ids.par_sort_unstable();
-    let shared = |id: i64| {
-        let start = ids.partition_point(|&n| n < id);
-        ids.get(start + 1) == Some(&id)
-    };
-    ways.par_iter_mut().for_each(|w| {
-        let n = w.refs.len();
-        if n < 3 {
-            return;
-        }
-        let mut keep = (0..n)
-            .map(|i| {
-                i == 0
-                    || i == n - 1
-                    || (!w.path && shared(w.refs[i]))
-                    || anchors.contains(&w.refs[i])
-            })
-            .collect::<Vec<_>>();
-        // World units per metre at this latitude (Web Mercator scale factor).
-        let scale = WORLD_METERS / ((1.0 - 2.0 * w.line[0][1]) * PI).cosh();
-        let tolerance = STRAIGHTEN_M / scale;
-        let fixed = (0..n).filter(|&i| keep[i]).collect::<Vec<_>>();
-        for pair in fixed.windows(2) {
-            douglas_peucker(&w.line, pair[0], pair[1], tolerance, &mut keep);
-        }
-        if keep.iter().all(|&k| k) {
-            return;
-        }
-        let mut i = 0;
-        w.refs.retain(|_| (keep[i], i += 1).0);
-        let mut i = 0;
-        w.line.retain(|_| (keep[i], i += 1).0);
-    });
+    // World units per metre at this latitude (Web Mercator scale factor).
+    let scale = WORLD_METERS / ((1.0 - 2.0 * w.line[0][1]) * PI).cosh();
+    let tolerance = STRAIGHTEN_M / scale;
+    let fixed = (0..n).filter(|&i| keep[i]).collect::<Vec<_>>();
+    for pair in fixed.windows(2) {
+        douglas_peucker(&w.line, pair[0], pair[1], tolerance, &mut keep);
+    }
+    if keep.iter().all(|&k| k) {
+        return;
+    }
+    let mut i = 0;
+    w.refs.retain(|_| (keep[i], i += 1).0);
+    let mut i = 0;
+    w.line.retain(|_| (keep[i], i += 1).0);
 }
 
 fn douglas_peucker(
@@ -504,58 +924,34 @@ fn douglas_peucker(
     }
 }
 
-/// Stripes run along the crossing way through the node when one is mapped, otherwise
-/// straight across the road. The line reaches past the whole cross-section and is cut to
-/// the carriageway when the tile is derived.
-fn node_crossings(
-    ways: &[Way],
-    crossing_ways: &[CrossingWay],
-    nodes: &[(i64, WorldPoint)],
-) -> Vec<Crossing> {
-    let wanted = nodes.iter().map(|n| n.0).collect::<BTreeSet<_>>();
-    let mut on_road = BTreeMap::new();
-    for (w, way) in ways.iter().enumerate() {
-        if way.path || !way.section.parts.iter().any(|p| p.kind.travel()) {
-            continue;
-        }
-        for (i, id) in way.refs.iter().enumerate() {
-            if wanted.contains(id) {
-                on_road.entry(*id).or_insert((w, i));
-            }
-        }
-    }
-    let mut across = BTreeMap::new();
-    for c in crossing_ways {
-        for (i, id) in c.refs.iter().enumerate() {
-            if wanted.contains(id) {
-                across.entry(*id).or_insert_with(|| tangent(&c.line, i));
-            }
-        }
-    }
-    nodes
-        .iter()
-        .filter_map(|&(id, point)| {
-            let &(w, i) = on_road.get(&id)?;
-            let road = &ways[w];
-            let direction = across.get(&id).copied().flatten().or_else(|| {
-                let [x, y] = tangent(&road.line, i)?;
-                Some([-y, x])
-            })?;
-            let width = road.section.parts.iter().map(|p| p.width).sum::<f64>();
-            let scale = WORLD_METERS / ((1.0 - 2.0 * point[1]) * PI).cosh();
-            let reach = (width + 3.) / scale;
-            let [dx, dy] = direction;
-            Some(Crossing {
-                way_id: id,
-                structure: road.section.structure.clone(),
-                line: vec![
-                    [point[0] - reach * dx, point[1] - reach * dy],
-                    [point[0] + reach * dx, point[1] + reach * dy],
-                ],
-                at: Some(road.line[i]),
-            })
-        })
-        .collect()
+/// The crossing a crossing node at `road.refs[i]` paints. Stripes run along the crossing way
+/// through the node when one is mapped (`across`), otherwise straight across the road. The
+/// line reaches past the whole cross-section and is cut to the carriageway when the tile is
+/// derived.
+fn node_crossing(
+    road: &Way,
+    i: usize,
+    id: i64,
+    point: WorldPoint,
+    across: Option<[f64; 2]>,
+) -> Option<Crossing> {
+    let direction = across.or_else(|| {
+        let [x, y] = tangent(&road.line, i)?;
+        Some([-y, x])
+    })?;
+    let width = road.section.parts.iter().map(|p| p.width).sum::<f64>();
+    let scale = WORLD_METERS / ((1.0 - 2.0 * point[1]) * PI).cosh();
+    let reach = (width + 3.) / scale;
+    let [dx, dy] = direction;
+    Some(Crossing {
+        way_id: id,
+        structure: road.section.structure.clone(),
+        line: vec![
+            [point[0] - reach * dx, point[1] - reach * dy],
+            [point[0] + reach * dx, point[1] + reach * dy],
+        ],
+        at: Some(road.line[i]),
+    })
 }
 
 /// Unit direction of a line at one of its points, from its neighbours.
@@ -567,148 +963,395 @@ fn tangent(line: &[WorldPoint], i: usize) -> Option<[f64; 2]> {
     (len > 0.).then(|| [dx / len, dy / len])
 }
 
-fn split(ways: &[Way]) -> Vec<RoadSegment<'_>> {
-    let mut ids = ways
-        .iter()
-        .filter(|w| !w.path)
-        .flat_map(|w| w.refs.iter().copied())
-        .collect::<Vec<_>>();
-    ids.par_sort_unstable();
-    let shared = |id: i64| {
-        let start = ids.partition_point(|&n| n < id);
-        ids.get(start + 1) == Some(&id)
-    };
+/// Splits a road at its shared nodes into `(end nodes, first and last index)` segments.
+fn split(w: &Way, shared: impl Fn(i64) -> bool) -> Vec<([i64; 2], [usize; 2])> {
     let mut segments = Vec::new();
-    for w in ways {
-        let mut start = 0;
-        for end in 1..w.refs.len() {
-            if end + 1 != w.refs.len() && (w.path || !shared(w.refs[end])) {
-                continue;
-            }
-            // Paths keep their own endpoints and never create motor junctions.
-            let n = segments.len() as i64;
-            let nodes = if w.path {
-                [-2 * n - 1, -2 * n - 2]
-            } else {
-                [w.refs[start], w.refs[end]]
-            };
-            segments.push(RoadSegment {
-                nodes,
-                line: &w.line[start..=end],
-                section: &w.section,
-                signals: &[],
-                crossings: &[],
-            });
-            start = end;
+    let mut start = 0;
+    for end in 1..w.refs.len() {
+        if end + 1 != w.refs.len() && !w.shared_at(end, &shared) {
+            continue;
         }
+        // Paths keep their own endpoints and never create motor junctions.
+        let nodes = if w.path {
+            [-w.refs[start], -w.refs[end]]
+        } else {
+            [w.refs[start], w.refs[end]]
+        };
+        segments.push((nodes, [start, end]));
+        start = end;
     }
     segments
 }
 
-impl Extension {
-    pub(crate) fn finish(&self, blocks: Vec<Block>, nodes: Vec<NodeBlock>, store: &FeatureStore) {
-        let mut ways = Vec::new();
-        let mut crossing_ways = Vec::new();
-        for block in blocks {
-            ways.extend(block.ways);
-            crossing_ways.extend(block.crossing_ways);
-        }
-        let (mut signals, mut crossing_nodes) = (Vec::new(), Vec::new());
-        for block in nodes {
-            signals.extend(block.signals);
-            crossing_nodes.extend(block.crossings);
-        }
-        ways.par_sort_unstable_by_key(|w| w.id);
-        signals.sort_by_key(|s| s.0);
-        crossing_nodes.sort_unstable_by_key(|c| c.0);
-        let anchors = signals
-            .iter()
-            .map(|s| s.0)
-            .chain(crossing_nodes.iter().map(|c| c.0))
-            .collect::<BTreeSet<_>>();
-        straighten(&mut ways, &anchors);
-        let crossings = node_crossings(&ways, &crossing_ways, &crossing_nodes);
-        let roads = split(&ways);
-        let mut jobs = BTreeMap::<TileCoord, Neighborhood>::new();
-        let mut ends = Vec::new();
-        for (i, road) in roads.iter().enumerate() {
-            neighbors(road.line, |tile| {
-                if self.coverage.as_ref().is_none_or(|c| c.contains(tile)) {
-                    jobs.entry(tile).or_default().roads.push(i);
-                }
-            });
-            for node in road.nodes {
-                if node >= 0 {
-                    ends.push((node, i));
-                }
+/// Runs `f` on every group of `sorter` from all threads, each with its own `init` state.
+fn par_groups<T>(
+    sorter: &Sorter,
+    init: impl Fn() -> T + Sync + Send,
+    f: impl Fn(&mut T, Group) + Sync + Send,
+) -> Result<()> {
+    let error = Mutex::new(None);
+    sorter
+        .groups()
+        .context("reading sorted street data")?
+        .par_bridge()
+        .for_each_init(init, |state, group| match group {
+            Ok(group) => f(state, group),
+            Err(e) => {
+                error.lock().expect("lock poisoned").get_or_insert(e);
             }
-        }
-        ends.par_sort_unstable();
-        for (_, signal) in signals {
-            neighbors(&[signal.point], |tile| {
-                if let Some(job) = jobs.get_mut(&tile) {
-                    job.signals.push(signal.clone());
-                }
-            });
-        }
-        for crossing in crossings {
-            neighbors(&crossing.line, |tile| {
-                if let Some(job) = jobs.get_mut(&tile) {
-                    job.crossings.push(crossing.clone());
-                }
-            });
-        }
-        info!(
-            tiles = jobs.len(),
-            segments = roads.len(),
-            "deriving detailed streets"
-        );
-        jobs.into_par_iter().for_each_init(
-            || store.writer(),
-            |out, (tile, mut job)| {
-                // A long segment's far junction can be outside the neighborhood.
-                // Include every arm there so trims never depend on the tile.
-                let count = job.roads.len();
-                for i in 0..count {
-                    for node in roads[job.roads[i]].nodes {
-                        if node < 0 {
-                            continue;
+        });
+    match error.into_inner().expect("lock poisoned") {
+        Some(e) => Err(e).context("reading sorted street data"),
+        None => Ok(()),
+    }
+}
+
+/// A crossing found on a road: `(node, way, position in the way, crossing)`.
+type Candidate = (i64, i64, usize, Crossing);
+
+/// Stage 1: straightens and splits each way, and files every segment under the tiles of its
+/// neighborhood and under both its end nodes. Returns the crossings found on roads.
+fn segment_ways(
+    ways: &Sorter,
+    tiles: &Sorter,
+    junctions: &Sorter,
+    shared: &SharedNodes,
+    pass: &PassOne,
+    across: &[Across],
+    covered: &(impl Fn(TileCoord) -> bool + Sync),
+) -> Result<Vec<Candidate>> {
+    let candidates = Mutex::new(Vec::new());
+    // Ground paths need only mark contacts with the raised path graph.
+    let path_nodes = shared
+        .others
+        .lock()
+        .expect("lock poisoned")
+        .range(..0)
+        .map(|(&id, _)| id)
+        .collect::<Vec<_>>();
+    par_groups(
+        ways,
+        || (tiles.writer(), junctions.writer(), Vec::new(), Vec::new()),
+        |(tile_out, junction_out, buf, entry), group| {
+            for data in group.features() {
+                let mut way = Way::decode(data);
+                if way.path && !raised(&way.section.structure) {
+                    for &id in &way.refs {
+                        if path_nodes.binary_search(&-id).is_ok() {
+                            junction_out.add((-id) as u64, segment_source(way.id, 0), &[0]);
                         }
-                        let start = ends.partition_point(|&(n, _)| n < node);
-                        job.roads.extend(
-                            ends[start..]
-                                .iter()
-                                .take_while(|(n, _)| *n == node)
-                                .map(|&(_, i)| i),
-                        );
                     }
                 }
-                job.roads.sort_unstable();
-                job.roads.dedup();
-                let segments = job
-                    .roads
-                    .iter()
-                    .map(|&i| RoadSegment {
-                        signals: &job.signals,
-                        ..roads[i]
-                    })
-                    .collect::<Vec<_>>();
-                // Reserve the high bit for derived paths sharing a layer with OSM areas.
-                Tiles {
-                    out,
-                    first: self.first_layer,
-                    owner: Some(tile),
-                    key: 1 << 63,
+                straighten(&mut way, |id| shared.contains(id), &pass.anchors);
+                if way.carries_crossings() {
+                    let mut found = Vec::new();
+                    for (i, &id) in way.refs.iter().enumerate() {
+                        let Some(point) = pass.crossing(id) else {
+                            continue;
+                        };
+                        let dir = across
+                            .binary_search_by_key(&id, |a| a.0)
+                            .ok()
+                            .and_then(|k| across[k].3);
+                        if let Some(c) = node_crossing(&way, i, id, point, dir) {
+                            found.push((id, way.id, i, c));
+                        }
+                    }
+                    if !found.is_empty() {
+                        candidates.lock().expect("lock poisoned").extend(found);
+                    }
                 }
-                .network(&segments, &job.crossings);
-            },
+                for (seg, (nodes, [start, end])) in split(&way, |id| shared.contains(id))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let line = &way.line[start..=end];
+                    let source = segment_source(way.id, seg);
+                    buf.clear();
+                    encode_segment(nodes, line, &way.section, buf);
+                    let rect = neighbors(line);
+                    for tile in rect_tiles(rect).filter(|&t| covered(t)) {
+                        tile_out.add(tile_key(tile), source, buf);
+                    }
+                    entry.clear();
+                    for v in [rect.0[0], rect.0[1], rect.1[0], rect.1[1]] {
+                        entry.extend_from_slice(&v.to_le_bytes());
+                    }
+                    // Skip geometry decoding at junctions without a bridge.
+                    entry.push(u8::from(raised(&way.section.structure)));
+                    entry.extend_from_slice(buf);
+                    for node in nodes
+                        .into_iter()
+                        .filter(|&n| n >= 0 || raised(&way.section.structure))
+                    {
+                        junction_out.add(node as u64, source, entry);
+                    }
+                }
+            }
+        },
+    )?;
+    Ok(candidates.into_inner().expect("lock poisoned"))
+}
+
+/// Files signals and the crossings at their nodes under the tiles that need them. The first
+/// road way by id that holds a crossing node paints it.
+fn file_nodes(tiles: &Sorter, pass: &PassOne, mut candidates: Vec<Candidate>) -> usize {
+    candidates.sort_unstable_by_key(|&(node, way, i, _)| (node, way, i));
+    candidates.dedup_by_key(|c| c.0);
+    let mut out = tiles.writer();
+    let mut buf = Vec::new();
+    for (id, signal) in &pass.signals {
+        buf.clear();
+        signal.encode(&mut Encoder(&mut buf));
+        for tile in rect_tiles(neighbors(&[signal.point])) {
+            out.add(tile_key(tile), SIGNAL | *id as u64, &buf);
+        }
+    }
+    for (id, _, _, crossing) in &candidates {
+        buf.clear();
+        crossing.encode(&mut Encoder(&mut buf));
+        for tile in rect_tiles(neighbors(&crossing.line)) {
+            out.add(tile_key(tile), CROSSING | *id as u64, &buf);
+        }
+    }
+    candidates.len()
+}
+
+/// Stage 2: a long segment's far junction can be outside a tile's neighborhood. Adds every arm
+/// at a segment's ends to the segment's tiles, so trims never depend on the tile.
+fn file_arms(
+    junctions: &Sorter,
+    tiles: &Sorter,
+    covered: &(impl Fn(TileCoord) -> bool + Sync),
+) -> Result<BridgeHeights> {
+    let graph = Mutex::new(BTreeMap::new());
+    par_groups(
+        junctions,
+        || tiles.writer(),
+        |out, group| {
+            let id = group.tile_id as i64;
+            let mut bridge = BridgeNode::default();
+            let mut has_bridge = false;
+            let mut ground = false;
+            let arms = group
+                .entries()
+                .filter_map(|(_, source, data)| {
+                    if data.len() == 1 {
+                        ground = true;
+                        return None;
+                    }
+                    let v = |i: usize| {
+                        u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().expect("4 bytes"))
+                    };
+                    let segment = &data[17..];
+                    if data[16] != 0 {
+                        let ([a, b], line, section) = decode_segment(segment);
+                        bridge.connect(if a == id { b } else { a }, &line, &section);
+                        has_bridge = true;
+                    } else {
+                        ground = true;
+                    }
+                    Some((source, ([v(0), v(1)], [v(2), v(3)]), segment))
+                })
+                .collect::<Vec<_>>();
+            if has_bridge {
+                graph
+                    .lock()
+                    .expect("lock poisoned")
+                    .insert(id, (bridge, ground));
+            }
+            if id < 0 {
+                return;
+            }
+            for &(a, rect, _) in &arms {
+                for &(b, other, segment) in &arms {
+                    if a == b {
+                        continue;
+                    }
+                    for tile in rect_tiles(rect).filter(|&t| !rect_contains(other, t) && covered(t))
+                    {
+                        out.add(tile_key(tile), b, segment);
+                    }
+                }
+            }
+        },
+    )?;
+    Ok(BridgeHeights::solve(
+        &graph.into_inner().expect("lock poisoned"),
+    ))
+}
+
+/// Stage 3: derives each tile's network from its segments, signals and crossings. Returns the
+/// number of tiles with roads.
+fn derive_tiles(
+    tiles: &Sorter,
+    store: &FeatureStore,
+    first_layer: u8,
+    heights: &BridgeHeights,
+) -> Result<u64> {
+    let count = AtomicU64::new(0);
+    par_groups(
+        tiles,
+        || store.writer(),
+        |out, group| {
+            let id = group.tile_id;
+            let tile = TileCoord::new(ZOOM, (id >> ZOOM) as u32, (id & ((1 << ZOOM) - 1)) as u32);
+            let mut roads = Vec::new();
+            let mut sources = Vec::new();
+            let mut signals = Vec::new();
+            let mut crossings = Vec::new();
+            let mut last = None;
+            for (_, source, data) in group.entries() {
+                if source >= CROSSING {
+                    crossings.push(Crossing::decode(&mut Decoder(data)));
+                } else if source >= SIGNAL {
+                    signals.push(Signal::decode(&mut Decoder(data)));
+                } else if last != Some(source) {
+                    last = Some(source);
+                    sources.push(source);
+                    roads.push(decode_segment(data));
+                }
+            }
+            if roads.is_empty() {
+                return;
+            }
+            count.fetch_add(1, Ordering::Relaxed);
+            // Resolve the grade before junctions, crossings and portals use it.
+            for i in 0..roads.len() {
+                let (_, line, section) = &roads[i];
+                let nearby = roads.iter().map(|(_, axis, road)| (axis.as_slice(), road));
+                if section.is_level_underpass(line, nearby) {
+                    roads[i].2.structure.kind = StructureKind::Covered;
+                }
+            }
+            let segments = roads
+                .iter()
+                .map(|(nodes, line, section)| RoadSegment {
+                    nodes: *nodes,
+                    line,
+                    section,
+                    signals: &signals,
+                    crossings: &[],
+                })
+                .collect::<Vec<_>>();
+            // Reserve the high bit for derived paths sharing a layer with OSM areas.
+            Tiles {
+                out,
+                first: first_layer,
+                elevation: None,
+                owner: Some(tile),
+                paint_masks: BTreeMap::new(),
+                key: 1 << 63,
+            }
+            .network(&segments, &crossings, heights, &sources);
+        },
+    )?;
+    Ok(count.into_inner())
+}
+
+impl Extension {
+    /// Derives the street networks once all OSM passes are done and the node store is freed.
+    /// Each stage streams one sort into the next, so memory stays at the sort budgets, the
+    /// shared-node bitmaps and the signal and crossing nodes.
+    pub(crate) fn finish(self, blocks: Vec<Vec<Across>>, store: &FeatureStore) -> Result<()> {
+        let Self {
+            first_layer,
+            coverage,
+            shared,
+            pass_one,
+            ways,
+            junctions,
+            tiles,
+        } = self;
+        let pass = pass_one.into_inner().unwrap_or_default();
+        let covered = |tile: TileCoord| coverage.as_ref().is_none_or(|c| c.contains(tile));
+
+        // The crossing way with the lowest id sets each crossing node's direction.
+        let mut across = blocks.into_iter().flatten().collect::<Vec<_>>();
+        across.sort_unstable_by_key(|&(node, way, i, _)| (node, way, i));
+        across.dedup_by_key(|a| a.0);
+
+        let t = Instant::now();
+        let candidates =
+            segment_ways(&ways, &tiles, &junctions, &shared, &pass, &across, &covered)?;
+        info!(
+            ways = ways.len(),
+            shared_nodes_mib = shared.bytes() >> 20,
+            segment_tiles = tiles.len(),
+            segment_ends = junctions.len(),
+            elapsed = ?t.elapsed(),
+            "streets: segments"
         );
+        drop((ways, shared, across));
+        let crossings = file_nodes(&tiles, &pass, candidates);
+        drop(pass);
+
+        let t = Instant::now();
+        let heights = file_arms(&junctions, &tiles, &covered)?;
+        info!(
+            segment_tiles = tiles.len(),
+            crossings,
+            elapsed = ?t.elapsed(),
+            "streets: junction arms"
+        );
+        drop(junctions);
+
+        let t = Instant::now();
+        let count = derive_tiles(&tiles, store, first_layer, &heights)?;
+        info!(tiles = count, elapsed = ?t.elapsed(), "streets: tiles");
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shared-node test of a build over `ways`.
+    fn shared_in(ways: &[Way]) -> SharedNodes {
+        let shared = SharedNodes::new();
+        for w in ways.iter().filter(|w| !w.path) {
+            for &id in &w.refs {
+                shared.add(id);
+            }
+        }
+        shared
+    }
+
+    #[test]
+    fn shared_nodes_count_ids_in_and_out_of_the_bitmaps() {
+        let shared = SharedNodes::new();
+        for id in [7, 7, 9, -3, -3, 1 << 40, 5 << 36, 5 << 36] {
+            shared.add(id);
+        }
+        assert!(shared.contains(7) && shared.contains(-3) && shared.contains(5 << 36));
+        assert!(!shared.contains(9) && !shared.contains(1 << 40) && !shared.contains(8));
+        assert_eq!(shared.bytes(), 2 * (1 << (CHUNK_IDS - 6)) * 8);
+    }
+
+    #[test]
+    fn ways_and_segments_survive_encoding() {
+        let way = Way {
+            id: 12,
+            refs: vec![1, 2, 3],
+            line: vec![[0.1, 0.2], [0.3, 0.4], [0.5, 1. / 3.]],
+            section: CrossSection::read(&[("highway", "primary"), ("lanes", "4")]).unwrap(),
+            path: false,
+        };
+        let mut buf = Vec::new();
+        way.encode(&mut buf);
+        let back = Way::decode(&buf);
+        assert_eq!(
+            (back.id, &back.refs, &back.line, back.path),
+            (12, &way.refs, &way.line, false)
+        );
+        assert_eq!(format!("{:?}", back.section), format!("{:?}", way.section));
+        buf.clear();
+        encode_segment([1, 3], &way.line, &way.section, &mut buf);
+        let (nodes, line, section) = decode_segment(&buf);
+        assert_eq!((nodes, &line), ([1, 3], &way.line));
+        assert_eq!(format!("{section:?}"), format!("{:?}", way.section));
+    }
 
     #[test]
     fn shared_road_nodes_split_both_ways_but_footways_do_not() {
@@ -728,14 +1371,32 @@ mod tests {
             way(2, vec![5, 2, 6], false),
             way(3, vec![2, 3], true),
         ];
-        let segments = split(&ways);
-        assert_eq!(segments.len(), 5);
-        assert_eq!(segments[0].nodes, [1, 2]);
-        assert_eq!(segments[1].nodes, [2, 4]);
-        assert_eq!(segments[1].line.len(), 3);
-        assert_eq!(segments[2].nodes, [5, 2]);
-        assert_eq!(segments[3].nodes, [2, 6]);
-        assert!(segments[4].nodes.iter().all(|&id| id < 0));
+        let shared = shared_in(&ways);
+        let split = |w: &Way| split(w, |id| shared.contains(id));
+        assert_eq!(split(&ways[0]), [([1, 2], [0, 1]), ([2, 4], [1, 3])]);
+        assert_eq!(split(&ways[1]), [([5, 2], [0, 1]), ([2, 6], [1, 2])]);
+        let path = split(&ways[2]);
+        assert_eq!(path.len(), 1);
+        assert!(path[0].0.iter().all(|&id| id < 0));
+    }
+
+    #[test]
+    fn raised_paths_split_at_stair_landings_without_splitting_motor_roads() {
+        let mut path = Way {
+            id: 1,
+            refs: vec![10, 11, 12],
+            line: vec![[0., 0.], [0.001, 0.], [0.002, 0.]],
+            section: CrossSection::read(&[("highway", "footway"), ("bridge", "yes")]).unwrap(),
+            path: true,
+        };
+        let shared = |id| id == -11;
+        straighten(&mut path, shared, &[]);
+        assert_eq!(
+            split(&path, shared),
+            [([-10, -11], [0, 1]), ([-11, -12], [1, 2])]
+        );
+        path.path = false;
+        assert_eq!(split(&path, shared), [([10, 12], [0, 2])]);
     }
 
     #[test]
@@ -790,7 +1451,10 @@ mod tests {
                 vec![[0.5 + 20. * m, 0.5], [0.5 + 20. * m, 0.5 + 10. * m]],
             ),
         ];
-        straighten(&mut ways, &BTreeSet::new());
+        let shared = shared_in(&ways);
+        for w in &mut ways {
+            straighten(w, |id| shared.contains(id), &[]);
+        }
         // Node 3 joins way 2 and node 5 is the bend; 2 and 4 are scatter.
         assert_eq!(ways[0].refs, [1, 3, 5, 6]);
         assert_eq!(ways[0].line.len(), 4);
@@ -808,17 +1472,12 @@ mod tests {
             section: CrossSection::read(&[("highway", "residential")]).unwrap(),
             path: false,
         };
-        // A diagonal crossing way through node 2; node 3 has none; node 9 is on no road.
-        let across = CrossingWay {
-            refs: vec![10, 2, 11],
-            line: vec![at(5., -5.), at(10., 0.), at(15., 5.)],
-        };
-        let crossings = node_crossings(
-            &[road],
-            &[across],
-            &[(2, at(10., 0.)), (3, at(20., 0.)), (9, at(50., 0.))],
-        );
-        assert_eq!(crossings.len(), 2);
+        // A diagonal crossing way through node 2; node 3 has none.
+        let across = tangent(&[at(5., -5.), at(10., 0.), at(15., 5.)], 1);
+        let crossings = [
+            node_crossing(&road, 1, 2, at(10., 0.), across).unwrap(),
+            node_crossing(&road, 2, 3, at(20., 0.), None).unwrap(),
+        ];
         let direction = |c: &Crossing| {
             let [a, b] = [c.line[0], c.line[1]];
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -836,8 +1495,7 @@ mod tests {
 
     #[test]
     fn junction_on_a_tile_corner_reaches_each_neighbor_once() {
-        let mut tiles = Vec::new();
-        neighbors(&[[0.5, 0.5], [0.5, 0.5]], |tile| tiles.push(tile));
+        let mut tiles = rect_tiles(neighbors(&[[0.5, 0.5], [0.5, 0.5]])).collect::<Vec<_>>();
         assert_eq!(tiles.len(), 4);
         tiles.dedup();
         assert_eq!(tiles.len(), 4);

@@ -123,6 +123,27 @@ fn clear(stop: &[Point; 2], crossing: &[Point]) -> bool {
     })
 }
 
+/// Tread edges across a staircase, every 0.4 m along its trimmed centreline and
+/// centred on it. OSM rarely gives the number of steps, so the spacing only shows
+/// that this is a staircase, not where its steps are.
+pub(super) fn steps(
+    frame: &Frame,
+    line: &[Point],
+    left: f64,
+    width: f64,
+    out: &mut Vec<(MarkingKind, Ring)>,
+) {
+    const TREAD: f64 = 0.4;
+    let length: f64 = line.windows(2).map(|p| distance(p[0], p[1])).sum();
+    let count = (length / TREAD).floor() as usize;
+    let start = (length - count as f64 * TREAD) / 2.;
+    for i in 0..=count {
+        let (p, d) = sample(line, start + i as f64 * TREAD);
+        let edge = [beside(p, d, left - 0.1), beside(p, d, left - width + 0.1)];
+        out.push((MarkingKind::Step, frame.line(&edge)));
+    }
+}
+
 pub(super) fn parking(
     frame: &Frame,
     line: &[Point],

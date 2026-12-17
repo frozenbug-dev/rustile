@@ -52,9 +52,15 @@ impl Structure {
                 };
             }
         }
+        // An open footway can keep the subway's layer up to a street crossing.
+        // Only a tagged tunnel defines the underground part of a walking route.
         let kind = if get("covered") == Some("yes") {
             StructureKind::Covered
         } else if layer < 0
+            && !matches!(
+                get("highway"),
+                Some("sidewalk" | "footway" | "pedestrian" | "path" | "steps" | "bridleway")
+            )
             && get("tunnel") != Some("no")
             && matches!(get("cutting"), None | Some("no"))
         {
