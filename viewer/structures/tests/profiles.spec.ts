@@ -34,3 +34,32 @@ test('adjacent ramps and walking spans keep their own grades across tile buffers
   expect(result.spanAt('up', [6, 0])?.height).toBe(5)
   expect(result.samples).toHaveLength(4)
 })
+
+test('sidewalk bridges beside a road deck share its heights, footbridges keep their own', () => {
+  const road = (station: number, height: number) => ({
+    properties: { profile: 'road', station, height, layer: 1, width: 12, bearing: 90, depth: 1.2 },
+    geometry: { type: 'Point' as const, coordinates: [station * 5, 0] },
+  })
+  const walk = (profile: string, station: number, height: number, sidewalk: boolean) => ({
+    properties: {
+      profile,
+      station,
+      height,
+      path: true,
+      sidewalk,
+      layer: 1,
+      width: 2,
+      bearing: 90,
+      depth: 0.45,
+    },
+    geometry: { type: 'Point' as const, coordinates: [station * 5, 7.5] },
+  })
+  const features = [
+    ...[0, 0.7, 0.7, 0.7, 0].map((h, i) => road(i, h)),
+    ...[0, 1.5, 3, 1.5, 0].map((h, i) => walk('sidewalk', i, h, true)),
+    ...[0, 1.5, 3, 1.5, 0].map((h, i) => walk('footbridge', i, h, false)),
+  ]
+  const result = profiles(() => features, frame)
+  expect(result.spanAt('sidewalk', [10, 7.5])?.height).toBeCloseTo(0.7)
+  expect(result.spanAt('footbridge', [10, 7.5])?.height).toBe(3)
+})

@@ -10,6 +10,8 @@ test('one snapshot per scene, with contiguous portal, shadow and solid batches',
   const read: Features = (layer) => {
     reads.set(layer, (reads.get(layer) ?? 0) + 1)
     switch (layer) {
+      // A mapped bridge outline covering the road must not create another deck.
+      case 'bridge_areas':
       case 'street_surfaces':
         return [
           {
@@ -66,4 +68,80 @@ test('one snapshot per scene, with contiguous portal, shadow and solid batches',
 test('segment projection handles repeated points and clamps beyond endpoints', () => {
   expect(projectSegment([3, 4], [0, 0], [0, 0])).toEqual({ t: 0, d2: 25 })
   expect(projectSegment([3, 4], [0, 0], [2, 0])).toEqual({ t: 1, d2: 17 })
+})
+
+test('bridge zebra polygons follow the deck as paint without adding a slab', () => {
+  const scene = buildScene(
+    (layer) =>
+      layer === 'lane_markings'
+        ? [
+            {
+              properties: { kind: 'crossing', structure: 'bridge', height: 5 },
+              geometry: {
+                type: 'Polygon',
+                coordinates: [
+                  [
+                    [0, 0],
+                    [3, 0],
+                    [3, 0.5],
+                    [0, 0.5],
+                    [0, 0],
+                  ],
+                ],
+              },
+            },
+          ]
+        : [],
+    frame,
+    false,
+  )
+  expect(scene.decks).toBe(0)
+  expect(scene.batches).toHaveLength(1)
+  const { mesh, count } = scene.batches[0]
+  expect(count).toBe(6)
+  for (let i = 0; i < mesh.data.length; i += stride) {
+    expect(mesh.data[i + 2]).toBeCloseTo(5.09)
+    expect(mesh.data[i + 6]).toBe(0.5)
+    expect(mesh.data[i + 3]).toBe(1)
+  }
+})
+
+test('pedestrian decks use the dotted fill, road and cycle decks do not', () => {
+  const cases: [string, string, boolean][] = [
+    ['pedestrian_areas', 'footway', true],
+    ['pedestrian_areas', 'pedestrian', true],
+    ['intersections', 'sidewalk', true],
+    ['street_parts', 'sidewalk', true],
+    ['intersections', 'carriageway', false],
+    ['street_parts', 'cycle_track', false],
+  ]
+  for (const [source, kind, dotted] of cases) {
+    const scene = buildScene(
+      (layer) =>
+        layer === source
+          ? [
+              {
+                properties: { kind, structure: 'bridge', height: 5 },
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [
+                    [
+                      [0, 0],
+                      [3, 0],
+                      [3, 2],
+                      [0, 2],
+                      [0, 0],
+                    ],
+                  ],
+                },
+              },
+            ]
+          : [],
+      frame,
+      false,
+    )
+    const dots = scene.batches.filter((b) => b.dotted)
+    expect(dots.length, `${source} ${kind}`).toBe(dotted ? 1 : 0)
+    expect(dots.every((b) => !b.shadow)).toBe(true)
+  }
 })

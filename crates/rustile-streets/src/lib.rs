@@ -11,6 +11,8 @@ mod markings;
 mod network;
 pub use network::{Network, RoadSegment, render_network, render_network_with_crossings};
 mod offset;
+mod parking;
+pub use parking::round_parking_lot;
 mod section;
 mod structure;
 mod tunnel;
@@ -62,11 +64,14 @@ pub enum MarkingKind {
     Center,
     Lane,
     Cycle,
+    CycleCrossing,
     Edge,
     Bus,
     Parking,
     ParkingSpace,
     Stop,
+    /// The edge of a tread, across a staircase.
+    Step,
 }
 
 /// Street geometry in world coordinates. Parts are in cross-section order from left to right.
@@ -186,6 +191,11 @@ pub fn build(
     let right = &sides[parts.len()];
     let mut markings = Vec::new();
     if marked {
+        if parts.len() == 1 && matches!(parts[0].kind, PartKind::CycleTrack(_)) {
+            for side in [left, right] {
+                markings.push((MarkingKind::CycleCrossing, frame.line(&side.edge)));
+            }
+        }
         for (pair, boundary) in parts.windows(2).zip(&sides[1..]) {
             if let Some(kind) = MarkingKind::between(pair[0].kind, pair[1].kind) {
                 markings.push((kind, frame.line(&boundary.edge)));
@@ -193,6 +203,15 @@ pub fn build(
         }
     }
     markings::parking(&frame, &line, parts, line_offset, &mut markings);
+    if let [
+        StreetPart {
+            kind: PartKind::Steps,
+            width,
+        },
+    ] = parts
+    {
+        markings::steps(&frame, &line, line_offset, *width, &mut markings);
+    }
     let mut directions = parts.iter().filter_map(|p| match p.kind {
         PartKind::Driving(d) => Some(d),
         _ => None,

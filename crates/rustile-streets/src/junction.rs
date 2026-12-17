@@ -311,36 +311,116 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
         ends[i].trim = ends[i].trim.max(first).min(ends[i].limit);
         ends[j].trim = ends[j].trim.max(second).min(ends[j].limit);
     }
-    if ends.len() >= 3
+    let mut result = if ends.len() >= 3
         && let Some(single) = ends.iter().position(|a| {
             ends.iter()
                 .all(|b| a.index == b.index || (gap(a, b) - PI).abs() <= 35_f64.to_radians())
-        })
-    {
-        return fork(&mut ends, single, &frame, bridge);
-    }
-    let outline = boundary(&ends, true);
+        }) {
+        fork(&mut ends, single, &frame, bridge)?
+    } else {
+        intersection(&ends, &frame, bridge)?
+    };
+    // Forks can change the trims, and their lane counts need not match for
+    // a cycle lane to have one clear continuation across the split.
+    connect_cycles(&ends, arms, &frame, &mut result);
+    Some(result)
+}
+
+fn intersection(ends: &[End], frame: &Frame, bridge: bool) -> Option<Junction> {
+    let outline = boundary(ends, true);
     let carriageway =
-        boundary(&ends, false).overlay(&outline, OverlayRule::Intersect, FillRule::NonZero);
+        boundary(ends, false).overlay(&outline, OverlayRule::Intersect, FillRule::NonZero);
     if carriageway.len() != 1 {
         return None;
     }
     let sidewalk = corners(&outline, &carriageway);
     let mut trims = vec![0.; ends.len()];
-    for e in &ends {
+    for e in ends {
         trims[e.index] = e.trim;
     }
     Some(Junction {
         trims,
         edges: if bridge {
-            deck_edges(&frame, &ends, &outline)
+            deck_edges(frame, ends, &outline)
         } else {
             Vec::new()
         },
-        carriageway: world(&frame, carriageway),
-        sidewalk: world(&frame, sidewalk),
+        carriageway: world(frame, carriageway),
+        sidewalk: world(frame, sidewalk),
         ..Junction::default()
     })
+}
+
+// Prefer a through movement, then follow an inside corner. Offsets are relative
+// to the outward tangent, so the far arm must use the opposite side.
+fn connect_cycles(ends: &[End], arms: &[Arm<'_>], frame: &Frame, result: &mut Junction) {
+    use crate::Direction;
+    let mut cycles = Vec::new();
+    for end in ends {
+        for &(kind, left, right) in &end.strips {
+            let (PartKind::CycleTrack(dir) | PartKind::CycleLane(dir)) = kind else {
+                continue;
+            };
+            let arm = arms[end.index];
+            let outward = if arm.at_start { dir } else { dir.reverse() };
+            cycles.push((end, kind, left, right, outward));
+        }
+    }
+    let partner = |i: usize| {
+        let (a, _, l, r, d) = cycles[i];
+        let compatible = |b: &End, x: f64, y: f64, e: Direction| {
+            (l + r).is_sign_positive() != (x + y).is_sign_positive()
+                && (d == Direction::Both || e == Direction::Both || d != e)
+                && arms[a.index].section.structure.level()
+                    == arms[b.index].section.structure.level()
+        };
+        let mut through = None;
+        let mut corner = None;
+        for (j, &(b, _, x, y, e)) in cycles.iter().enumerate() {
+            if !compatible(b, x, y, e) {
+                continue;
+            }
+            if (gap(a, b) - PI).abs() <= 35_f64.to_radians() {
+                if through.replace((j, false)).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            // Only join strips facing the same curb. Never cut across a
+            // third arm or double back between the branches of a fork.
+            let (from, to) = if l + r > 0. { (a, b) } else { (b, a) };
+            let angle = gap(from, to);
+            if (45_f64.to_radians()..145_f64.to_radians()).contains(&angle)
+                && !ends
+                    .iter()
+                    .any(|end| end.index != from.index && gap(from, end) < angle)
+            {
+                corner = Some((j, true));
+            }
+        }
+        through.or(corner)
+    };
+    for (i, &(a, kind, l, r, _)) in cycles.iter().enumerate() {
+        let Some((j, corner)) = partner(i) else {
+            continue;
+        };
+        if j <= i || partner(j) != Some((i, corner)) {
+            continue;
+        }
+        let (b, _, x, y, _) = cycles[j];
+        let left = curve(a, l, b, y, corner);
+        let right = curve(a, r, b, x, corner);
+        let strip = between(left.clone(), right.clone());
+        if strip.len() != 1 {
+            continue;
+        }
+        result.strips.push((kind, world(frame, strip)));
+        for edge in [left, right] {
+            result
+                .markings
+                .push((MarkingKind::CycleCrossing, frame.line(&edge)));
+        }
+    }
 }
 
 // A union can split a cut into several pieces. Test both vertices against

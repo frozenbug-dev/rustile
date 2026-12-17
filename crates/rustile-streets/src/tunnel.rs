@@ -1,11 +1,71 @@
 //! Open approaches at the transition between a tunnel and the surface.
 use crate::{
-    Frame, MarkingKind, RoadSegment, StreetPart, StructureKind,
+    CrossSection, Frame, MarkingKind, RoadSegment, Side, StreetPart, StructureKind,
+    crossings::{Bounds, intersects},
     markings::{beside, sample},
 };
+use i_overlay::{core::fill_rule::FillRule, float::clip::FloatClip, string::clip::ClipRule};
 use rustile_core::WorldPoint;
-use rustile_geom::line_length;
+use rustile_geom::{Polygon, Ring, line_length};
 use std::collections::BTreeMap;
+
+impl CrossSection {
+    /// A short tunnel at layer zero may simply describe the space below a
+    /// raised deck. Require a crossing and majority coverage so a nearby
+    /// bridge cannot flatten a long tunnel or one running alongside it.
+    pub fn is_level_underpass<'a>(
+        &self,
+        line: &[WorldPoint],
+        nearby: impl Iterator<Item = (&'a [WorldPoint], &'a Self)>,
+    ) -> bool {
+        if self.structure.kind != StructureKind::Tunnel
+            || self.structure.layer != 0
+            || self.structure.subtype.is_some()
+            || line.len() < 2
+        {
+            return false;
+        }
+        let frame = Frame::new(line[0]);
+        let local =
+            |points: &[WorldPoint]| points.iter().map(|&p| frame.local(p)).collect::<Ring>();
+        let path = local(line);
+        let length = line_length(&path);
+        // Keep the entire search within the street tile's neighbourhood (metres).
+        if length <= 0. || length > 80. {
+            return false;
+        }
+        let bounds = Bounds::new(line, 0.);
+        let mut decks = Vec::new();
+        for (axis, section) in nearby {
+            let structure = &section.structure;
+            if structure.kind != StructureKind::Bridge
+                || structure.level() <= 0
+                || !bounds.meets(axis)
+            {
+                continue;
+            }
+            let mut axis = local(axis);
+            axis.dedup();
+            if !intersects(&path, &axis) {
+                continue;
+            }
+            let left = section.line_offset;
+            let right = left - section.parts.iter().map(|p| p.width).sum::<f64>();
+            decks.extend(Side::new(&axis, left).band(&Side::new(&axis, right)));
+        }
+        let rule = ClipRule {
+            invert: false,
+            boundary_included: true,
+        };
+        !decks.is_empty()
+            && path
+                .clip_by(&decks, FillRule::NonZero, rule)
+                .iter()
+                .map(|part| line_length(part))
+                .sum::<f64>()
+                > length / 2.
+    }
+}
 
 #[derive(Debug)]
 pub struct Portal {
@@ -22,7 +82,7 @@ pub struct Portal {
 
 /// Only a single through connection identifies an unambiguous approach. Never
 /// excavate a surface intersection or place portals between adjacent tunnel ways.
-pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
+pub fn tunnel_portals(roads: &[RoadSegment<'_>], network: &crate::Network) -> Vec<Portal> {
     let mut ends = BTreeMap::new();
     for road in roads.iter().filter(|r| {
         let s = &r.section.structure;
@@ -40,7 +100,7 @@ pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
         return Vec::new();
     }
     let mut approaches = BTreeMap::new();
-    for road in roads {
+    for (index, road) in roads.iter().enumerate() {
         if road.section.structure.kind == StructureKind::Tunnel {
             continue;
         }
@@ -50,14 +110,15 @@ pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
                 if road.section.structure.kind == StructureKind::Ground
                     && road.section.structure.layer <= 0
                 {
-                    approaches.insert(node, (road, end, *layer));
+                    approaches.insert(node, (index, end, *layer));
                 }
             }
         }
     }
     approaches
         .into_iter()
-        .filter_map(|(node, (road, end, layer))| {
+        .filter_map(|(node, (index, end, layer))| {
+            let road = &roads[index];
             if ends[&node].0 != 2 {
                 return None;
             }
@@ -81,7 +142,17 @@ pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
             } else {
                 0.9
             };
-            let run = (line_length(&line) * fraction).min(60.);
+            let length = line_length(&line);
+            let mut run = (length * fraction).min(60.);
+            if road.section.walking_path() {
+                let surface = &network.roads[index].as_ref()?.surface;
+                // Keep the entire mouth at the tagged endpoint. Stop short of the
+                // first carriageway even if the footway resumes on the far side.
+                let visible = visible_approach(&line, surface, &frame)?;
+                if visible < length - 0.001 {
+                    run = run.min(visible - width / 2.);
+                }
+            }
             if run < 4. || width < 0.5 {
                 return None;
             }
@@ -99,8 +170,8 @@ pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
                 .map(|(i, &s)| {
                     let marking = parts
                         .get(i + 1)
-                        .and_then(|next| MarkingKind::between(s.kind, next.kind))
-                        .filter(|m| road.section.marked || *m != MarkingKind::Lane);
+                        .filter(|_| road.section.marked)
+                        .and_then(|next| MarkingKind::between(s.kind, next.kind));
                     (s, marking)
                 })
                 .collect();
@@ -114,4 +185,27 @@ pub fn tunnel_portals(roads: &[RoadSegment<'_>]) -> Vec<Portal> {
             })
         })
         .collect()
+}
+
+/// Length in metres of the continuous walking surface from the tunnel mouth.
+fn visible_approach(line: &Ring, surface: &[Polygon], frame: &Frame) -> Option<f64> {
+    let mask = surface
+        .iter()
+        .map(|polygon| {
+            polygon
+                .iter()
+                .map(|ring| ring.iter().map(|&p| frame.local(p)).collect::<Ring>())
+                .collect::<Polygon>()
+        })
+        .collect::<Vec<_>>();
+    let rule = ClipRule {
+        invert: false,
+        boundary_included: true,
+    };
+    line.clip_by(&mask, FillRule::NonZero, rule)
+        .into_iter()
+        .find_map(|piece| {
+            let near = |p: &WorldPoint| (p[0] - line[0][0]).hypot(p[1] - line[0][1]) < 0.001;
+            (near(piece.first()?) || near(piece.last()?)).then(|| line_length(&piece))
+        })
 }

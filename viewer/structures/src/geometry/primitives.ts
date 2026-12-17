@@ -1,18 +1,16 @@
 import type { Point, Vertex, Height } from '../core/types'
 import type { Mesh } from '../geometry/mesh'
 import earcut, { flatten } from 'earcut'
-import type { Position } from 'geojson'
 import { length2, cast } from './polyline'
 
 export function fill(
   mesh: Mesh,
-  rings: Position[][],
+  coords: Point[][],
   height: Height,
   color: number,
   offset = 0,
-  shadow = false,
+  { shadow = false, opacity = 1 }: { shadow?: boolean; opacity?: number } = {},
 ) {
-  const coords = rings.map((r) => r.map(mesh.frame.point))
   const { vertices, holes } = flatten(coords)
   const indices = earcut(vertices, holes)
   const points = coords.flat()
@@ -27,7 +25,7 @@ export function fill(
       bc = length2(b, c),
       ca = length2(c, a)
     if (Math.max(ab, bc, ca) <= 36) {
-      mesh.tri(raised(a), raised(b), raised(c), color, shadow ? 0.18 : 1)
+      mesh.tri(raised(a), raised(b), raised(c), color, opacity)
       return
     }
     if (bc >= ab && bc >= ca) [a, b, c] = [b, c, a]
@@ -47,6 +45,7 @@ export function strip(
   width: number,
   color: number,
   offset: number,
+  opacity = 1,
 ) {
   const dx = b[0] - a[0],
     dy = b[1] - a[1],
@@ -55,5 +54,5 @@ export function strip(
   const x = ((dy / length) * width) / 2,
     y = ((-dx / length) * width) / 2
   const point = ([u, v]: Point, k: number): Vertex => [u + k * x, v + k * y, h([u, v]) + offset]
-  mesh.quad(point(a, -1), point(a, 1), point(b, 1), point(b, -1), color)
+  mesh.quad(point(a, -1), point(a, 1), point(b, 1), point(b, -1), color, opacity)
 }

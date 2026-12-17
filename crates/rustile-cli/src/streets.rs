@@ -6,10 +6,10 @@ use crate::pipeline::{BUFFER, Coverage};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rustile_core::{
-    ColId, ColumnDef, ColumnType, EXTENT, LayerId, LayerSchema, RenderedFeature, TileCoord, Value,
-    WorldPoint, lon_lat_to_world,
+    ColId, ColumnDef, ColumnType, EXTENT, LayerId, LayerSchema, RenderedFeature, TileCoord,
+    TileGeom, Value, WorldPoint, lon_lat_to_world,
 };
-use rustile_geom::{Polygon, RenderOptions, Ring, WORLD_METERS, WorldGeom, render};
+use rustile_geom::{Polygon, RenderOptions, Ring, TileMask, WORLD_METERS, WorldGeom, render};
 use rustile_osm::{NodeStore, OsmElement, OsmGeometry};
 use rustile_sort::{FeatureStore, SortWriter, Sorter, Tile as Group, Writer, pack_key};
 use rustile_streets::{
@@ -99,6 +99,8 @@ pub(crate) fn layers() -> [LayerSchema; 11] {
                 ColumnDef::new("profile", ColumnType::Str),
                 ColumnDef::new("station", ColumnType::I32),
                 ColumnDef::new("path", ColumnType::Bool),
+                // A separately mapped sidewalk, which the viewer lays beside its road.
+                ColumnDef::new("sidewalk", ColumnType::Bool),
             ];
             PROFILE
         } else if name == "lane_arrows" {
@@ -126,6 +128,7 @@ struct Tiles<'a, 'b> {
     out: &'a mut Writer<'b>,
     first: u8,
     owner: Option<TileCoord>,
+    paint_masks: BTreeMap<i8, TileMask>,
     key: u64,
     elevation: Option<(ColId, Value)>,
 }
@@ -174,10 +177,23 @@ impl Tiles<'_, '_> {
             attrs.push(attr.clone());
             attrs.sort_by_key(|a| a.0.0);
         }
+        let surface = matches!(layer, Layer::Surface)
+            || (matches!(layer, Layer::Junction)
+                && matches!(attrs.first(), Some((_, Value::Str(kind))) if kind.as_ref() == "carriageway"));
         let attrs = Arc::from(attrs);
-        render(geometry, ZOOM, &opts, |tile, geom| {
+        render(geometry, ZOOM, &opts, |tile, mut geom| {
             if self.owner.is_some_and(|owner| owner != tile) {
                 return;
+            }
+            if let Some(mask) = self.paint_masks.get_mut(&level) {
+                if surface {
+                    mask.add(&geom);
+                } else if let (Layer::Marking, TileGeom::Polygons(paint)) = (layer, &mut geom) {
+                    mask.clip(paint);
+                    if paint.is_empty() {
+                        return;
+                    }
+                }
             }
             let layer = LayerId(self.first + layer as u8);
             self.out.add(
@@ -200,11 +216,13 @@ impl Tiles<'_, '_> {
                 MarkingKind::Stop => "stop",
                 MarkingKind::Bus => "bus",
                 MarkingKind::Cycle => "cycle",
+                MarkingKind::CycleCrossing => "cycle_crossing",
                 MarkingKind::ParkingSpace => "parking_space",
                 MarkingKind::Parking => "parking",
                 MarkingKind::Center => "center",
                 MarkingKind::Edge => "edge",
                 MarkingKind::Lane => "lane",
+                MarkingKind::Step => "step",
             };
             self.add(Layer::Marking, s, tag, &WorldGeom::Line(line));
         }
@@ -252,6 +270,12 @@ impl Tiles<'_, '_> {
         profile: &Value,
     ) {
         let level = segment.section.structure.layer;
+        let sidewalk = segment.nodes[0] < 0
+            && segment
+                .section
+                .parts
+                .first()
+                .is_some_and(|p| p.kind == PartKind::Sidewalk);
         for (i, p) in heights.samples(segment, trims).into_iter().enumerate() {
             self.emit(
                 Layer::Profile,
@@ -265,10 +289,40 @@ impl Tiles<'_, '_> {
                     (ColId(5), profile.clone()),
                     (ColId(6), (i as i32).into()),
                     (ColId(7), (segment.nodes[0] < 0).into()),
+                    (ColId(8), sidewalk.into()),
                 ],
                 &WorldGeom::Point(p.point),
             );
         }
+    }
+
+    /// A walking path: one continuous pedestrian deck, with any cycle strip drawn
+    /// on top. Walking paths draw no lane markings, only stair treads.
+    fn walking(
+        &mut self,
+        segment: &RoadSegment<'_>,
+        surface: Vec<Polygon>,
+        parts: Vec<Vec<Polygon>>,
+        markings: Vec<(MarkingKind, Ring)>,
+    ) {
+        let s = &segment.section.structure;
+        let strips = &segment.section.parts;
+        self.add(
+            Layer::Walking,
+            s,
+            part(strips[0].kind),
+            &WorldGeom::Polygons(surface),
+        );
+        for (strip, polygons) in strips.iter().zip(parts).skip(1) {
+            self.add(
+                Layer::Part,
+                s,
+                part(strip.kind),
+                &WorldGeom::Polygons(polygons),
+            );
+        }
+        let treads = markings.into_iter().filter(|m| m.0 == MarkingKind::Step);
+        self.markings(s, treads.collect());
     }
 
     fn network(
@@ -278,19 +332,13 @@ impl Tiles<'_, '_> {
         heights: &BridgeHeights,
         sources: &[u64],
     ) {
-        for portal in rustile_streets::tunnel_portals(segments) {
+        let network = render_network_with_crossings(segments, crossings);
+        for portal in rustile_streets::tunnel_portals(segments, &network) {
             self.portal(portal);
         }
-        let network = render_network_with_crossings(segments, crossings);
-        for c in network.crossings {
-            for line in c.lines {
-                self.add(
-                    Layer::Marking,
-                    &c.structure,
-                    "crossing",
-                    &WorldGeom::Line(line),
-                );
-            }
+        // Only collect road geometry on levels that need zebra paint.
+        for c in &network.crossings {
+            self.paint_masks.entry(c.structure.layer).or_default();
         }
         for (node, j) in network.junctions {
             self.elevation = heights.height(node).map(|z| (ColId(6), z.into()));
@@ -331,15 +379,8 @@ impl Tiles<'_, '_> {
                     self.add(Layer::Edge, s, "edge", &WorldGeom::Line(edge));
                 }
             }
-            if let [strip] = segment.section.parts.as_slice()
-                && strip.kind.is_pedestrian()
-            {
-                self.add(
-                    Layer::Walking,
-                    s,
-                    part(strip.kind),
-                    &WorldGeom::Polygons(street.surface),
-                );
+            if segment.section.walking_path() {
+                self.walking(segment, street.surface, street.parts, street.markings);
                 continue;
             }
             self.add(
@@ -362,6 +403,17 @@ impl Tiles<'_, '_> {
                     attrs.push((ColId(2), tag.into()));
                 }
                 self.emit(Layer::Arrow, s.layer, attrs, &WorldGeom::Point(a.point));
+            }
+        }
+        self.elevation = None;
+        for c in network.crossings {
+            if !c.polygons.is_empty() {
+                self.add(
+                    Layer::Marking,
+                    &c.structure,
+                    "crossing",
+                    &WorldGeom::Polygons(c.polygons),
+                );
             }
         }
     }
@@ -630,6 +682,7 @@ impl Extension {
             first: self.first_layer,
             elevation: None,
             owner: None,
+            paint_masks: BTreeMap::new(),
             key,
         }
     }
@@ -705,8 +758,15 @@ impl Extension {
         };
         let relation =
             tags.contains(&("type", "multipolygon")) || tags.contains(&("type", "boundary"));
+        let mut areas = polygons();
+        if matches!(layer, Layer::Surface) {
+            areas = areas
+                .into_iter()
+                .flat_map(rustile_streets::round_parking_lot)
+                .collect();
+        }
         self.direct(out, (id as u64) << 1 | u64::from(relation))
-            .add(layer, &structure, kind, &WorldGeom::Polygons(polygons()));
+            .add(layer, &structure, kind, &WorldGeom::Polygons(areas));
         true
     }
 
@@ -753,9 +813,7 @@ impl Extension {
                 }
             }
         }
-        let path = section.parts.len() == 1
-            && (section.parts[0].kind.is_pedestrian()
-                || matches!(section.parts[0].kind, PartKind::CycleTrack(_)));
+        let path = section.is_path();
         if !path || raised(&section.structure) {
             for &id in refs {
                 self.shared.add(if path { -id } else { id });
@@ -1158,6 +1216,14 @@ fn derive_tiles(
                 return;
             }
             count.fetch_add(1, Ordering::Relaxed);
+            // Resolve the grade before junctions, crossings and portals use it.
+            for i in 0..roads.len() {
+                let (_, line, section) = &roads[i];
+                let nearby = roads.iter().map(|(_, axis, road)| (axis.as_slice(), road));
+                if section.is_level_underpass(line, nearby) {
+                    roads[i].2.structure.kind = StructureKind::Covered;
+                }
+            }
             let segments = roads
                 .iter()
                 .map(|(nodes, line, section)| RoadSegment {
@@ -1174,6 +1240,7 @@ fn derive_tiles(
                 first: first_layer,
                 elevation: None,
                 owner: Some(tile),
+                paint_masks: BTreeMap::new(),
                 key: 1 << 63,
             }
             .network(&segments, &crossings, heights, &sources);

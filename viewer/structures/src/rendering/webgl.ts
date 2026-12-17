@@ -62,6 +62,7 @@ function locate(gl: WebGL2RenderingContext, program: WebGLProgram) {
   return {
     matrix: uniform('matrix'),
     viewport: uniform('viewport'),
+    pattern: uniform('pattern'),
     sections: uniform('sections'),
     cuts: uniform('cuts[0]'),
     halfWidth: uniform('halfWidth'),
@@ -94,7 +95,17 @@ export function createRenderer(gl: WebGL2RenderingContext) {
       gl.enable(gl.BLEND)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
       gl.uniform2f(uniforms.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight)
-      for (const { mesh, start, count, portal, shadow } of batches) {
+      for (const { mesh, start, count, portal, shadow, dotted } of batches) {
+        // Match the 4 px path sprite at z19. Reduce the world origin to
+        // a single repeat before uploading so dots stay fixed when panning.
+        const { origin, unit } = mesh.frame
+        const repeats = dotted ? (512 * 2 ** 19) / 4 : 0
+        gl.uniform3f(
+          uniforms.pattern,
+          (origin.x * repeats) % 1,
+          (origin.y * repeats) % 1,
+          unit * repeats,
+        )
         const m = projection(mesh, matrix)
         gl.uniformMatrix4fv(uniforms.matrix, false, m)
         gl.uniform1i(uniforms.sections, portal ? portal.cuts.length / 4 : 0)

@@ -22,7 +22,7 @@ export function deck(
   // The slab is 1.3 m deep but stops at grade near the abutments.
   const la = Math.max(0, ha - 1.3),
     lb = Math.max(0, hb - 1.3)
-  mesh.quad(at(a, -1, ha), at(a, 1, ha), at(b, 1, hb), at(b, -1, hb), material.ballast)
+  mesh.quad(at(a, -1, ha), at(a, 1, ha), at(b, 1, hb), at(b, -1, hb), material.railDeck)
   mesh.quad(at(a, -1, la), at(a, 1, la), at(b, 1, lb), at(b, -1, lb), material.underside)
   for (const side of [-1, 1]) {
     mesh.quad(
@@ -59,15 +59,7 @@ export function deck(
   )
 }
 
-export function track(
-  mesh: Mesh,
-  a: Point,
-  b: Point,
-  ha: number,
-  hb: number,
-  embedded: boolean,
-  bed = true,
-) {
+export function track(mesh: Mesh, a: Point, b: Point, ha: number, hb: number, embedded: boolean) {
   const { u, v, nx, ny } = frameOf(a, b)
   const at = (t: number, side: number, z: number): Vertex => [
     a[0] + (b[0] - a[0]) * t + nx * side,
@@ -77,15 +69,12 @@ export function track(
   const band = (l: number, r: number, z: number, color: number) =>
     mesh.quad(at(0, l, z), at(0, r, z), at(1, r, z), at(1, l, z), color)
   if (embedded) {
-    // Grooved rails set flush in a paved track bed between the road lanes.
-    if (bed) band(-1.4, 1.4, 0.06, material.tramBed)
     for (const s of [-1, 1]) {
       band((s * GAUGE) / 2 - 0.045, (s * GAUGE) / 2 + 0.045, 0.1, material.steel)
       band(s * (GAUGE / 2 - 0.06) - 0.015, s * (GAUGE / 2 - 0.06) + 0.015, 0.105, material.groove)
     }
     return
   }
-  band(-1.6, 1.6, 0.03, material.ballast)
   // Sleeper positions come from the position along the segment's direction, so
   // the copies of a line in neighbouring tile buffers put them in the same places.
   const sa = a[0] * u + a[1] * v,

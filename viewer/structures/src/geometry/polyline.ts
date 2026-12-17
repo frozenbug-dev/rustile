@@ -44,3 +44,30 @@ export function frameOf(a: Point, b: Point) {
 export function length2(a: Point, b: Point) {
   return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
 }
+
+// Heights where a neighbouring deck is known replace a structure's own; points
+// between known ones are interpolated. Towards an end, the structure's own ramp
+// is scaled to meet the last known height, so it never steps where the deck
+// beside it ends. Used for tracks and sidewalks beside road bridges.
+export function fillGaps(own: number[], known: (number | undefined)[]) {
+  const out = [...own]
+  const found = known.flatMap((h, i) => (h == null ? [] : [i]))
+  if (!found.length) return out
+  const first = found[0],
+    last = found.at(-1)!
+  for (let i = 0; i < own.length; i++) {
+    const h = known[i]
+    if (h != null) out[i] = h
+    else if (i < first || i > last) {
+      const j = i < first ? first : last
+      out[i] = Math.min(known[j]!, (own[i] * known[j]!) / Math.max(0.5, own[j]))
+    } else {
+      let a = i,
+        b = i
+      while (known[a] == null) a--
+      while (known[b] == null) b++
+      out[i] = known[a]! + ((known[b]! - known[a]!) * (i - a)) / (b - a)
+    }
+  }
+  return out
+}

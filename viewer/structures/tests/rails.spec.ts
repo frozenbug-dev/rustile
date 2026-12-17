@@ -130,3 +130,27 @@ test('rail bridges get their own deck rising from the abutments', () => {
   expect(samples.length).toBeGreaterThan(10)
   expect(samples.every((s) => s.height <= 7 && s.level === 1)).toBe(true)
 })
+
+test('tram and rail tracks leave the surface between the rails visible', () => {
+  for (const kind of ['tram', 'rail']) {
+    const mesh = new Mesh(frame)
+    surface(
+      tracksOf([
+        {
+          kind,
+          path: [
+            [0, 0],
+            [0, 2],
+          ],
+        },
+      ]),
+      mesh,
+      [],
+    )
+    const z = heights(mesh)
+    expect(z.length).toBeGreaterThan(0)
+    // Only the rails and sleepers reach 0.1 m or higher. A bed would cover the ground below.
+    expect(Math.min(...z)).toBeCloseTo(0.1)
+    expect(Math.max(...z)).toBeCloseTo(kind === 'tram' ? 0.105 : 0.24)
+  }
+})

@@ -4,13 +4,13 @@ import type { Mesh } from '../geometry/mesh'
 import type { Sample, profiles } from '../sources/profiles'
 import type { Piece } from '../sources/tracks'
 import { entrance } from './tunnels'
-import { frameOf, project, densify } from '../geometry/polyline'
+import { frameOf, project, densify, fillGaps } from '../geometry/polyline'
 import { deck, track } from './trackGeometry'
 
 type Opening = ReturnType<typeof entrance>
 type Profile = ReturnType<typeof profiles>
 const light = (kind: string) => kind === 'tram' || kind === 'light_rail'
-// Trams have grooved rails in a paved bed everywhere; other tracks lie on sleepers.
+// Trams use grooved rails. Other tracks lie on sleepers.
 const grooved = (kind: string) => kind === 'tram'
 
 // Where a structure meets a surface line of any track kind: an abutment or a portal.
@@ -49,7 +49,7 @@ function smooth(t: number) {
 
 /**
  * Tracks on bridges. A track inside a road deck is laid on that deck; any other
- * rail bridge gets its own ballasted deck, rising from its abutments over 32 m
+ * rail bridge gets its own deck, rising from its abutments over 32 m
  * to an illustrative 6 m (trams) or 7 m (rail). Returns pier samples for decks.
  */
 export function tracks(all: Piece[], mesh: Mesh, shade: Mesh, profile: Profile) {
@@ -71,7 +71,7 @@ export function tracks(all: Piece[], mesh: Mesh, shade: Mesh, profile: Profile) 
     const embedded = decksUnder.filter(Boolean).length * 2 >= path.length
     // A separate track deck beside a road bridge takes the road's height.
     const known = path.map((p, i) => (embedded ? decksUnder[i] : profile.deckAt(p, 6))?.height)
-    const heights = fillGaps(path, known, own)
+    const heights = fillGaps(path.map(own), known)
     if (!embedded) for (const [x, y] of path) distance = Math.min(distance, Math.hypot(x, y))
     const width = light(piece.kind) ? 3.8 : 4.6
     if (!embedded) decks++
@@ -98,32 +98,6 @@ export function tracks(all: Piece[], mesh: Mesh, shade: Mesh, profile: Profile) 
   return { samples, decks, distance }
 }
 
-// Points without a road deck nearby are interpolated between the ones that have
-// one. Towards an end, the abutment ramp is scaled to meet the last road height,
-// so the deck never steps where the road deck beside it ends.
-function fillGaps(path: Point[], known: (number | undefined)[], own: (p: Point) => number) {
-  const out = path.map(own)
-  const found = known.flatMap((h, i) => (h == null ? [] : [i]))
-  if (!found.length) return out
-  const first = found[0],
-    last = found.at(-1)!
-  for (let i = 0; i < path.length; i++) {
-    const h = known[i]
-    if (h != null) out[i] = h
-    else if (i < first || i > last) {
-      const j = i < first ? first : last
-      out[i] = Math.min(known[j]!, (own(path[i]) * known[j]!) / Math.max(0.5, own(path[j])))
-    } else {
-      let a = i,
-        b = i
-      while (known[a] == null) a--
-      while (known[b] == null) b++
-      out[i] = known[a]! + ((known[b]! - known[a]!) * (i - a)) / (b - a)
-    }
-  }
-  return out
-}
-
 /**
  * Open ramps down to tram and rail tunnels, built where a tunnel meets a surface
  * track. The ramp follows the surface track outwards at 7% for trams and 3.5% for
@@ -135,9 +109,7 @@ export function railPortals(all: Piece[], frame: Frame, roads: Opening[]) {
   return joins(tunnels, ground).flatMap(({ p, inward, kind }) => {
     const depth = light(kind) ? 5.6 : 7
     const path = follow(p, inward, ground, depth / (light(kind) ? 0.07 : 0.035))
-    // Trams sharing a road tunnel run down the road's ramp: lay the rails on its
-    // floor, in the same paved bed as on the street, instead of cutting a second
-    // trench beside it.
+    // Trams sharing a road tunnel follow its existing floor.
     const steps = densify(path, 2)
     const start = steps.slice(0, 11)
     const road = roads.find(
@@ -149,7 +121,7 @@ export function railPortals(all: Piece[], frame: Frame, roads: Opening[]) {
           b = steps[i]
         const on = (q: Point) => road.floorAt(q) != null
         if (!on(a) && !on(b)) continue
-        // The piece crossing the top of the ramp is cut there, to meet the street bed.
+        // The piece crossing the top of the ramp is cut there, to meet the surface rails.
         if (!on(a)) a = edge(a, b, on)
         else if (!on(b)) b = edge(b, a, on)
         track(road.mesh, a, b, road.floorAt(a)!, road.floorAt(b)!, true)

@@ -25,9 +25,7 @@ export async function loadStyle(server: string, source: string, styleName: strin
     attribution: '© OpenStreetMap contributors',
   }
   if (detail) {
-    style.layers = style.layers.filter(
-      (l) => !/^(label-address-|symbol-transit-|poi-|label-street-)/.test(l.id),
-    )
+    style.layers = style.layers.filter((l) => !/^(label-address-|symbol-transit-|poi-)/.test(l.id))
   } else {
     // The combined style fades centerlines out when detailed streets take over.
     style.layers = style.layers.filter((l) => !l.id.startsWith('detail-'))

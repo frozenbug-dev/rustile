@@ -115,12 +115,16 @@ impl Side {
         let mut ring = self.edge.clone();
         ring.extend(right.edge.iter().rev());
         let direct = ring.simplify_shape(FillRule::NonZero);
-        let buffered = self.sided_band(right);
+        let mut buffered = self.sided_band(right);
         // Tight bends can swallow part of an offset. In that case the joined
         // edges cut off a corner and the single-sided buffers preserve it.
         if (polygons_area(&direct) - polygons_area(&buffered)).abs() < 0.001 {
             direct
         } else {
+            for ring in buffered.iter_mut().flatten() {
+                remove_spikes(ring);
+            }
+            buffered.retain(|p| p[0].len() >= 3);
             buffered
         }
     }
@@ -143,5 +147,35 @@ impl Side {
             self.area
                 .overlay(&right.area, OverlayRule::Union, FillRule::NonZero)
         }
+    }
+}
+
+/// A difference of two buffers can run out and back along the same end
+/// cap. Remove sub-millimetre slivers before rounding creates a triangle.
+fn remove_spikes(ring: &mut Ring) {
+    let mut i = 0;
+    while i < ring.len() && ring.len() >= 3 {
+        let tip = ring[i];
+        let a = add(ring[(i + ring.len() - 1) % ring.len()], scale(tip, -1.));
+        let b = add(ring[(i + 1) % ring.len()], scale(tip, -1.));
+        let length = a[0].hypot(a[1]).max(b[0].hypot(b[1]));
+        if a[0] * b[0] + a[1] * b[1] > 0. && cross(a, b).abs() < 0.001 * length {
+            ring.remove(i);
+            i = i.saturating_sub(1);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_a_retraced_cap_but_preserves_the_strip() {
+        let mut ring = vec![[0., 0.], [6., 0.], [6., 6.], [6.00001, 1.5], [0., 1.5]];
+        remove_spikes(&mut ring);
+        assert_eq!(ring, [[0., 0.], [6., 0.], [6.00001, 1.5], [0., 1.5]]);
     }
 }
