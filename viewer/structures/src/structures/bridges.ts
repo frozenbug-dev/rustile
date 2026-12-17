@@ -1,4 +1,5 @@
-import { material, surfaceColor } from '../materials'
+import { DeckFootprints } from './walls'
+import { material, surfaceColor, WALKING } from '../materials'
 import type { Frame, Point, Vertex, Height } from '../core/types'
 import type { Mesh } from '../geometry/mesh'
 import type { Features } from '../sources/features'
@@ -8,7 +9,6 @@ import { length2, projectSegment } from '../geometry/polyline'
 import type { profiles } from '../sources/profiles'
 
 const sources = [
-  'bridge_areas',
   'street_surfaces',
   'intersections',
   'pedestrian_areas',
@@ -22,6 +22,7 @@ export function bridges(
   features: Features,
   mesh: Mesh,
   shade: Mesh,
+  paths: Mesh,
   profile: ReturnType<typeof profiles>,
 ) {
   const frame = mesh.frame
@@ -30,11 +31,13 @@ export function bridges(
     features: features(sourceLayer),
   }))
   const ends = abutments(data, frame)
+  // Surface and junction layers precede structure_edges so the walls can be clipped against both.
+  const footprints = new DeckFootprints()
   let decks = 0
   for (const { sourceLayer, features } of data) {
     for (const f of features) {
       const { layer, kind, surface } = f.properties
-      if (sourceLayer !== 'bridge_areas' && !elevated(f.properties)) continue
+      if (!elevated(f.properties)) continue
       const level = Math.max(1, Number(layer) || 1)
       const approaches = ends.get(level) ?? []
       const { profile: id, height: fixed } = f.properties
@@ -42,30 +45,27 @@ export function bridges(
       const g = f.geometry
       if (g.type === 'Polygon' || g.type === 'MultiPolygon') {
         for (const rings of g.type === 'Polygon' ? [g.coordinates] : g.coordinates) {
+          const coords = rings.map((r) => r.map(frame.point))
+          if (sourceLayer === 'lane_markings' && kind === 'crossing') {
+            fill(mesh, coords, height, material.paint, 0.09, { opacity: 0.5 })
+            continue
+          }
           const base =
             sourceLayer === 'street_surfaces' ||
-            sourceLayer === 'bridge_areas' ||
             sourceLayer === 'intersections' ||
             sourceLayer === 'pedestrian_areas'
           if (base) {
             decks++
-            fill(mesh, rings, bottom, material.underside)
-            fill(shade, rings, height, material.shadow, 0, true)
+            if (sourceLayer === 'street_surfaces' || sourceLayer === 'intersections')
+              footprints.add(level, coords, height, id)
+            fill(mesh, coords, bottom, material.underside)
+            fill(shade, coords, height, material.shadow, 0, { shadow: true, opacity: 0.18 })
           }
           const color = surfaceColor(sourceLayer, kind, surface)
-          fill(
-            mesh,
-            rings,
-            height,
-            color,
-            sourceLayer === 'bridge_areas'
-              ? -0.14
-              : sourceLayer === 'pedestrian_areas'
-                ? 0.055
-                : base
-                  ? 0
-                  : 0.04,
-          )
+          const offset =
+            sourceLayer === 'pedestrian_areas' ? 0.055 : base ? 0 : kind === 'cycle_track' ? 0.065 : 0.04
+          const dotted = sourceLayer === 'pedestrian_areas' || WALKING.includes(kind)
+          fill(dotted ? paths : mesh, coords, height, color, offset)
         }
       } else if (g.type === 'LineString' || g.type === 'MultiLineString') {
         for (const path of g.type === 'LineString' ? [g.coordinates] : g.coordinates)
@@ -74,7 +74,7 @@ export function bridges(
             path,
             height,
             kind,
-            sourceLayer === 'structure_edges',
+            sourceLayer === 'structure_edges' ? { footprints, level, profile: id } : undefined,
             bottom,
             profile.paths.has(id),
           )

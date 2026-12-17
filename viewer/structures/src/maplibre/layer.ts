@@ -78,7 +78,8 @@ export function attach(
       renderer.dispose()
     },
   }
-  map.addLayer(layer, prefix ? 'slot-below-symbols' : undefined)
+  const labels = prefix ? 'slot-below-symbols' : 'label-street-names'
+  map.addLayer(layer, map.getLayer(labels) ? labels : undefined)
   map.on('moveend', schedule)
   map.on('webglcontextrestored', schedule)
   map.on('sourcedata', data)

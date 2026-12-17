@@ -557,6 +557,22 @@ fn placement(parts: &[StreetPart], oneway: Option<Direction>, t: &Tags<'_>) -> f
 }
 
 impl CrossSection {
+    /// Standalone walking routes may carry a parallel cycle strip.
+    pub fn walking_path(&self) -> bool {
+        matches!(self.parts.as_slice(), [walk] | [walk, StreetPart { kind: CycleTrack(_), .. }] if walk.kind.is_pedestrian())
+    }
+
+    pub fn is_path(&self) -> bool {
+        self.walking_path()
+            || matches!(
+                self.parts.as_slice(),
+                [StreetPart {
+                    kind: CycleTrack(_),
+                    ..
+                }]
+            )
+    }
+
     fn path(t: &Tags<'_>, highway: &str, oneway: Option<Direction>) -> Option<Self> {
         let kind = match highway {
             "cycleway" => CycleTrack(oneway.unwrap_or(Both)),
@@ -568,21 +584,51 @@ impl CrossSection {
             }
             _ => PartKind::walk_kind(t, highway)?,
         };
+        let allowed = |key| matches!(t.get(key), Some("yes" | "designated" | "permissive"));
+        // Keep mapped crossings on their own marking and clipping rules.
+        let shared = t.get("footway") != Some("crossing")
+            && t.get("cycleway") != Some("crossing")
+            && match highway {
+                "cycleway" => allowed("foot"),
+                "footway" | "pedestrian" | "sidewalk" => {
+                    allowed("bicycle") && t.get("foot") != Some("no")
+                }
+                "path" => allowed("foot") && allowed("bicycle"),
+                _ => false,
+            };
         let width = t
             .get("width")
             .or_else(|| t.get("est_width"))
             .and_then(metres)
             .unwrap_or(match highway {
+                _ if shared => 3.,
                 "pedestrian" => 5.,
                 "path" | "bridleway" => 1.5,
                 _ => 2.,
             });
         Some(Self {
             structure: crate::Structure::read(t.0),
-            parts: vec![StreetPart { kind, width }],
+            parts: if shared {
+                let width = width / 2.;
+                vec![
+                    StreetPart {
+                        kind: PartKind::walk_kind(t, highway).unwrap_or(PartKind::Path),
+                        width,
+                    },
+                    StreetPart {
+                        kind: CycleTrack(oneway.unwrap_or(Both)),
+                        width,
+                    },
+                ]
+            } else {
+                vec![StreetPart { kind, width }]
+            },
             line_offset: width / 2.,
-            marked: false,
-            turns: vec![None],
+            marked: matches!(kind, CycleTrack(_))
+                && t.get("cycleway") == Some("crossing")
+                && !matches!(t.get("crossing"), Some("unmarked" | "no" | "informal"))
+                && t.get("crossing:markings") != Some("no"),
+            turns: vec![None; if shared { 2 } else { 1 }],
         })
     }
 }

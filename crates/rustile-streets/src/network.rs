@@ -79,7 +79,7 @@ pub fn render_network_with_crossings(
         }
         junctions.insert(node, j);
     }
-    let crossings: Vec<_> = crossings
+    let mut crossings: Vec<_> = crossings
         .iter()
         .filter_map(|c| c.clip(segments, &contexts, &junctions))
         .collect();
@@ -112,6 +112,9 @@ pub fn render_network_with_crossings(
             )
         })
         .collect::<Vec<_>>();
+    for crossing in &mut crossings {
+        crossing.paint(segments, &roads, &junctions);
+    }
     clip_walkways(segments, &mut roads, &junctions);
     Network {
         roads,
@@ -145,7 +148,7 @@ fn clip_walkways(
 ) {
     for (i, segment) in segments.iter().enumerate() {
         let section = segment.section;
-        if section.parts.len() != 1 || !section.parts[0].kind.is_pedestrian() {
+        if !section.walking_path() {
             continue;
         }
         let Some(path) = &roads[i] else { continue };
@@ -155,29 +158,22 @@ fn clip_walkways(
         let frame = Frame::new(origin);
         let local = |line: &Ring| line.iter().map(|&p| frame.local(p)).collect::<Ring>();
         let polygon = |p: &Polygon| p.iter().map(local).collect::<Polygon>();
-        let level = section.structure.level();
-        let bounds = Bounds::new(segment.line, section.parts[0].width / frame.scale);
-        let lanes = segments
-            .iter()
-            .zip(roads.iter())
-            .filter_map(|(road, shapes)| {
-                (road.section.structure.level() == level)
-                    .then_some((road.section, shapes.as_ref()?))
-            })
-            .flat_map(|(road, shapes)| road.parts.iter().zip(&shapes.parts))
-            .filter(|(part, _)| part.kind.carriageway())
-            .flat_map(|(_, areas)| areas);
-        let junctions = junctions
-            .values()
-            .filter(|j| j.structure.level() == level)
-            .flat_map(|j| &j.carriageway);
-        let mask = lanes
-            .chain(junctions)
-            .filter(|p| bounds.meets(&p[0]))
+        // Open subway approaches can retain a negative layer up to the crossing.
+        // Clip those paths against the surface carriageway while preserving the OSM layer.
+        let below_grade =
+            section.structure.kind == crate::StructureKind::Ground && section.structure.layer < 0;
+        let level = if below_grade {
+            0
+        } else {
+            section.structure.level()
+        };
+        let width: f64 = section.parts.iter().map(|p| p.width).sum();
+        let bounds = Bounds::new(segment.line, width / frame.scale);
+        let mask = carriageway(segments, roads, junctions, level, below_grade, &bounds)
             .map(polygon)
             .collect::<Vec<_>>();
         let Some(path) = &mut roads[i] else { continue };
-        let radius = section.parts[0].width / 2.;
+        let radius = width / 2.;
         let caps = [segment.line.first(), segment.line.last()]
             .into_iter()
             .flatten()
@@ -197,8 +193,18 @@ fn clip_walkways(
         for ring in visible.iter_mut().flatten() {
             *ring = frame.line(ring);
         }
-        path.surface.clone_from(&visible);
-        path.parts[0] = visible;
+        path.surface = visible;
+        if let [walk] = path.parts.as_mut_slice() {
+            walk.clone_from(&path.surface);
+        } else if !mask.is_empty() {
+            for strip in &mut path.parts {
+                let subject = strip.iter().map(polygon).collect::<Vec<_>>();
+                *strip = subject.overlay(&mask, OverlayRule::Difference, FillRule::NonZero);
+                for ring in strip.iter_mut().flatten() {
+                    *ring = frame.line(ring);
+                }
+            }
+        }
         let rule = ClipRule {
             invert: true,
             boundary_included: false,
@@ -214,4 +220,34 @@ fn clip_walkways(
             .map(|edge| frame.line(&edge))
             .collect();
     }
+}
+
+/// Finished lane and junction footprints shared by walkway cuts and zebra paint.
+pub(super) fn carriageway<'a>(
+    segments: &'a [RoadSegment<'_>],
+    roads: &'a [Option<StreetShapes>],
+    junctions: &'a BTreeMap<i64, Junction>,
+    level: i8,
+    below_grade: bool,
+    bounds: &'a Bounds,
+) -> impl Iterator<Item = &'a Polygon> {
+    let lanes = segments
+        .iter()
+        .zip(roads.iter())
+        .filter_map(move |(road, shapes)| {
+            (road.section.structure.level() == level)
+                .then_some((road.section, shapes.as_ref()?))
+        })
+        .flat_map(|(road, shapes)| road.parts.iter().zip(&shapes.parts))
+        // An open descent cannot continue through a cycle track beside the road.
+        .filter(move |(part, _)| {
+            part.kind.carriageway()
+                || (below_grade && matches!(part.kind, crate::PartKind::CycleTrack(_)))
+        })
+        .flat_map(|(_, areas)| areas);
+    let junctions = junctions
+        .values()
+        .filter(move |j| j.structure.level() == level)
+        .flat_map(|j| &j.carriageway);
+    lanes.chain(junctions).filter(move |p| bounds.meets(&p[0]))
 }

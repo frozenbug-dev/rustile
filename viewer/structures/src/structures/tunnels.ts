@@ -1,6 +1,6 @@
 import { MAX_SECTIONS } from '../core/types'
 import { frameOf } from '../geometry/polyline'
-import { material, colors } from '../materials'
+import { material, colors, WALKING } from '../materials'
 import type { Frame, Point, Vertex } from '../core/types'
 import { Mesh } from '../geometry/mesh'
 import type { Features } from '../sources/features'
@@ -62,7 +62,9 @@ export function entrance(
   points: Point[],
   { strips, depth, run }: Pick<Approach, 'strips' | 'depth' | 'run'>,
 ) {
-  const mesh = new Mesh(frame)
+  const mesh = new Mesh(frame),
+    // Pedestrian floors, drawn with the dot pattern.
+    paths = new Mesh(frame)
   const half = strips.reduce((sum, s) => sum + s.width, 0) / 2
   const step = run / (points.length - 1)
   const sections = points.map(([x, y], i) => {
@@ -86,8 +88,8 @@ export function entrance(
     ]
   }
   const light = (d: number) => (d < 0 ? 0.12 + 0.31 * Math.exp(d / 4) : 1 - 0.57 * Math.exp(-d / 6))
-  const face = (a: number, b: number, l: number, r: number, color: number, z = 0) => {
-    mesh.gradient(
+  const face = (a: number, b: number, l: number, r: number, color: number, z = 0, target = mesh) => {
+    target.gradient(
       point(a, l, floor(a) + z),
       point(a, r, floor(a) + z),
       point(b, r, floor(b) + z),
@@ -109,19 +111,12 @@ export function entrance(
     let left = -half
     for (const { kind, width, mark } of strips) {
       const right = left + width
-      const sidewalk = ['sidewalk', 'footway', 'path', 'pedestrian', 'steps'].includes(kind)
+      const sidewalk = WALKING.includes(kind)
       const tramway = kind === 'tramway'
       const track = kind === 'track'
-      const color = sidewalk
-        ? material.sidewalk
-        : track
-          ? material.ballast
-          : tramway
-            ? material.tramBed
-            : (colors[kind] ?? material.asphalt)
-      face(a, b, left, right, color, sidewalk ? 0.08 : 0)
+      const color = sidewalk ? material.sidewalk : (colors[kind] ?? material.asphalt)
+      face(a, b, left, right, color, sidewalk ? 0.08 : 0, sidewalk ? paths : mesh)
       if (tramway) {
-        // Grooved rails in a paved bed, as trams have on the surface and on bridges.
         const c = left + width / 2
         for (const s of [-1, 1]) {
           face(a, b, c + s * (GAUGE / 2) - 0.045, c + s * (GAUGE / 2) + 0.045, material.steel, 0.04)
@@ -229,5 +224,5 @@ export function entrance(
     }
     return out
   }
-  return { mesh, cuts, half, floorAt }
+  return { mesh, paths, cuts, half, floorAt }
 }

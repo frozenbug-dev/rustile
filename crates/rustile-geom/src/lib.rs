@@ -4,6 +4,7 @@
 //! tiles of one zoom level and quantizes it to tile coordinates.
 
 mod clip;
+mod mask;
 mod measure;
 mod merge;
 mod simplify;
@@ -11,6 +12,7 @@ mod simplify;
 use rustile_core::{TileCoord, TileGeom, WorldPoint};
 
 pub use clip::{clip_line, clip_ring};
+pub use mask::TileMask;
 pub use measure::{
     WORLD_METERS, line_length, point_in_ring, point_on_surface, polygons_area, ring_signed_area,
 };
