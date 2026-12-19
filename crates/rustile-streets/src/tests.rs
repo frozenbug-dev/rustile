@@ -1396,6 +1396,79 @@ fn cycle_strips_cross_junctions_on_the_same_side_only() {
 }
 
 #[test]
+fn bus_lanes_carry_straight_through_junctions_but_not_round_corners() {
+    let west = frame().line(&[[-50., 0.], [0., 0.]]);
+    let east = east(50.);
+    let north = frame().line(&[[0., 0.], [0., 50.]]);
+    let south = frame().line(&[[0., 0.], [0., -50.]]);
+    let bus = road(&[
+        ("oneway", "yes"),
+        ("lanes", "2"),
+        ("bus:lanes", "|designated"),
+    ]);
+    let plain = road(&[]);
+    let junction_with = |ahead: &CrossSection, side: &CrossSection| {
+        junction(&[
+            Arm {
+                line: &west,
+                section: &bus,
+                at_start: false,
+            },
+            Arm {
+                line: &east,
+                section: ahead,
+                at_start: true,
+            },
+            Arm {
+                line: &north,
+                section: side,
+                at_start: true,
+            },
+            Arm {
+                line: &south,
+                section: &plain,
+                at_start: true,
+            },
+        ])
+        .unwrap()
+    };
+    let j = junction_with(&bus, &plain);
+    assert_eq!(j.strips.len(), 1);
+    assert!(matches!(j.strips[0].0, PartKind::Bus(_)));
+    // No cycle crossing edges for a bus lane.
+    assert!(
+        j.markings
+            .iter()
+            .all(|(k, _)| *k != MarkingKind::CycleCrossing)
+    );
+    // On the right of travel, from one trimmed end to the other.
+    let points: Vec<[f64; 2]> = local(&j.strips[0].1)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(points.iter().all(|p| p[1] < 0.01));
+    assert!(points.iter().any(|p| p[1] < -2.));
+    let xs = points.iter().map(|p| p[0]);
+    close(xs.clone().fold(f64::INFINITY, f64::min), -j.trims[0]);
+    close(xs.fold(f64::NEG_INFINITY, f64::max), j.trims[1]);
+    // A bus lane on a side road does not join round the corner, and a cycle lane ahead
+    // does not continue a bus lane.
+    let side = road(&[
+        ("oneway", "-1"),
+        ("lanes", "2"),
+        ("bus:lanes", "designated|"),
+    ]);
+    assert_eq!(junction_with(&plain, &side).strips.len(), 0);
+    assert_eq!(
+        junction_with(&road(&[("cycleway:right", "lane")]), &plain)
+            .strips
+            .len(),
+        0
+    );
+}
+
+#[test]
 fn mapped_cycle_crossings_respect_unmarked_tags() {
     for (tag, count) in [
         (("crossing", "marked"), 2),

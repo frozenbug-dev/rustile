@@ -321,8 +321,8 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
         intersection(&ends, &frame, bridge)?
     };
     // Forks can change the trims, and their lane counts need not match for
-    // a cycle lane to have one clear continuation across the split.
-    connect_cycles(&ends, arms, &frame, &mut result);
+    // a cycle or bus lane to have one clear continuation across the split.
+    connect_strips(&ends, arms, &frame, &mut result);
     Some(result)
 }
 
@@ -351,14 +351,16 @@ fn intersection(ends: &[End], frame: &Frame, bridge: bool) -> Option<Junction> {
     })
 }
 
-// Prefer a through movement, then follow an inside corner. Offsets are relative
-// to the outward tangent, so the far arm must use the opposite side.
-fn connect_cycles(ends: &[End], arms: &[Arm<'_>], frame: &Frame, result: &mut Junction) {
+// Prefer a through movement, then follow an inside corner (cycle strips only; bus
+// lanes carry straight on). Offsets are relative to the outward tangent, so the far
+// arm must use the opposite side.
+fn connect_strips(ends: &[End], arms: &[Arm<'_>], frame: &Frame, result: &mut Junction) {
     use crate::Direction;
     let mut cycles = Vec::new();
     for end in ends {
         for &(kind, left, right) in &end.strips {
-            let (PartKind::CycleTrack(dir) | PartKind::CycleLane(dir)) = kind else {
+            let (PartKind::CycleTrack(dir) | PartKind::CycleLane(dir) | PartKind::Bus(dir)) = kind
+            else {
                 continue;
             };
             let arm = arms[end.index];
@@ -366,24 +368,30 @@ fn connect_cycles(ends: &[End], arms: &[Arm<'_>], frame: &Frame, result: &mut Ju
             cycles.push((end, kind, left, right, outward));
         }
     }
+    let bus = |kind: PartKind| matches!(kind, PartKind::Bus(_));
     let partner = |i: usize| {
-        let (a, _, l, r, d) = cycles[i];
-        let compatible = |b: &End, x: f64, y: f64, e: Direction| {
-            (l + r).is_sign_positive() != (x + y).is_sign_positive()
+        let (a, kind, l, r, d) = cycles[i];
+        let compatible = |b: &End, other: PartKind, x: f64, y: f64, e: Direction| {
+            bus(kind) == bus(other)
+                && (l + r).is_sign_positive() != (x + y).is_sign_positive()
                 && (d == Direction::Both || e == Direction::Both || d != e)
                 && arms[a.index].section.structure.level()
                     == arms[b.index].section.structure.level()
         };
         let mut through = None;
         let mut corner = None;
-        for (j, &(b, _, x, y, e)) in cycles.iter().enumerate() {
-            if !compatible(b, x, y, e) {
+        for (j, &(b, other, x, y, e)) in cycles.iter().enumerate() {
+            if !compatible(b, other, x, y, e) {
                 continue;
             }
             if (gap(a, b) - PI).abs() <= 35_f64.to_radians() {
                 if through.replace((j, false)).is_some() {
                     return None;
                 }
+                continue;
+            }
+            // A bus lane only carries straight on: turning traffic shares the corner.
+            if bus(kind) {
                 continue;
             }
             // Only join strips facing the same curb. Never cut across a
@@ -415,6 +423,9 @@ fn connect_cycles(ends: &[End], arms: &[Arm<'_>], frame: &Frame, result: &mut Ju
             continue;
         }
         result.strips.push((kind, world(frame, strip)));
+        if bus(kind) {
+            continue;
+        }
         for edge in [left, right] {
             result
                 .markings
