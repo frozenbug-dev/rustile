@@ -1,45 +1,93 @@
 # AGENTS.md
 
-Guidance for coding agents (and humans) working on rustile. The README is for users; this file is for whoever changes the code. Open work is tracked in local, git-ignored plan files under `.agents/plans/` (`roadmap.md` for everything, `streets.md` for the street polygons port). They may be missing in a fresh clone.
+This file is for whoever changes the code, human or agent. The README explains how to *use* rustile; this file explains how it works inside and how to work on it.
+
+Open work is tracked in local, git-ignored plan files under `.agents/plans/` (`roadmap.md` for everything, `streets.md` for the street layers). They may be missing in a fresh clone.
 
 ## What rustile is
 
-A single Rust binary that turns OpenStreetMap PBF data into vector tiles: [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 plus two layers of our own (`physical_labels`, `bathymetry`).
+rustile is a vector tile generator written in Rust, in the same family as Planetiler or Tilemaker. It turns OpenStreetMap (OSM) data into map tiles that a web map such as MapLibre can draw. It ships as one binary (`rustile`), and it is used like this:
 
-- **Tile formats:** MLT by default (`mlt-core`, wire format v1), or MVT.
-- **Archives:** PMTiles or MBTiles.
+1. You give it an OSM extract (a `.osm.pbf` file, e.g. Romania from Geofabrik, or the whole planet), plus optional shapefiles for the ocean and the low-zoom world map.
+2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
+3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-It is modelled on Planetiler, which is the reference both for behaviour and for benchmarks. The priorities, in order:
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus two layers of our own (`physical_labels`, `bathymetry`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels.
 
-1. throughput and predictable memory;
-2. MLT first.
+rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 
-## Codebase structure
+What matters most, in order:
 
-Cargo workspace, edition 2024, MSRV 1.90 (`rust-version`), `publish = false` everywhere. Shared dependencies are declared once in the root `Cargo.toml` under `[workspace.dependencies]`.
+1. **Speed and predictable memory.** A build has to scale from a city to the planet (the planet takes about 21 minutes on 16 cores and 64 GB) without running out of memory.
+2. **MLT first.** MapLibre Tiles is the default tile format; MVT is the fallback.
+3. **Correct, deterministic output.** The same input and settings give a byte-identical archive.
 
-| Crate | Role | Key files |
-|---|---|---|
-| `rustile-core` | Feature model, `Profile` trait, layer schema, tile math, feature codec | `profile.rs` (the `Profile` trait), `source.rs` (`SourceFeature`, `ElementKind`), `feature.rs` (`FeatureCollector`, `EmittedFeature`, `RenderedFeature`), `schema.rs` (`LayerId`, `ColId`, `LayerSchema`), `tile.rs` (`TileCoord`, Hilbert `tile_id`), `codec.rs` (`encode_feature`) |
-| `rustile-geom` | World geometry → tile pieces: simplify, clip, quantize, merge | `lib.rs` (`render`, `WorldGeom`, `RenderOptions`), `clip.rs`, `simplify.rs`, `merge.rs` (`i_overlay` unions, line merging), `measure.rs` |
-| `rustile-osm` | PBF reading (`osmpbf` blobs on rayon), node stores, multipolygons | `nodes.rs` (`NodeStore`: sorted, dense or packed), `packed.rs` (the packed layout), `members.rs` (member ways on disk, `MemberIndex`), `multipolygon.rs` |
-| `rustile-sort` | Sorts rendered features by packed key, spilling to disk | `lib.rs` (`pack_key`, `FeatureStore`), `spill.rs` (the default), `fjall_store.rs` (`--store fjall`) |
-| `rustile-mlt` | MLT and MVT encoding through `mlt-core`'s `LayerWriter` | `lib.rs` (`TileEncoder`) |
-| `rustile-archive` | PMTiles and MBTiles writing and reading | `lib.rs`, `mbtiles.rs`, `read.rs` |
-| `rustile-sources` | Shapefile sources: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326) | `lib.rs` |
-| `rustile-shortbread` | The Shortbread profile | `lib.rs` (layers via the `layer!` macro, `Profile` impl, `merge` rules), `areas.rs`, `lines.rs`, `points.rs`, `tables.rs`, `natural_earth.rs`, `tests.rs` |
-| `rustile-streets` | Lane-level street geometry for `--streets`, in metres around a local frame | `section.rs` (cross-sections from tags), `network.rs` (roads, walkways, `render_network`), `junction.rs`, `crossings.rs`, `markings.rs` (lines, arrows, signals), `structure.rs` (bridges, tunnels, `layer`), `offset.rs`, `tests.rs` |
-| `rustile-cli` | The `rustile` binary: `build`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `streets.rs` (the `--streets` stage: collects ways and nodes, straightens, splits per tile, emits the 11 street layers), `merge.rs` (low-zoom merging at encode time), `inspect.rs`, `diff.rs`, `progress.rs` |
+## Getting started
 
-Outside `crates/`:
+You need [mise](https://mise.jdx.dev/); it installs Rust, taplo and cargo-deny at the versions the project expects. Downloading data also needs `curl` and `unzip`, and serving tiles needs Docker.
 
-- `bench/`: `compare.sh`, `measure.sh` and `summary.sh`, which benchmark rustile against Planetiler in Docker.
-- `viewer/index.html`: a MapLibre GL JS 6.19 viewer for the archives served by Martin.
-- `compose.yaml`: Martin 2.1.0 on `:3000` and the viewer on `:8080`.
-- `.github/workflows/`: `ci.yml` (`mise run check`), `bench.yml` (Romania against Planetiler, on pushes to `master`), `docker.yml` (the image).
-- `data/`: git-ignored. Holds `in/` (downloads), `out/` (archives served by `mise run serve`) and `bench/`.
+```sh
+mise install                 # install the tools
+mise run build:monaco        # download Monaco (tiny) and build it as MLT and MVT into data/out/
+mise run serve               # Martin on :3000 and the viewer on :8080
+mise run check               # what CI runs: formatting, lints, dependency audit, tests
+```
 
-### How a build flows
+Open <http://localhost:8080/?source=monaco> to see the tiles. Martin picks up new and rebuilt archives in `data/out/` without a restart.
+
+For real work use Romania, which builds in about 10 seconds:
+
+```sh
+mise run build:romania       # downloads Romania, the water polygons and Natural Earth first
+```
+
+To build the street layers (what rustroute's viewer draws on):
+
+```sh
+cargo build --release
+target/release/rustile build --osm data/in/romania.osm.pbf --streets -o data/out/streets.mbtiles
+```
+
+The bridge and tunnel viewer for the street layers lives in `viewer/structures` (`mise run structures`, on `:5184`); its README explains how to start the Martin instance it needs.
+
+## Glossary
+
+**Map and tile terms**
+
+- **Tile.** One square piece of the map at one zoom level, addressed as `z/x/y`. At zoom 0 one tile covers the world; each zoom splits every tile into four.
+- **Vector tile.** A tile that holds geometry and attributes (not pixels); the browser styles and draws it.
+- **MLT, MVT.** The two vector tile formats. MLT (MapLibre Tiles) is newer and column-oriented; MVT (Mapbox Vector Tiles) is the long-standing standard.
+- **Archive.** One file holding all tiles. **PMTiles** is a single static file with tiles in Hilbert order; **MBTiles** is an SQLite database.
+- **Extent.** The integer grid inside a tile: 4096 units per side for normal layers, 8192 for the street layers. Geometry is rounded (**quantized**) to it.
+- **Buffer.** Extra margin drawn around each tile so lines and labels don't break at tile edges.
+- **Layer.** A named group of features in a tile, e.g. `streets` or `buildings`. Each has fixed **columns** (attributes).
+- **Shortbread.** The published tile schema we implement: which layers exist, which features go in them, at which zooms, with which attributes.
+- **Martin.** The tile server that serves our archives over HTTP.
+
+**OSM terms**
+
+- **Node, way, relation.** OSM's building blocks: a point, a line through nodes, and a group of other elements (a multipolygon is a relation).
+- **Tags.** Key/value pairs on OSM elements, e.g. `highway=primary`, `building=yes`, `lanes=3`.
+- **Multipolygon.** A relation building an area from several ways (outer rings and holes).
+- **Element.** A node, way or relation.
+
+**rustile terms**
+
+- **Profile.** The code that decides, per OSM element, which features to emit into which layers with which attributes (the `Profile` trait). The Shortbread profile is the only one.
+- **Source feature.** One input element as the profile sees it: tags, kind, parent relations and geometry built on demand.
+- **Node store.** Where node coordinates are kept so ways can look them up: sorted, dense or packed (see Knowledge).
+- **Pass.** One read through the PBF. A build makes three: nodes and relations, ways, then area relations.
+- **World coordinates.** Web Mercator normalised to 0..1 in both axes, y pointing south. Geometry is in world coordinates until it is cut into tiles.
+- **Render.** Turning world geometry into tile pieces for one zoom: simplify, clip with the buffer, quantize.
+- **Simplify.** Removing points that don't change the shape at that zoom (within a **tolerance**).
+- **Merge.** At low zooms, joining features with equal attributes into one (lines end to end, polygons unioned), which makes tiles much smaller.
+- **Packed key.** The 64-bit sort key of a rendered feature: tile id, layer and sort key. Sorting by it gives the archive's write order.
+- **Spill.** Writing sorted chunks of features to disk when they don't fit the memory budget, then merging them back (an external sort).
+- **Cross-section.** A street seen across its width, left to right: sidewalk, parking, bike lane, car lanes, bus lane…, built from tags by `rustile-streets/src/section.rs`.
+- **Strip.** One element of a cross-section, e.g. one lane, with its width and offset from the OSM line.
+- **Junction.** Where roads meet; the street layers trim road ends there and draw a joined surface with rounded corners.
+
+## How a build works
 
 ```mermaid
 flowchart TD
@@ -63,13 +111,215 @@ flowchart TD
     encode --> archive[("Archive: PMTiles or MBTiles<br/>written to .part, then renamed")]
 ```
 
-**The profile:**
+**1. Read.** The PBF is read three times, each time decoding blocks in parallel. Pass 1 stores every node's coordinates in the node store and hands tagged nodes to the profile. Pass 2 hands ways to the profile, and writes the node lists of ways that relations will need to disk. Pass 3 assembles area relations (multipolygons) from those ways. Then the shapefile sources (ocean, Natural Earth) are read.
 
-- `Profile::process` runs once per element, from many threads, and must be a pure function of that element: its tags, its kept parent relations and its lazily built geometry. Determinism depends on this.
-- Geometry is built only when the profile emits something, so elements that produce nothing never pay for node lookups.
-- Layers and columns are fixed per profile (`LayerSchema`, `ColumnType`). `LayerId` is a position in `Profile::layers()`, and `ColId` is a position in the layer's columns.
+**2. Profile.** For every element, `Profile::process` decides what to emit. It runs on many threads and must depend only on that element, which keeps the output deterministic. Geometry is only built when the profile emits something, so ignored elements never pay for node lookups.
 
-**Keys:**
+**3. Render.** Each emitted feature is cut into tiles for every zoom it appears at: simplified, clipped with a buffer, quantized to the tile grid.
+
+**4. Sort.** Every tile piece gets a packed key and goes into the feature store, which sorts in memory and spills sorted runs to disk when the budget is full.
+
+**5. Merge and encode.** The runs are merged back in tile order. For each tile, features with equal attributes are merged (at z14 and below, per layer), tiny features dropped, and the tile encoded as MLT or MVT.
+
+**6. Write.** Tiles go into the archive, written to `<output>.part` and renamed at the end, so Martin never opens a half-written file.
+
+**Streets.** With `--streets`, an extra stage (`rustile-cli/src/streets.rs`) collects road ways and nodes during the same passes, sorts them on disk, splits them per z15 tile, and builds the street layers with `rustile-streets`: cross-sections from tags, strips offset from the centre line, trimmed and joined at junctions, plus markings, crossings, bridges and tunnels. Street geometry is in metres around a local frame and is written at extent 8192 without simplification.
+
+## Where to start for common changes
+
+- *A Shortbread feature is missing, in the wrong layer or at the wrong zoom:* `rustile-shortbread` (`areas.rs`, `lines.rs`, `points.rs`, `tables.rs`), with a test in its `tests.rs`.
+- *Low-zoom tiles look broken or too big:* merging rules in `rustile-shortbread/src/lib.rs` (`merge`), and `rustile-geom` (`merge.rs`, `simplify.rs`, `clip.rs`).
+- *The build is slow or uses too much memory:* `rustile-osm` (node stores, passes), `rustile-sort` (the external sort) and `rustile-cli/src/pipeline.rs`. Read Knowledge first.
+- *Tiles fail to decode or are too large:* `rustile-mlt` and the MLT notes in Knowledge.
+- *A street is drawn wrongly (lanes, widths, sidewalks):* `rustile-streets/src/section.rs`. If you change how cross-sections are read, change rustroute's copy too.
+- *Lanes join wrongly at junctions:* `rustile-streets/src/junction.rs`.
+- *Markings, arrows, crossings:* `markings.rs`, `crossings.rs`. *Bridges and tunnels:* `structure.rs`, `bridge.rs`, `tunnel.rs`.
+
+## Codebase structure
+
+```
+rustile/
+├── crates/
+│   ├── rustile-core/        the feature model, the Profile trait and tile math
+│   ├── rustile-geom/        geometry: simplify, clip, quantize, merge
+│   ├── rustile-osm/         PBF reading, node stores, multipolygons
+│   ├── rustile-sort/        the external sort of rendered features
+│   ├── rustile-mlt/         MLT and MVT encoding
+│   ├── rustile-archive/     PMTiles and MBTiles
+│   ├── rustile-sources/     shapefile sources (ocean, Natural Earth)
+│   ├── rustile-shortbread/  the Shortbread profile
+│   ├── rustile-streets/     the lane-level street layers
+│   └── rustile-cli/         the `rustile` binary and the build pipeline
+├── viewer/                  map styles and viewers for the archives
+├── bench/                   benchmarks against Planetiler
+├── docs/                    planet build results
+├── compose.yaml             Martin and the viewer
+├── Dockerfile               the static release image
+└── data/                    git-ignored: in/ for downloads, out/ for archives, bench/
+```
+
+### `rustile-core`: the shared model
+
+- **Feature model**
+  - `source.rs`: `SourceFeature` (one element as the profile sees it), `ElementKind`, `RelationRef` and lazily built geometry.
+  - `feature.rs`: `FeatureCollector` (what the profile emits into), `EmittedFeature`, `RenderedFeature` (a feature cut into one tile).
+  - `value.rs`: attribute values.
+- **Profiles and schema**
+  - `profile.rs`: the `Profile` trait: layers, `process`, `merge`.
+  - `schema.rs`: `LayerId`, `ColId`, `ColumnType`, `LayerSchema`. `LayerId` is a position in `Profile::layers()`, `ColId` a position in the layer's columns.
+- **Tiles**
+  - `tile.rs`: `TileCoord`, lon/lat to world coordinates, Hilbert `tile_id`.
+  - `codec.rs`: the compact binary form of `RenderedFeature` used when spilling to disk.
+- `progress.rs`: progress counters shared between worker threads and the reporter.
+
+### `rustile-geom`: geometry
+
+- `lib.rs`: `render` (world geometry → tile pieces for one zoom), `WorldGeom`, `RenderOptions`.
+- `simplify.rs`: line and ring simplification.
+- `clip.rs`: clipping to the tile rectangle plus buffer.
+- `merge.rs`: merging within a tile: lines joined end to end, polygons unioned with `i_overlay`.
+- `measure.rs`: lengths, areas, containment, label points.
+- `mask.rs`: keeps paint (markings) inside surfaces after both are rounded to the tile grid.
+
+### `rustile-osm`: reading OSM
+
+- `lib.rs`: the parallel PBF reading passes.
+- `nodes.rs`: `NodeStore`, node coordinates by id, in three layouts (sorted, dense, packed).
+- `packed.rs`: the packed node store, delta-coded groups of 64 ids in a memory-mapped file.
+- `members.rs`: node lists of ways that relations need, kept on disk between pass 2 and pass 3 (`MemberIndex`).
+- `multipolygon.rs`: assembles rings and holes from member ways, nesting by containment rather than trusting roles.
+
+### `rustile-sort`: the external sort
+
+- `lib.rs`: `pack_key` and the `FeatureStore` interface.
+- `spill.rs`: the default backend: in-memory chunks sorted in parallel, written as runs, k-way merged.
+- `fjall_store.rs`: the `--store fjall` backend on an LSM tree (slower; kept for comparison).
+
+### `rustile-mlt`, `rustile-archive`, `rustile-sources`
+
+- `rustile-mlt/src/lib.rs`: `TileEncoder`, one tile's features to MLT or MVT bytes through `mlt-core`.
+- `rustile-archive/src/lib.rs`: archive writers chosen by file extension, written to `.part` and renamed. `mbtiles.rs`: the deduplicated MBTiles layout Planetiler writes and Martin reads. `read.rs`: reads every tile back for `inspect` and `diff`.
+- `rustile-sources/src/lib.rs`: shapefiles: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326).
+
+### `rustile-shortbread`: the profile
+
+- `lib.rs`: the layers (declared with the `layer!` macro), the `Profile` implementation and the `merge` rules per layer.
+- `areas.rs`: polygon layers and the labels placed on them.
+- `lines.rs`: line layers (streets, water lines, boundaries…).
+- `points.rs`: point layers (POIs, places, addresses…).
+- `tables.rs`: tag tables from the Shortbread spec.
+- `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers.
+- `tests.rs`: profile behaviour per tag combination.
+
+### `rustile-streets`: lane-level streets
+
+All geometry here is in metres around a local frame, with positive offsets to the left.
+
+- **Cross-sections**
+  - `section.rs`: reads a way's tags into a cross-section, left to right looking along the way. rustroute has a copy; change both together.
+  - `offset.rs`: parallel lines and flat-ended strips at an offset from the centre line.
+- **Network and junctions**
+  - `network.rs`: joins road segments by OSM node id into a network (a crossing at another level never makes a junction).
+  - `junction.rs`: trims road ends at a junction and joins them with smooth corners; carries strips (bike lanes, bus lanes) through.
+- **Paint and details**
+  - `markings.rs`: lane lines, parking bays, lane arrows, stop bars.
+  - `crossings.rs`: zebra crossings clipped to the asphalt between kerbs.
+  - `parking.rs`: parking lot footprints.
+- **Levels and structures**
+  - `structure.rs`: vertical order of streets (OSM `layer`, tunnels without a tunnel tag) and the surface that goes with it.
+  - `bridge.rs`: illustrative deck elevations for bridges.
+  - `tunnel.rs`: open ramps between a tunnel mouth and the surface.
+- `codec.rs`: byte encodings of street inputs so the stage can sort them on disk.
+- `lib.rs`: `build`, the entry point, and the output types (`StreetPart`, `PartKind`, `StreetShapes`, …).
+- `tests.rs`: geometry tests for all of the above.
+
+### `rustile-cli`: the binary and the pipeline
+
+- `main.rs`: the commands, defined with clap: `build`, `inspect`, `diff`.
+- `pipeline.rs`: the build pipeline: read → profile → render → sort → encode → write, the `Renderer`, the render constants, checkpoint and resume, and the build fingerprint.
+- `osm_source.rs`: the three OSM passes feeding the pipeline.
+- `streets.rs`: the `--streets` stage: collects ways and nodes, straightens centre lines, splits per tile, emits the eleven street layers.
+- `merge.rs`: low-zoom merging at encode time (`Profile::merge`).
+- `inspect.rs`: decodes every tile and prints statistics.
+- `diff.rs`: compares two archives layer by layer (e.g. against Planetiler).
+- `progress.rs`: progress logs with time estimates.
+
+### Outside the crates
+
+- **`viewer/`**: `index.html` is a MapLibre GL JS 6.19 viewer for the archives Martin serves; `streets.json` and `colorful-streets.json` are styles for the street layers, with `arrows/` and `patterns/` sprites and `martin.yaml`; `structures/` is the 3D bridge and tunnel viewer (its own README).
+- **`compose.yaml`**: Martin 2.1.0 on `:3000` and the viewer on `:8080`.
+- **`bench/`**: `compare.sh`, `measure.sh` and `summary.sh` benchmark rustile against Planetiler in Docker.
+- **`docs/planet/`**: planet build results and screenshots.
+- **`.github/workflows/`**: `ci.yml` (`mise run check`), `bench.yml` (Romania against Planetiler on pushes to `master`), `docker.yml` (the image).
+
+## Working on the code
+
+### Making a change
+
+1. Make the change, with a test next to the code (profile changes in `rustile-shortbread/src/tests.rs`, street geometry in `rustile-streets/src/tests.rs`).
+2. Build Monaco or Romania and look at it in the viewer, before and after.
+3. For performance changes, measure Romania before and after and check the output is byte-identical (see [Testing and checking](#testing-and-checking)).
+4. `mise run fmt`, then `mise run check`.
+5. Update the README if users see the change, and Knowledge below if you learned something worth keeping.
+6. Commit or push only when asked, and branch first if you are on `master`.
+
+### Code style
+
+- **Lints are strict, and we fix them instead of silencing them.** Clippy `pedantic` is on for the whole workspace and CI fails on any warning. Also on: `unreachable_pub`, `missing_debug_implementations`, `unused_qualifications`, and `unsafe_op_in_unsafe_fn` is an error. Some numeric-cast and naming lints are allowed in the root `Cargo.toml`. If an `#[allow]` (or `#[expect]`) is truly needed, add a comment saying why.
+- **Log with `tracing`, never print.** No `dbg!`, `todo!`, `print!` or `eprint!`. Use structured fields: `info!(elapsed = ?t.elapsed(), "sorted")`. The one exception is the report of `inspect` and `diff`, built into a string and printed once under `#[expect(clippy::print_stdout)]`.
+- **Every `unsafe` block needs a `// SAFETY:` comment** (`undocumented_unsafe_blocks`).
+- **Formatting** is `cargo fmt` (style edition 2024, width 100) and taplo for TOML. `mise run fmt` does both.
+- **Keep APIs small.** Use `pub(crate)` inside `rustile-cli`; make things `pub` only when another crate needs them.
+- **Comments explain why, not what.** Say what a thing is and why, in plain sentences, and the pitfall it avoids. Always state the units: world coordinates (0..1, y south), Web Mercator metres, local metres (streets), tile units, or pixels of a 256 px tile.
+- **Dependencies.** Add them to `[workspace.dependencies]`, turn off default features you don't need, and keep `cargo deny check` green. Licenses are allow-listed in `deny.toml`, and sources must be crates.io.
+
+### Determinism
+
+The same input and settings must produce a byte-identical archive, whatever the thread count, store backend (`spill` or `fjall`) or node store. Several tests and checks rely on it. Never let output order depend on hash-map iteration, thread scheduling or an unstable sort of equal keys. For the same reason `Profile::process` must be a pure function of its element.
+
+### Performance
+
+- **Memory is bounded by design.** The sort spills to disk within `--sort-budget`; node stores are chosen to fit the input. Never collect a whole pass in memory.
+- **Mind the page cache on big inputs.** Planet builds depend on the node store staying cached; see the drop-behind and `madvise` notes in Knowledge before touching file I/O.
+- **Pay only for what is emitted.** Geometry is built lazily; keep it that way.
+- **Measure performance changes.** Run Romania before and after (wall time and peak memory) and confirm the archive is byte-identical unless the change means to alter it. Record notable numbers in the commit message or the README. Reference figures are under Benchmarks in Knowledge.
+
+### Shortbread behaviour
+
+- Follow the [Shortbread 1.0 spec](https://shortbread-tiles.org/schema/1.0/) first, then Planetiler's `shortbread.yml` where the spec is silent.
+- Deliberate deviations from Planetiler are listed in Knowledge. Don't "fix" them to match Planetiler.
+- A change to profile output comes with a test in `rustile-shortbread/src/tests.rs` and, if it changes counts, a note from `rustile diff` against Planetiler.
+
+### Commits and docs
+
+- Commit subjects are one plain sentence describing the change. Add the milestone in parentheses when there is one, e.g. `(M7)`. The body holds the details, with numbers when relevant.
+- In the README and plan files, each paragraph goes on one line (no hard wrapping).
+- When a milestone item is done, remove it from its plan file. If something learned is worth keeping, add it to Knowledge.
+
+## Testing and checking
+
+```sh
+mise run check     # fmt check, taplo, clippy -D warnings, cargo deny, cargo test --workspace (what CI runs)
+mise run fmt       # format Rust and TOML
+mise run fix       # apply clippy's fixes, then format
+```
+
+- **Unit tests** live next to the code (`#[cfg(test)]`), plus `tests.rs` modules in `rustile-shortbread` (profile behaviour per tag combination), `rustile-streets` (street geometry) and `rustile-osm`.
+- **End-to-end:** `pipeline.rs` `monaco_mlt_and_mvt_agree` builds Monaco as MLT and MVT and checks that both decode to the same features. It **silently passes when `data/in/monaco.osm.pbf` is missing**, so run `mise run data:monaco` once locally. CI downloads it.
+- **Byte identity:** build Romania (`mise run data:romania data:water`) before and after the change, then `cmp` the two `.pmtiles` files. Compare PMTiles, not MBTiles: SQLite files differ in layout even when the tiles are the same.
+- **Look at it:** `mise run build:monaco` or `build:romania`, then `mise run serve`, and open <http://localhost:8080/?source=…>. Street layers are best checked in rustroute's viewer or `viewer/structures`.
+- **Statistics:** `rustile inspect <archive>` gives tiles and bytes per zoom, features and bytes per layer, and the largest tiles.
+- **Against Planetiler:** `mise run bench:romania` builds both, then `mise run diff:romania` compares layer summaries. Use a `--no-merge` build for comparable counts. The `bench.yml` workflow does the same on every push to `master` that touches the code.
+
+## Working with rustroute
+
+- rustroute's viewer draws routes on top of the street layers, served by a Martin on `:3001` from `data/out/streets.mbtiles`. After rebuilding the street tiles into a new file, swap it in and restart that Martin.
+- `rustile-streets/src/section.rs` and rustroute's `section.rs` must read cross-sections the same way. Change both together and regenerate rustroute's `section-vectors.json` from rustile.
+- How a lane *looks* (widths, joins, markings) is fixed here; which lane a *route* uses is fixed in rustroute.
+
+## Detailed notes by area
+
+### Keys and render constants
 
 - **Packed key** (`rustile_sort::pack_key`): `tile_id << 32 | layer << 24 | (sort_key + 2^23)`. The layer takes 8 bits and the sort key 24 (clamped).
   - Tile ids are PMTiles Hilbert ids, so sorting by key gives the PMTiles write order.
@@ -77,76 +327,16 @@ flowchart TD
 - **Source key:** `(id << 2 | kind) << 8 | seq`, with kind Node 0, Way 1, Relation 2, Shape 3. `seq` is the feature's index among its element's features.
   - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`).
   - Features with equal packed keys are sorted by it, which keeps the output deterministic.
+- **Render constants** (`pipeline.rs`, in tile units, where 1 px = 16 units at extent 4096):
 
-**Render constants** (`pipeline.rs`, in tile units, where 1 px = 16 units at extent 4096):
+  | Constant | Value |
+  |---|---|
+  | Buffer | 4 px |
+  | Tolerance | 0.1 px, or 0.0625 px at the max zoom |
+  | Minimum size | 1 px, or 0.0625 px at the max zoom |
 
-| Constant | Value |
-|---|---|
-| Buffer | 4 px |
-| Tolerance | 0.1 px, or 0.0625 px at the max zoom |
-| Minimum size | 1 px, or 0.0625 px at the max zoom |
-
-Merged layers skip the size filter at render time. They are filtered after merging instead.
-
-## Rules
-
-### Code
-
-- **Lints are strict.** The workspace has clippy `pedantic` turned on and CI runs `-D warnings`. Some numeric-cast and naming lints are allowed in the root `Cargo.toml`.
-  - Also enforced: `unreachable_pub`, `missing_debug_implementations`, `unused_qualifications`, and `unsafe_op_in_unsafe_fn = deny`.
-  - Every `unsafe` block needs a `// SAFETY:` comment (`undocumented_unsafe_blocks`).
-  - No `dbg!`, `todo!`, `print!` or `eprint!`. Log through `tracing` (`info!` with structured fields such as `elapsed = ?t.elapsed()`). The only exception is the CLI's report output in `inspect` and `diff`, which is built into a string and printed once under `#[expect(clippy::print_stdout)]`.
-- **Formatting:** `rustfmt.toml` sets style edition 2024 and max width 100. TOML is formatted with taplo.
-- **Visibility:** use `pub(crate)` inside `rustile-cli`; keep crate APIs small.
-- **Doc comments say what something is and why, in plain sentences.** Comments explain decisions and pitfalls, not what the code does. Units are always stated: world coordinates (0..1, y south), Web Mercator metres, tile units or pixels of a 256 px tile.
-- **Determinism is a feature.** The same input and settings must produce byte-identical archives, regardless of thread count, store backend (`spill`/`fjall`) or node store. Several tests and checks rely on this. Never let output order depend on hash-map iteration, thread scheduling or an unstable sort of equal keys.
-- **Performance changes are measured.** Run Romania before and after (wall time and peak RSS), and confirm the output is byte-identical unless the change is meant to alter it. Record notable numbers in the commit message or the README.
-- **Dependencies:** add them to `[workspace.dependencies]`, avoid default features you don't need, and keep `cargo deny check` green. Licenses are allow-listed in `deny.toml`, and sources must be crates.io.
-
-### Shortbread behaviour
-
-- Follow the [Shortbread 1.0 spec](https://shortbread-tiles.org/schema/1.0/) first, then Planetiler's `shortbread.yml` where the spec is silent.
-- Known deliberate deviations from Planetiler are listed under Knowledge below. Don't "fix" them to match Planetiler.
-- A change to profile output should come with a test in `rustile-shortbread/src/tests.rs` and, if it changes counts, a note from `rustile diff` against Planetiler.
-
-### Commits and docs
-
-- Commit subjects are one plain sentence describing the change. Add the milestone in parentheses when there is one, e.g. `(M6)`. The body holds the details, with numbers when relevant.
-- Commit or push only when asked, and branch first if you are on `master`.
-- In the README and plan files, each paragraph goes on one line (no hard wrapping).
-- When a milestone item is done, remove it from `.agents/plans/roadmap.md` (or the plan it belongs to). If something learned is worth keeping, add it to Knowledge below instead.
-
-## Testing
-
-```sh
-mise run check     # fmt check, taplo, clippy -D warnings, cargo deny, cargo test --workspace (what CI runs)
-mise run fmt       # format Rust and TOML
-mise run fix       # clippy --fix, then fmt
-```
-
-- **Unit tests** live next to the code (`#[cfg(test)]`), plus `tests.rs` modules in `rustile-shortbread` (profile behaviour per tag combination) and `rustile-osm`.
-- **End-to-end:** `pipeline.rs` `monaco_mlt_and_mvt_agree` builds Monaco as MLT and MVT and checks that both decode to the same features. It **silently passes when `data/in/monaco.osm.pbf` is missing**, so run `mise run data:monaco` once locally. CI downloads it.
-- **Manual checks for larger changes:**
-  - **Byte identity:** build Romania (`mise run data:romania data:water`) before and after the change, then `cmp` the two `.pmtiles` files. Compare PMTiles, not MBTiles: SQLite files differ in layout even when the tiles are the same.
-  - **Look at it:** `mise run build:monaco` or `build:romania`, then `mise run serve`, and open <http://localhost:8080/?source=…>.
-  - **Statistics:** `rustile inspect <archive>` gives tiles and bytes per zoom, features and bytes per layer, and the largest tiles.
-  - **Against Planetiler:** `mise run bench:romania` builds both, then `mise run diff:romania` compares layer summaries. Use a `--no-merge` build for comparable counts. The `bench.yml` workflow does the same on every push to `master` that touches the code.
-
-## Release
-
-- **There are no crate releases.** Every crate has `publish = false`. Users get either the Docker image or `cargo install --locked --git https://github.com/frozenbug-dev/rustile rustile-cli`.
-- **Docker image** (`.github/workflows/docker.yml`): `quay.io/frozenbug/rustile`, built for `linux/amd64` and `linux/arm64`.
-  - The image is a static musl binary on `scratch`, cross-compiled with `cargo zigbuild` (see `Dockerfile`).
-  - Every pull request and push builds the amd64 image and runs a Monaco build in it.
-  - Pushes to `master` publish `latest` and `sha-<short>`.
-  - A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y` and `X`.
-- **To release:**
-  1. Bump `version` in the root `Cargo.toml` (`[workspace.package]`).
-  2. Update `Cargo.lock` with `cargo check`.
-  3. Commit, tag `vX.Y.Z` and push the tag.
-
-  The version is part of the build fingerprint (checkpoint and resume), so a new version invalidates old checkpoints.
-- **Bump the Rust toolchain in the `Dockerfile`'s `rust:<ver>-alpine` image deliberately.** `mise.toml` uses `rust = latest` for development.
+  Merged layers skip the size filter at render time. They are filtered after merging instead.
+- **Street layers** use extent 8192 (about 0.1 m per unit at z15), are not simplified, and road centre lines are straightened by 0.25 m before lanes are built.
 
 ## Knowledge
 
@@ -237,3 +427,19 @@ Things learned the hard way. Check here before redoing an experiment.
 | Planetiler MVT | ~38 s | ~2.2 GiB |
 
 Natively on an Apple M5: about 5–7 s for MLT. The README has the current figures. Update them when performance changes.
+
+## Release
+
+- **There are no crate releases.** Every crate has `publish = false`. Users get either the Docker image or `cargo install --locked --git https://github.com/frozenbug-dev/rustile rustile-cli`.
+- **Docker image** (`.github/workflows/docker.yml`): `quay.io/frozenbug/rustile`, built for `linux/amd64` and `linux/arm64`.
+  - The image is a static musl binary on `scratch`, cross-compiled with `cargo zigbuild` (see `Dockerfile`).
+  - Every pull request and push builds the amd64 image and runs a Monaco build in it.
+  - Pushes to `master` publish `latest` and `sha-<short>`.
+  - A `vX.Y.Z` tag publishes `X.Y.Z`, `X.Y` and `X`.
+- **To release:**
+  1. Bump `version` in the root `Cargo.toml` (`[workspace.package]`).
+  2. Update `Cargo.lock` with `cargo check`.
+  3. Commit, tag `vX.Y.Z` and push the tag.
+
+  The version is part of the build fingerprint (checkpoint and resume), so a new version invalidates old checkpoints.
+- **Bump the Rust toolchain in the `Dockerfile`'s `rust:<ver>-alpine` image deliberately.** `mise.toml` uses `rust = latest` for development.
