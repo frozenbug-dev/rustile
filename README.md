@@ -16,6 +16,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 3. **Shortbread + extras.** By default the tiles use the Shortbread schema, with some opinionated additions.
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
+   - With `--land-cover`, a `land_cover` layer adds satellite land cover at z0–10.
    - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
 
 ## Compared to Planetiler
@@ -102,6 +103,18 @@ done
 cd ..
 ```
 
+**Land cover** (optional). OSM land use is patchy across the world and Shortbread only starts it at z7, so low zooms look bare. The [VersaTiles land cover](https://github.com/versatiles-org/landcover-vectors) fills the `land_cover` layer at z0–10 from ESA WorldCover satellite data. The full archive is 4.4 GB; [versatiles](https://github.com/versatiles-org/versatiles-rs) can fetch just the world at z0–8 and your own area at z9–10, about 400 MB for Romania:
+
+```sh
+url=https://download.versatiles.org/landcover-vector/landcover-vector.versatiles
+versatiles convert --compress gzip "[,vpl](from_stacked [
+  from_container filename='$url' | filter level_max=8,
+  from_container filename='$url' | filter level_min=9 bbox=[20.2,43.6,29.8,48.3]
+])" land-cover.pmtiles
+```
+
+Then pass `--land-cover land-cover.pmtiles` to the build.
+
 ### 3. Build tiles
 
 Written as a single static PMTiles file (use `.mbtiles` for MBTiles):
@@ -159,6 +172,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--water-polygons <PATH>` | none | osmdata `water-polygons-split-3857` (directory or `.shp`): the ocean at z10+. |
 | `--simplified-water-polygons <PATH>` | none | osmdata `simplified-water-polygons-split-3857`: the ocean at z0–9. |
 | `--natural-earth <DIR>` | none | Directory of Natural Earth shapefiles: the world's ocean, lakes, country borders and labels at z0–5, plus the `physical_labels` and `bathymetry` layers. With it, z0–5 covers the whole world. |
+| `--land-cover <ARCHIVE>` | none | VersaTiles land cover, as `.pmtiles` or `.mbtiles` with MVT tiles: the `land_cover` layer, for the whole world at z0–5 and within the bounds at z6–10. An archive that stops before z10 has its deepest tiles cut up to fill the rest. The output's `attribution` metadata then carries the archive's credits. |
 | `--bounds <W,S,E,N>` | PBF header bbox | Map bounds `min_lon,min_lat,max_lon,max_lat`. Without a header bbox, the bounding box of the nodes. Shapes such as the ocean are clipped to it, and no tiles are written outside it. |
 
 **Tiles**
@@ -243,6 +257,12 @@ Filled from Natural Earth (`--natural-earth`), so they are empty without it:
 | `physical_labels` | points | `kind`, `name`, `name_en`, `name_de`, `rank` | Continents, oceans, seas, bays, straits, mountain ranges, deserts and islands. |
 | `bathymetry` | polygons | `depth` | Ocean depth bands at z0–8, with `depth` from 200 to 10,000 m. |
 
+Filled from the VersaTiles land cover (`--land-cover`), so it is empty without it:
+
+| Layer | Geometry | Columns | Contents |
+|---|---|---|---|
+| `land_cover` | polygons | `kind` | Land cover at z0–10. `kind` is `forest`, `grassland`, `scrub`, `heath`, `farmland`, `marsh`, `swamp`, `bare_rock` (which includes sand), `residential`, `glacier` or `water`. Draw it below `land`, and drop it from z11, where OSM has the detail. Show the credit: © ESA WorldCover project 2021, CC BY 4.0. |
+
 ### Street layers (`--streets`)
 
 Eleven layers at z15 only, added after the Shortbread layers when the build runs with `--streets`. They use a tile extent of 8192 (about 0.1 m per unit) instead of 4096, are not simplified, and road centrelines are straightened by 0.25 m before lanes are built, so edges stay straight when overzoomed to z20 and beyond. They are listed in drawing order, which is also their order in each tile. Within a layer, features are sorted by their OSM `layer`, so bridges draw above the roads they cross. Widths come from OSM tags (`width`, `width:lanes`, `lanes`, `sidewalk`, `cycleway`, `parking:*`, `busway`, ...), with defaults by road class where they are missing. [viewer/streets.json](viewer/streets.json) is a complete style for them.
@@ -293,6 +313,7 @@ The tasks keep inputs in `data/in/` and archives in `data/out/`, and run rustile
 mise run data:romania        # or data:monaco (small, for trying things), data:planet (~90 GB)
 mise run data:water          # the ocean
 mise run data:natural-earth  # the world at z0–5
+mise run data:land-cover     # satellite land cover at z0–10
 mise run build:romania       # Romania as MLT PMTiles in data/out/
 mise run serve               # Martin on :3000 and the viewer on :8080
 ```
@@ -304,6 +325,7 @@ mise run serve               # Martin on :3000 and the viewer on :8080
 | `data:monaco`, `data:romania`, `data:planet` | Download an OSM extract into `data/in/` |
 | `data:water` | Download the OSM water polygons (ocean) |
 | `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
+| `data:land-cover` | Download the VersaTiles land cover: the world at z0–8, and z9–10 within `LAND_COVER_BOUNDS` (`W,S,E,N`, default Romania) |
 | `build:monaco` | Build Monaco as MLT and MVT PMTiles |
 | `build:romania` | Build Romania as MLT PMTiles |
 | `build:planet` | Build the planet as MLT PMTiles |

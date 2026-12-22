@@ -2,6 +2,7 @@
 
 mod diff;
 mod inspect;
+mod land_cover;
 mod merge;
 mod osm_source;
 mod pipeline;
@@ -83,6 +84,10 @@ enum Command {
         /// ocean, lakes, country borders and labels at z0-5.
         #[arg(long)]
         natural_earth: Option<PathBuf>,
+        /// `VersaTiles` land cover archive (`mise run data:land-cover`), as .pmtiles or .mbtiles:
+        /// the `land_cover` layer, for the whole world at z0-5 and within the bounds at z6-10.
+        #[arg(long)]
+        land_cover: Option<PathBuf>,
         /// Do not merge features (for comparing feature counts with tools that do not merge).
         #[arg(long)]
         no_merge: bool,
@@ -229,6 +234,7 @@ fn main() -> anyhow::Result<()> {
             progress,
             nodes,
             natural_earth,
+            land_cover,
             no_merge,
         } => {
             progress::set_interval(progress);
@@ -257,6 +263,7 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Packed => Some(pipeline::NodeLayout::Packed),
                 },
                 natural_earth,
+                land_cover,
             };
             let profile = Shortbread {
                 natural_earth: config.natural_earth.is_some(),

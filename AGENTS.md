@@ -239,6 +239,7 @@ All geometry here is in metres around a local frame, with positive offsets to th
 - `pipeline.rs`: the build pipeline: read → profile → render → sort → encode → write, the `Renderer`, the render constants, checkpoint and resume, and the build fingerprint.
 - `osm_source.rs`: the three OSM passes feeding the pipeline.
 - `streets.rs`: the `--streets` stage: collects ways and nodes, straightens centre lines, splits per tile, emits the eleven street layers.
+- `land_cover.rs`: `--land-cover`: copies the polygons of the VersaTiles land cover archive into the `land_cover` layer, tile by tile.
 - `merge.rs`: low-zoom merging at encode time (`Profile::merge`).
 - `inspect.rs`: decodes every tile and prints statistics.
 - `diff.rs`: compares two archives layer by layer (e.g. against Planetiler).
@@ -407,6 +408,13 @@ Things learned the hard way. Check here before redoing an experiment.
 - It fills z0–5 for the whole world: 110m for z0–1, 50m for z2–3, 10m for z4–5.
 - The world-wide OSM features (ocean, country borders and labels) then start at z6.
 - The archive bounds become the whole world.
+
+**Land cover** (`--land-cover`):
+
+- The input is a tile pyramid already generalised per zoom, so it bypasses the profile, simplification and merging. It has one feature per `kind` and tile. Each tile fills only its own tile, because the input's buffer (96 units) is wider than ours (64).
+- It covers the whole world at z0–5, like Natural Earth, and the bounds at z6–10. On Romania it adds 0.3 s and 28 MB.
+- Zooms past the input's last one are cut from its deepest tiles. A client overzooms a source only past the archive's own maximum zoom, so a layer that stopped at z8 would vanish at z9.
+- `versatiles`' `from_stacked` joins the credits of its sources, so the two-part download names everyone twice; `with_osm_credit` removes the repeats.
 
 ### Incremental updates (removed)
 

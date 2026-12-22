@@ -4,7 +4,7 @@
 //! elements. Areas are closed ways and `multipolygon` relations alike; country and state
 //! boundaries come from `boundary` relations. Optionally, Natural Earth fills z0-5 for the whole
 //! world (see [`natural_earth`]), with two layers of our own: `physical_labels` (continents,
-//! seas, mountain ranges, ...) and `bathymetry`.
+//! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -185,6 +185,14 @@ layer!(physical_labels, 26, "physical_labels", [
     RANK = "rank": I64,
 ]);
 layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
+// Not in Shortbread: satellite land cover, which the pipeline copies from another tile archive
+// (`--land-cover`) without asking the profile. `kind` shares its values with `land` where both
+// have one, and adds `glacier` and `water`.
+layer!(land_cover, 28, "land_cover", [KIND = "kind": Str]);
+
+/// The highest zoom of `land_cover`: from the next one, OSM fills all but the smallest `land`
+/// kinds.
+pub const LAND_COVER_MAX_ZOOM: u8 = 10;
 
 const LAYERS: &[LayerSchema] = &[
     ocean::SCHEMA,
@@ -215,6 +223,7 @@ const LAYERS: &[LayerSchema] = &[
     addresses::SCHEMA,
     physical_labels::SCHEMA,
     bathymetry::SCHEMA,
+    land_cover::SCHEMA,
 ];
 
 /// The Shortbread v1.0 profile.
