@@ -248,6 +248,8 @@ Build with `--no-merge` when the reference does not merge features (Planetiler's
 
 The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
+Beyond the Shortbread values, `pois` also carries `leisure` = `park`, `garden` (named ones), `nature_reserve`, `playground` and `dog_park`, and `tourism` = `museum`, `gallery`, `aquarium` and `attraction`.
+
 ### rustile's own layers
 
 Filled from Natural Earth (`--natural-earth`), so they are empty without it:

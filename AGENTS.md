@@ -392,6 +392,8 @@ Things learned the hard way. Check here before redoing an experiment.
 - empty strings for an absent `surface`, `bicycle` or `horse`;
 - `public_transport` kinds.
 
+**Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Nature reserves mapped as `type=boundary` relations are not read, so they have no POI.
+
 **Judgement calls, where the spec is silent:**
 
 - `highway=service` polygons need `area=yes`.

@@ -94,7 +94,9 @@ pub(crate) fn default_population(place: &str) -> i64 {
     }
 }
 
-/// POI keys, their attribute column and the values that make an element a POI.
+/// POI keys, their attribute column and the values that make an element a POI. Shortbread has no
+/// parks, gardens, nature reserves, museums, galleries, aquariums or attractions, and lists
+/// playgrounds and dog parks only under `amenity`, where OSM no longer maps them.
 pub(crate) const POI_KEYS: &[(&str, ColId, &[&str])] = &[
     (
         "amenity",
@@ -180,9 +182,14 @@ pub(crate) const POI_KEYS: &[(&str, ColId, &[&str])] = &[
         "leisure",
         pois::LEISURE,
         &[
+            "dog_park",
+            "garden",
             "golf_course",
             "ice_rink",
+            "nature_reserve",
+            "park",
             "pitch",
+            "playground",
             "sports_centre",
             "stadium",
             "swimming_pool",
@@ -254,15 +261,19 @@ pub(crate) const POI_KEYS: &[(&str, ColId, &[&str])] = &[
         &[
             "artwork",
             "alpine_hut",
+            "aquarium",
+            "attraction",
             "bed_and_breakfast",
             "camp_site",
             "caravan_site",
             "chalet",
+            "gallery",
             "guest_house",
             "hostel",
             "hotel",
             "information",
             "motel",
+            "museum",
             "picnic_site",
             "theme_park",
             "viewpoint",

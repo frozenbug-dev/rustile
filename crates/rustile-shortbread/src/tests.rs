@@ -117,6 +117,37 @@ fn pois_come_from_nodes_and_areas_without_duplicate_addresses() {
 }
 
 #[test]
+fn parks_and_sights_are_pois() {
+    for (key, value) in [
+        ("leisure", "park"),
+        ("leisure", "nature_reserve"),
+        ("leisure", "playground"),
+        ("leisure", "dog_park"),
+        ("tourism", "museum"),
+        ("tourism", "gallery"),
+        ("tourism", "aquarium"),
+        ("tourism", "attraction"),
+    ] {
+        let fs = run(ElementKind::Way, true, &[(key, value), ("name", "Central")]);
+        let poi = fs.iter().find(|f| f.layer == pois::ID).expect(value);
+        assert_eq!(poi.kind, GeomKind::Point);
+        assert!(attrs(poi, 14).contains(&(pois::NAME, Value::from("Central"))));
+    }
+}
+
+#[test]
+fn unnamed_gardens_are_not_pois() {
+    let is_poi = |tags: &[(&str, &str)]| {
+        run(ElementKind::Way, true, tags)
+            .iter()
+            .any(|f| f.layer == pois::ID)
+    };
+    assert!(is_poi(&[("leisure", "garden"), ("name", "Botanica")]));
+    assert!(is_poi(&[("leisure", "garden"), ("tourism", "attraction")]));
+    assert!(!is_poi(&[("leisure", "garden")]));
+}
+
+#[test]
 fn named_lake_gets_area_and_label() {
     let tags = [("natural", "water"), ("name", "Lacul Snagov")];
     let f = SourceFeature {
