@@ -15,7 +15,9 @@ pub(crate) fn pois(f: &SourceFeature<'_>, out: &mut FeatureCollector) -> bool {
             f.tag(key).filter(|v| values.contains(v)).map(|v| (col, v))
         })
         .collect();
-    if base.is_empty() {
+    // Most unnamed gardens are private yards, which would outnumber every other POI.
+    let yard = f.is("leisure", "garden") && !f.has("name") && base.len() == 1;
+    if base.is_empty() || yard {
         return false;
     }
     let feature = out.point(p::ID).min_zoom(14);
