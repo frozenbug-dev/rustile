@@ -176,6 +176,9 @@ fn write_metadata(conn: &Connection, info: &ArchiveInfo<'_>) -> Result<()> {
     for (name, value) in rows {
         insert.execute([name, &value])?;
     }
+    if let Some(attribution) = info.attribution {
+        insert.execute(["attribution", attribution])?;
+    }
     Ok(())
 }
 
@@ -192,6 +195,7 @@ mod tests {
             bounds: [-180.0, -85.0, 180.0, 85.0],
             center: [0.0, 0.0],
             layers: &[],
+            attribution: None,
         }
     }
 

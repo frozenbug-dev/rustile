@@ -15,7 +15,7 @@ use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileType};
 use rustile_core::{ColumnType, LayerSchema, TileCoord};
 
 pub use mbtiles::MbTilesSink;
-pub use read::{TileFormat, for_each_tile};
+pub use read::{ArchiveSummary, TileFormat, for_each_tile, for_each_tile_in, summarize};
 
 /// Archive-wide information.
 #[derive(Debug, Clone)]
@@ -29,6 +29,8 @@ pub struct ArchiveInfo<'a> {
     /// `[lon, lat]` to open the map at.
     pub center: [f64; 2],
     pub layers: &'a [LayerSchema],
+    /// Credits to show on the map, as HTML.
+    pub attribution: Option<&'a str>,
 }
 
 impl ArchiveInfo<'_> {
@@ -167,12 +169,16 @@ impl PmTilesSink {
 
 /// `TileJSON`-style metadata with `vector_layers`.
 fn tilejson(info: &ArchiveInfo<'_>) -> serde_json::Value {
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "name": info.name,
         "format": info.format(),
         "generator": generator(),
         "vector_layers": vector_layers(info),
-    })
+    });
+    if let Some(attribution) = info.attribution {
+        json["attribution"] = attribution.into();
+    }
+    json
 }
 
 const fn generator() -> &'static str {

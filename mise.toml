@@ -44,6 +44,20 @@ for f in 110m/physical/ne_110m_ocean 50m/physical/ne_50m_ocean 10m/physical/ne_1
 done
 """
 
+[tasks."data:land-cover"]
+description = "Download the VersaTiles land cover: the world at z0-8, and z9-10 within LAND_COVER_BOUNDS (default Romania; about 400 MB)"
+run = """
+bounds=${LAND_COVER_BOUNDS:-20.2,43.6,29.8,48.3}
+url=https://download.versatiles.org/landcover-vector/landcover-vector.versatiles
+if [ ! -f data/in/land-cover.pmtiles ]; then
+  mkdir -p data/in
+  mise x github:versatiles-org/versatiles-rs@5.19.0 -- versatiles convert --compress gzip \\
+    "[,vpl](from_stacked [ from_container filename='$url' | filter level_max=8, from_container filename='$url' | filter level_min=9 bbox=[$bounds] ])" \\
+    data/in/land-cover.part.pmtiles
+  mv data/in/land-cover.part.pmtiles data/in/land-cover.pmtiles
+fi
+"""
+
 [tasks."build:monaco"]
 description = "Build Monaco as MLT and MVT into data/out/"
 depends = ["data:monaco"]

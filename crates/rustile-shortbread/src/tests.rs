@@ -32,7 +32,8 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 28);
+    assert_eq!(LAYERS.len(), 29);
+    assert_eq!(LAYERS[usize::from(land_cover::ID.0)].name, "land_cover");
     assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
     assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
     assert_eq!(LAYERS[usize::from(addresses::ID.0)].name, "addresses");

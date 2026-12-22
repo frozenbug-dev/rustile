@@ -18,7 +18,7 @@ use rustile_sort::{Backend, FeatureStore, Tile, Writer};
 use tracing::info;
 
 use crate::progress::{Unit, report};
-use crate::streets;
+use crate::{land_cover, streets};
 
 /// Settings of one build.
 #[derive(Debug)]
@@ -46,6 +46,15 @@ pub(crate) struct BuildConfig {
     /// Directory of Natural Earth shapefiles (`rustile_shortbread::natural_earth::SOURCES`), for
     /// the whole world at low zooms. The profile must be built with Natural Earth turned on.
     pub(crate) natural_earth: Option<PathBuf>,
+    /// `VersaTiles` land cover archive, for the `land_cover` layer (see [`land_cover`]).
+    pub(crate) land_cover: Option<PathBuf>,
+}
+
+impl BuildConfig {
+    /// Whether some source covers the whole world at low zooms.
+    fn whole_world(&self) -> bool {
+        self.natural_earth.is_some() || self.land_cover.is_some()
+    }
 }
 
 /// Which tiles are written: those overlapping the bounds, and every tile up to an optional zoom.
@@ -56,17 +65,17 @@ pub(crate) struct Coverage {
 }
 
 impl Coverage {
-    /// The tiles of a build of `bounds`: Natural Earth covers the whole world at low zooms, so
-    /// tiles there are kept everywhere.
-    fn for_build(bounds: [f64; 4], natural_earth: bool) -> Self {
+    /// The tiles of a build of `bounds`: Natural Earth and the land cover span the whole world at
+    /// low zooms, so tiles there are kept everywhere.
+    fn for_build(bounds: [f64; 4], whole_world: bool) -> Self {
         Self::new(
             bounds,
-            natural_earth.then_some(rustile_shortbread::natural_earth::MAX_ZOOM),
+            whole_world.then_some(rustile_shortbread::natural_earth::MAX_ZOOM),
         )
     }
 
     /// `bounds` is `[min_lon, min_lat, max_lon, max_lat]`.
-    fn new(bounds: [f64; 4], everywhere_until: Option<u8>) -> Self {
+    pub(crate) fn new(bounds: [f64; 4], everywhere_until: Option<u8>) -> Self {
         let [min_lon, min_lat, max_lon, max_lat] = bounds;
         let ([x0, y0], [x1, y1]) = (
             rustile_core::lon_lat_to_world(min_lon, max_lat),
@@ -429,8 +438,8 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         }
         (store, bounds)
     };
-    let natural_earth = config.natural_earth.is_some();
-    let coverage = Coverage::for_build(bounds, natural_earth);
+    let coverage = Coverage::for_build(bounds, config.whole_world());
+    let attribution = attribution(config)?;
 
     let t = Instant::now();
     let mut layers = profile.layers().to_vec();
@@ -446,7 +455,8 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
             config.min_zoom,
             max_zoom,
             bounds,
-            natural_earth,
+            config.whole_world(),
+            attribution.as_deref(),
         ),
     )
     .with_context(|| format!("creating {}", config.output.display()))?;
@@ -477,7 +487,36 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
     Ok(())
 }
 
-/// Archive information of a build: with Natural Earth, clients may ask for any tile.
+/// The credits of a build that uses more than public domain data and OSM, whose own credit maps
+/// already carry: the land cover licence requires naming its authors.
+fn attribution(config: &BuildConfig) -> Result<Option<String>> {
+    let Some(path) = &config.land_cover else {
+        return Ok(None);
+    };
+    Ok(land_cover::check(path)?
+        .attribution
+        .map(|credits| with_osm_credit(&credits)))
+}
+
+/// `credits` (separated by ` · `) with OSM's among them, each once: an archive joined from two
+/// downloads repeats them.
+fn with_osm_credit(credits: &str) -> String {
+    const OSM: &str =
+        r#"<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>"#;
+    let mut all = Vec::new();
+    if !credits.contains("openstreetmap.org/copyright") {
+        all.push(OSM);
+    }
+    for credit in credits.split(" · ") {
+        if !all.contains(&credit) {
+            all.push(credit);
+        }
+    }
+    all.join(" · ")
+}
+
+/// Archive information of a build: with a whole-world source, clients may ask for any tile.
+#[expect(clippy::too_many_arguments, reason = "plain values gathered once")]
 fn archive_info<'a>(
     name: &'static str,
     layers: &'a [rustile_core::LayerSchema],
@@ -485,14 +524,16 @@ fn archive_info<'a>(
     min_zoom: u8,
     max_zoom: u8,
     bounds: [f64; 4],
-    natural_earth: bool,
+    whole_world: bool,
+    attribution: Option<&'a str>,
 ) -> ArchiveInfo<'a> {
     ArchiveInfo {
         name,
         mlt: matches!(format, TileFormat::Mlt(_)),
         min_zoom,
         max_zoom,
-        bounds: if natural_earth {
+        attribution,
+        bounds: if whole_world {
             [-180.0, -85.051_128, 180.0, 85.051_128]
         } else {
             bounds
@@ -564,6 +605,10 @@ fn read_sources<P: Profile>(
     if let Some(dir) = &config.natural_earth {
         read_natural_earth(renderer, store, dir)?;
     }
+    if let Some(path) = &config.land_cover {
+        let coverage = Coverage::for_build(bounds, true);
+        land_cover::read(path, store, &coverage, renderer.min_zoom, renderer.max_zoom)?;
+    }
     info!(
         features = store.len(),
         disk_mib = store.disk_space() / 1_048_576,
@@ -621,6 +666,7 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         ("water", &config.water_polygons),
         ("simplified_water", &config.simplified_water_polygons),
         ("natural_earth", &config.natural_earth),
+        ("land_cover", &config.land_cover),
     ] {
         lines.push(match path {
             Some(path) => format!("{name} {}", file(path)?),
@@ -743,6 +789,11 @@ fn validate(config: &BuildConfig) -> Result<()> {
                 missing.join(", ")
             ));
         }
+    }
+    if let Some(path) = &config.land_cover
+        && let Err(e) = land_cover::check(path)
+    {
+        problems.push(format!("--land-cover {e:#}"));
     }
     if problems.is_empty() {
         Ok(())
@@ -887,6 +938,14 @@ mod tests {
     }
 
     #[test]
+    fn credits_name_osm_and_repeat_nobody() {
+        let osm = r#"<a href="https://www.openstreetmap.org/copyright">OSM</a>"#;
+        let twice = format!("{osm} · ESA · {osm} · ESA");
+        assert_eq!(with_osm_credit(&twice), format!("{osm} · ESA"));
+        assert!(with_osm_credit("ESA").ends_with("contributors</a> · ESA"));
+    }
+
+    #[test]
     fn work_dir_is_our_own() {
         use std::path::PathBuf;
         let mut config = test_config(PathBuf::from("out/romania.pmtiles"));
@@ -935,6 +994,7 @@ mod tests {
             store: Backend::Spill { budget: 1 << 20 },
             nodes: None,
             natural_earth: None,
+            land_cover: None,
         }
     }
 
