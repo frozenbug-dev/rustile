@@ -189,6 +189,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--water-polygons <PATH>` | none | osmdata `water-polygons-split-3857` (directory or `.shp`): the ocean at z10+. |
 | `--simplified-water-polygons <PATH>` | none | osmdata `simplified-water-polygons-split-3857`: the ocean at z0–9. |
 | `--natural-earth <DIR>` | none | Directory of Natural Earth shapefiles: the world's ocean, lakes, country borders and labels at z0–5, plus the `physical_labels` and `bathymetry` layers. With it, z0–5 covers the whole world. |
+| `--timezones <PATH>` | none | [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons (`timezones-with-oceans` shapefile, directory or `.shp`): the `timezones` layer. Clipped to the bounds. |
 | `--bounds <W,S,E,N>` | PBF header bbox | Map bounds `min_lon,min_lat,max_lon,max_lat`. Without a header bbox, the bounding box of the nodes. Shapes such as the ocean are clipped to it, and no tiles are written outside it. |
 
 **Tiles**
@@ -272,6 +273,10 @@ Two of rustile's own, filled from Natural Earth (`--natural-earth`):
 - `physical_labels`: points with `kind`, `name`, `name_en`, `name_de` and `rank`, for continents, oceans, seas, bays, straits, mountain ranges, deserts and islands.
 - `bathymetry`: ocean depth bands, with `depth` from 200 to 10,000 m, at z0–8.
 
+One more, filled from [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) (`--timezones`, `mise run data:timezones`):
+
+- `timezones`: one polygon per IANA time zone, with `tzid` (such as `Europe/Bucharest`, or `Etc/GMT-2` at sea), at every zoom. To find the time zone of a place, query the polygon under it, for example with MapLibre's `queryRenderedFeatures` or by decoding the tile at the max zoom. Small zones are dropped below about 1 px like any polygon, so look up at a high zoom (z10 and up is safe for all but the tiniest enclaves).
+
 ## Development
 
 ### Setup
@@ -292,6 +297,7 @@ The tasks keep inputs in `data/in/`, archives in `data/out/` and build state in 
 mise run data:romania        # or data:monaco (small, for trying things), data:planet (~90 GB)
 mise run data:water          # the ocean
 mise run data:natural-earth  # the world at z0–5
+mise run data:timezones      # the timezones layer
 mise run build:romania       # Romania as MBTiles, with its state kept in data/state/romania
 mise run serve               # Martin on :3000 and the viewer on :8080
 mise run update:romania      # apply the latest Geofabrik diffs to that build
@@ -304,6 +310,7 @@ mise run update:romania      # apply the latest Geofabrik diffs to that build
 | `data:monaco`, `data:romania`, `data:planet` | Download an OSM extract into `data/in/` |
 | `data:water` | Download the OSM water polygons (ocean) |
 | `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
+| `data:timezones` | Download the time zone polygons (`timezones` layer) |
 | `build:monaco` | Build Monaco as MLT and MVT PMTiles |
 | `build:romania` | Build Romania as MBTiles, keeping its state for updates |
 | `update:romania` | Apply the latest Geofabrik diffs to that build |
@@ -331,7 +338,7 @@ The `Dockerfile` cross-compiles static musl binaries with `cargo zigbuild` on th
 | `rustile-sort` | External sort of rendered features |
 | `rustile-mlt` | MLT and MVT encoding (`mlt-core`) |
 | `rustile-archive` | PMTiles and MBTiles writing, reading and in-place updates |
-| `rustile-sources` | Shapefile sources: water polygons, Natural Earth |
+| `rustile-sources` | Shapefile sources: water polygons, Natural Earth, time zones |
 | `rustile-shortbread` | The Shortbread profile |
 | `rustile-cli` | The `rustile` binary: build, update, inspect, diff |
 

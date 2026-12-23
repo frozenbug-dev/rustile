@@ -4,7 +4,9 @@
 //! elements. Areas are closed ways and `multipolygon` relations alike; country and state
 //! boundaries come from `boundary` relations. Optionally, Natural Earth fills z0-5 for the whole
 //! world (see [`natural_earth`]), with two layers of our own: `physical_labels` (continents,
-//! seas, mountain ranges, ...) and `bathymetry`.
+//! seas, mountain ranges, ...) and `bathymetry`. A third layer of our own, `timezones`, holds
+//! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
+//! when they are given (see [`TIMEZONES`]).
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -183,6 +185,8 @@ layer!(physical_labels, 26, "physical_labels", [
     RANK = "rank": I64,
 ]);
 layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
+// Not in Shortbread: time zone polygons, for looking up a place's time zone (`--timezones`).
+layer!(timezones, 28, "timezones", [TZID = "tzid": Str]);
 
 const LAYERS: &[LayerSchema] = &[
     ocean::SCHEMA,
@@ -213,7 +217,12 @@ const LAYERS: &[LayerSchema] = &[
     addresses::SCHEMA,
     physical_labels::SCHEMA,
     bathymetry::SCHEMA,
+    timezones::SCHEMA,
 ];
+
+/// The source name of timezone-boundary-builder's time zone polygons, one shape per IANA zone with
+/// its name in `tzid`.
+pub const TIMEZONES: &str = "timezones";
 
 /// The Shortbread v1.0 profile.
 #[derive(Debug, Default, Clone, Copy)]
@@ -296,6 +305,13 @@ impl Profile for Shortbread {
             }
             "water_polygons" => {
                 out.polygon(ocean::ID).min_zoom(10);
+                return;
+            }
+            TIMEZONES => {
+                // At every zoom, so that a client can look up the time zone wherever it is.
+                if let Some(tzid) = f.tag("tzid") {
+                    out.polygon(timezones::ID).attr(timezones::TZID, tzid);
+                }
                 return;
             }
             _ => {}

@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working on rustile. The README is for us
 
 ## What rustile is
 
-A single Rust binary that turns OpenStreetMap PBF data into vector tiles: [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 plus two layers of our own (`physical_labels`, `bathymetry`).
+A single Rust binary that turns OpenStreetMap PBF data into vector tiles: [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 plus three layers of our own (`physical_labels`, `bathymetry`, `timezones`).
 
 - **Tile formats:** MLT by default (`mlt-core`, wire format v1), or MVT.
 - **Archives:** PMTiles or MBTiles.
@@ -28,7 +28,7 @@ Cargo workspace, edition 2024, MSRV 1.90 (`rust-version`), `publish = false` eve
 | `rustile-sort` | Sorts rendered features by packed key, spilling to disk | `lib.rs` (`pack_key`, `FeatureStore`), `spill.rs` (the default), `fjall_store.rs` (`--store fjall`) |
 | `rustile-mlt` | MLT and MVT encoding through `mlt-core`'s `LayerWriter` | `lib.rs` (`TileEncoder`) |
 | `rustile-archive` | PMTiles and MBTiles writing, reading and in-place updates | `lib.rs`, `mbtiles.rs`, `read.rs` |
-| `rustile-sources` | Shapefile sources: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326) | `lib.rs` |
+| `rustile-sources` | Shapefile sources: osmdata water polygons (EPSG:3857), Natural Earth and timezone-boundary-builder time zones (EPSG:4326) | `lib.rs` |
 | `rustile-shortbread` | The Shortbread profile | `lib.rs` (layers via the `layer!` macro, `Profile` impl, `merge` rules), `areas.rs`, `lines.rs`, `points.rs`, `tables.rs`, `natural_earth.rs`, `tests.rs` |
 | `rustile-cli` | The `rustile` binary: `build`, `update`, `inspect`, `diff` | `main.rs` (clap), `pipeline.rs` (build orchestration, `Renderer`, render constants, checkpoint and resume, fingerprint), `osm_source.rs` (the 3 OSM passes), `merge.rs` (low-zoom merging at encode time), `state.rs` (fjall update state), `update.rs`, `osc.rs` (change files and replication), `inspect.rs`, `diff.rs`, `progress.rs` |
 
@@ -45,7 +45,7 @@ Outside `crates/`:
 ```mermaid
 flowchart TD
     pbf[(OSM PBF)] --> p1
-    shp[(Shapefiles:<br/>water polygons, Natural Earth)] --> shapes
+    shp[(Shapefiles:<br/>water polygons, Natural Earth, time zones)] --> shapes
 
     subgraph read["Read (osm_source.rs, pipeline.rs)"]
         p1["Pass 1: nodes and kept relations<br/>builds the NodeStore"]
@@ -79,7 +79,7 @@ flowchart TD
   - Tile ids are PMTiles Hilbert ids, so sorting by key gives the PMTiles write order.
   - `MAX_ZOOM` is 15, because z15 ids are below 2^31.
 - **Source key:** `(id << 2 | kind) << 8 | seq`, with kind Node 0, Way 1, Relation 2, Shape 3. `seq` is the feature's index among its element's features.
-  - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`).
+  - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`): the two water polygon files, then the Natural Earth files in `SOURCES` order, then time zones.
   - The update state uses the source key to find and delete an element's features.
 
 **Render constants** (`pipeline.rs`, in tile units, where 1 px = 16 units at extent 4096):

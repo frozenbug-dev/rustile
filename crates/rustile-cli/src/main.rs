@@ -82,6 +82,10 @@ enum Command {
         /// ocean, lakes, country borders and labels at z0-5.
         #[arg(long)]
         natural_earth: Option<PathBuf>,
+        /// timezone-boundary-builder time zone polygons (`mise run data:timezones`; directory or
+        /// .shp): the `timezones` layer, one polygon per IANA zone with its `tzid`, at every zoom.
+        #[arg(long)]
+        timezones: Option<PathBuf>,
         /// Keep the state for `rustile update` in this directory (needs the sorted node store).
         #[arg(long)]
         persist: Option<PathBuf>,
@@ -231,6 +235,7 @@ fn main() -> anyhow::Result<()> {
             progress,
             nodes,
             natural_earth,
+            timezones,
             persist,
             no_merge,
         } => {
@@ -269,6 +274,7 @@ fn main() -> anyhow::Result<()> {
                     Nodes::Dense => Some(pipeline::NodeLayout::Dense),
                 },
                 natural_earth,
+                timezones,
                 persist,
                 no_merge,
             };

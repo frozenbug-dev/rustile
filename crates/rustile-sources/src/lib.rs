@@ -1,5 +1,5 @@
-//! Non-OSM sources: shapefiles, such as osmdata water polygons (EPSG:3857) and Natural Earth
-//! (EPSG:4326).
+//! Non-OSM sources: shapefiles, such as osmdata water polygons (EPSG:3857), Natural Earth and
+//! timezone-boundary-builder's time zones (both EPSG:4326).
 
 use std::path::{Path, PathBuf};
 
@@ -28,55 +28,101 @@ pub fn find_shapefile(path: &Path) -> std::io::Result<PathBuf> {
 /// Reads the polygons of an EPSG:3857 shapefile that intersect `bounds`
 /// (`[min_lon, min_lat, max_lon, max_lat]`), clipped to it, in world coordinates.
 pub fn read_polygons(path: &Path, bounds: [f64; 4]) -> Result<Vec<Polygon>, Error> {
+    let rect = world_rect(bounds);
+    let mut reader = ShapeReader::from_path(find_shapefile(path)?)?;
+    let mut out = Vec::new();
+    for shape in reader.iter_shapes_as::<shapefile::Polygon>() {
+        out.extend(clip_polygon(&shape?, Projection::WebMercator, rect));
+    }
+    Ok(out)
+}
+
+/// Reads the polygon shapes of a shapefile that intersect `bounds`
+/// (`[min_lon, min_lat, max_lon, max_lat]`), clipped to it, with their attributes (as
+/// [`read_shapes`] gives them). Each shape stays one feature, its parts in
+/// [`ShapeGeom::Polygons`]; shapes entirely outside `bounds` are left out.
+pub fn read_clipped_polygons(
+    path: &Path,
+    projection: Projection,
+    bounds: [f64; 4],
+) -> Result<Vec<ShapeFeature>, Error> {
+    let rect = world_rect(bounds);
+    let mut reader = shapefile::Reader::from_path(find_shapefile(path)?)?;
+    let mut out = Vec::new();
+    for item in reader.iter_shapes_and_records_as::<shapefile::Polygon, shapefile::dbase::Record>()
+    {
+        let (shape, record) = item?;
+        let polygons = clip_polygon(&shape, projection, rect);
+        if polygons.is_empty() {
+            continue;
+        }
+        out.push(ShapeFeature {
+            geom: ShapeGeom::Polygons(polygons),
+            attrs: record_attrs(record),
+        });
+    }
+    Ok(out)
+}
+
+/// `bounds` (`[min_lon, min_lat, max_lon, max_lat]`) as `[min_x, min_y, max_x, max_y]` in world
+/// coordinates.
+fn world_rect(bounds: [f64; 4]) -> [f64; 4] {
     let [min_lon, min_lat, max_lon, max_lat] = bounds;
     let (lo, hi) = (
         lon_lat_to_world(min_lon, max_lat),
         lon_lat_to_world(max_lon, min_lat),
     );
-    let rect = [lo[0], lo[1], hi[0], hi[1]];
-    let to_world = |p: &shapefile::Point| {
-        [
-            f64::midpoint(p.x / HALF_WORLD, 1.0),
-            (1.0 - p.y / HALF_WORLD) / 2.0,
-        ]
-    };
+    [lo[0], lo[1], hi[0], hi[1]]
+}
 
-    let mut reader = ShapeReader::from_path(find_shapefile(path)?)?;
-    let mut out = Vec::new();
-    for shape in reader.iter_shapes_as::<shapefile::Polygon>() {
-        let shape = shape?;
-        let bbox = shape.bbox();
-        let (bmin, bmax) = (to_world(&bbox.min), to_world(&bbox.max));
-        // In world space y points south, so the shape's max y is its min world y.
-        if bmax[0] < rect[0] || bmin[0] > rect[2] || bmax[1] > rect[3] || bmin[1] < rect[1] {
-            continue;
-        }
-        let mut polygons: Vec<Polygon> = Vec::new();
-        // Holes attach to the last outer ring, but only if that ring survived clipping.
-        let mut outer_kept = false;
-        for ring in shape.rings() {
-            let (points, outer) = match ring {
-                PolygonRing::Outer(p) => (p, true),
-                PolygonRing::Inner(p) => (p, false),
-            };
-            let world: Vec<_> = points.iter().map(to_world).collect();
-            let clipped = clip_ring(&world, rect);
-            let kept = clipped.len() >= 3;
-            if outer {
-                outer_kept = kept;
-                if kept {
-                    polygons.push(vec![clipped]);
-                }
-            } else if kept
-                && outer_kept
-                && let Some(polygon) = polygons.last_mut()
-            {
-                polygon.push(clipped);
-            }
-        }
-        out.extend(polygons);
+/// The polygons of `shape` clipped to `rect` (world coordinates); none when its bounding box
+/// misses `rect`.
+fn clip_polygon(
+    shape: &shapefile::Polygon,
+    projection: Projection,
+    rect: [f64; 4],
+) -> Vec<Polygon> {
+    let to_world = |p: &shapefile::Point| projection.to_world(p.x, p.y);
+    let bbox = shape.bbox();
+    let (bmin, bmax) = (to_world(&bbox.min), to_world(&bbox.max));
+    // In world space y points south, so the shape's max y is its min world y.
+    if bmax[0] < rect[0] || bmin[0] > rect[2] || bmax[1] > rect[3] || bmin[1] < rect[1] {
+        return Vec::new();
     }
-    Ok(out)
+    let mut polygons: Vec<Polygon> = Vec::new();
+    // Holes attach to the last outer ring, but only if that ring survived clipping.
+    let mut outer_kept = false;
+    for ring in shape.rings() {
+        let (points, outer) = match ring {
+            PolygonRing::Outer(p) => (p, true),
+            PolygonRing::Inner(p) => (p, false),
+        };
+        let world: Vec<_> = points.iter().map(to_world).collect();
+        let clipped = clip_ring(&world, rect);
+        let kept = clipped.len() >= 3;
+        if outer {
+            outer_kept = kept;
+            if kept {
+                polygons.push(vec![clipped]);
+            }
+        } else if kept
+            && outer_kept
+            && let Some(polygon) = polygons.last_mut()
+        {
+            polygon.push(clipped);
+        }
+    }
+    polygons
+}
+
+/// The attributes of a record, as text, keyed by lowercase field name and sorted.
+fn record_attrs(record: shapefile::dbase::Record) -> Vec<(String, String)> {
+    let mut attrs: Vec<(String, String)> = record
+        .into_iter()
+        .filter_map(|(k, v)| field_text(v).map(|v| (k.to_lowercase(), v)))
+        .collect();
+    attrs.sort();
+    attrs
 }
 
 /// The coordinate system of a shapefile.
@@ -135,11 +181,7 @@ pub fn read_shapes(path: &Path, projection: Projection) -> Result<Vec<ShapeFeatu
     let mut out = Vec::new();
     for item in reader.iter_shapes_and_records() {
         let (shape, record) = item?;
-        let mut attrs: Vec<(String, String)> = record
-            .into_iter()
-            .filter_map(|(k, v)| field_text(v).map(|v| (k.to_lowercase(), v)))
-            .collect();
-        attrs.sort();
+        let mut attrs = record_attrs(record);
         let world = |p: &shapefile::Point| projection.to_world(p.x, p.y);
         let geoms: Vec<ShapeGeom> = match shape {
             Shape::Point(p) => vec![ShapeGeom::Point(world(&p))],
