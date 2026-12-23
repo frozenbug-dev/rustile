@@ -32,7 +32,8 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 29);
+    assert_eq!(LAYERS.len(), 30);
+    assert_eq!(LAYERS[usize::from(timezones::ID.0)].name, "timezones");
     assert_eq!(LAYERS[usize::from(land_cover::ID.0)].name, "land_cover");
     assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
     assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
@@ -340,4 +341,20 @@ fn closed_breakwaters_are_lines_unless_areas() {
         layers_of(&run(ElementKind::Way, false, &pier)),
         [pier_lines::ID]
     );
+}
+
+#[test]
+fn timezone_polygons_at_every_zoom() {
+    let fs = run_source(TIMEZONES, &[("tzid", "Europe/Bucharest")]);
+    assert_eq!(fs.len(), 1);
+    assert_eq!(
+        (fs[0].layer, fs[0].kind, fs[0].min_zoom, fs[0].max_zoom),
+        (timezones::ID, GeomKind::Polygon, 0, 14)
+    );
+    assert_eq!(
+        attrs(&fs[0], 0),
+        [(timezones::TZID, Value::from("Europe/Bucharest"))]
+    );
+    // A shape without a zone name produces nothing.
+    assert!(run_source(TIMEZONES, &[]).is_empty());
 }

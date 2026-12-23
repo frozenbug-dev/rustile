@@ -17,6 +17,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
    - Oceans are pulled from OSM water polygons and Natural Earth for zooms z0-z5.
    - Two extra layers, `physical_labels` and `bathymetry`, add continent, sea and mountain labels and ocean depth bands.
    - With `--land-cover`, a `land_cover` layer adds satellite land cover at z0–10.
+   - With `--timezones`, a `timezones` layer adds one polygon per IANA time zone, for looking up the time zone of a place.
    - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
 
 ## Compared to Planetiler
@@ -26,7 +27,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | | rustile | Planetiler |
 |---|---|---|
 | Language, runtime | Rust, one static binary | Java, JVM |
-| Schemas | Shortbread v1.0 (plus 2 extra layers, and 11 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
+| Schemas | Shortbread v1.0 (plus 4 extra layers, and 11 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
@@ -115,6 +116,15 @@ versatiles convert --compress gzip "[,vpl](from_stacked [
 
 Then pass `--land-cover land-cover.pmtiles` to the build.
 
+**Time zones** (optional). The [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons, oceans included (85 MB), fill the `timezones` layer:
+
+```sh
+curl -fLO https://github.com/evansiroky/timezone-boundary-builder/releases/latest/download/timezones-with-oceans.shapefile.zip
+unzip -q -j timezones-with-oceans.shapefile.zip -d timezones && rm timezones-with-oceans.shapefile.zip
+```
+
+Then pass `--timezones timezones` to the build.
+
 ### 3. Build tiles
 
 Written as a single static PMTiles file (use `.mbtiles` for MBTiles):
@@ -173,6 +183,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--simplified-water-polygons <PATH>` | none | osmdata `simplified-water-polygons-split-3857`: the ocean at z0–9. |
 | `--natural-earth <DIR>` | none | Directory of Natural Earth shapefiles: the world's ocean, lakes, country borders and labels at z0–5, plus the `physical_labels` and `bathymetry` layers. With it, z0–5 covers the whole world. |
 | `--land-cover <ARCHIVE>` | none | VersaTiles land cover, as `.pmtiles` or `.mbtiles` with MVT tiles: the `land_cover` layer, for the whole world at z0–5 and within the bounds at z6–10. An archive that stops before z10 has its deepest tiles cut up to fill the rest. The output's `attribution` metadata then carries the archive's credits. |
+| `--timezones <PATH>` | none | [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons (`timezones-with-oceans` shapefile, directory or `.shp`): the `timezones` layer. Clipped to the bounds. |
 | `--bounds <W,S,E,N>` | PBF header bbox | Map bounds `min_lon,min_lat,max_lon,max_lat`. Without a header bbox, the bounding box of the nodes. Shapes such as the ocean are clipped to it, and no tiles are written outside it. |
 
 **Tiles**
@@ -265,6 +276,14 @@ Filled from the VersaTiles land cover (`--land-cover`), so it is empty without i
 |---|---|---|---|
 | `land_cover` | polygons | `kind` | Land cover at z0–10. `kind` is `forest`, `grassland`, `scrub`, `heath`, `farmland`, `marsh`, `swamp`, `bare_rock` (which includes sand), `residential`, `glacier` or `water`. Draw it below `land`, and drop it from z11, where OSM has the detail. Show the credit: © ESA WorldCover project 2021, CC BY 4.0. |
 
+Filled from [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) (`--timezones`), so it is empty without it:
+
+| Layer | Geometry | Columns | Contents |
+|---|---|---|---|
+| `timezones` | polygons | `tzid` | One polygon per IANA time zone at every zoom, such as `Europe/Bucharest`, or `Etc/GMT-2` at sea. |
+
+To find the time zone of a place, query the `timezones` polygon under it, for example with MapLibre's `queryRenderedFeatures` or by decoding the tile. Do it at z10 or higher: like any polygon, a zone smaller than about 1 px is dropped.
+
 ### Street layers (`--streets`)
 
 Eleven layers at z15 only, added after the Shortbread layers when the build runs with `--streets`. They use a tile extent of 8192 (about 0.1 m per unit) instead of 4096, are not simplified, and road centrelines are straightened by 0.25 m before lanes are built, so edges stay straight when overzoomed to z20 and beyond. They are listed in drawing order, which is also their order in each tile. Within a layer, features are sorted by their OSM `layer`, so bridges draw above the roads they cross. Widths come from OSM tags (`width`, `width:lanes`, `lanes`, `sidewalk`, `cycleway`, `parking:*`, `busway`, ...), with defaults by road class where they are missing. [viewer/streets.json](viewer/streets.json) is a complete style for them.
@@ -316,6 +335,7 @@ mise run data:romania        # or data:monaco (small, for trying things), data:p
 mise run data:water          # the ocean
 mise run data:natural-earth  # the world at z0–5
 mise run data:land-cover     # satellite land cover at z0–10
+mise run data:timezones      # the timezones layer
 mise run build:romania       # Romania as MLT PMTiles in data/out/
 mise run serve               # Martin on :3000 and the viewer on :8080
 ```
@@ -328,6 +348,7 @@ mise run serve               # Martin on :3000 and the viewer on :8080
 | `data:water` | Download the OSM water polygons (ocean) |
 | `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
 | `data:land-cover` | Download the VersaTiles land cover: the world at z0–8, and z9–10 within `LAND_COVER_BOUNDS` (`W,S,E,N`, default Romania) |
+| `data:timezones` | Download the time zone polygons (`timezones` layer) |
 | `build:monaco` | Build Monaco as MLT and MVT PMTiles |
 | `build:romania` | Build Romania as MLT PMTiles |
 | `build:planet` | Build the planet as MLT PMTiles |
@@ -354,7 +375,7 @@ The `Dockerfile` cross-compiles static musl binaries with `cargo zigbuild` on th
 | `rustile-sort` | External sort of rendered features |
 | `rustile-mlt` | MLT and MVT encoding (`mlt-core`) |
 | `rustile-archive` | PMTiles and MBTiles writing and reading |
-| `rustile-sources` | Shapefile sources: water polygons, Natural Earth |
+| `rustile-sources` | Shapefile sources: water polygons, Natural Earth, time zones |
 | `rustile-shortbread` | The Shortbread profile |
 | `rustile-streets` | Lane-level street geometry for `--streets`: cross-sections, junctions, markings, crossings |
 | `rustile-cli` | The `rustile` binary: build (with the optional `--streets` stage), inspect, diff |

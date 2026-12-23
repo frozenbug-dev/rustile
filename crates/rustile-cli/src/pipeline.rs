@@ -48,6 +48,9 @@ pub(crate) struct BuildConfig {
     pub(crate) natural_earth: Option<PathBuf>,
     /// `VersaTiles` land cover archive, for the `land_cover` layer (see [`land_cover`]).
     pub(crate) land_cover: Option<PathBuf>,
+    /// timezone-boundary-builder time zone polygons (directory or `.shp`, EPSG:4326), for the
+    /// `timezones` layer.
+    pub(crate) timezones: Option<PathBuf>,
 }
 
 impl BuildConfig {
@@ -310,6 +313,51 @@ impl Geometry for ShapeGeometry {
 /// The first shape id of the `n`th shape source: 2^32 ids each.
 fn shape_ids(n: usize) -> i64 {
     (n as i64) << 32
+}
+
+/// Reads timezone-boundary-builder's time zone polygons that intersect `bounds`, clipped to it,
+/// and renders them into `store`. Their ids follow the Natural Earth sources'.
+fn read_timezones<P: Profile>(
+    renderer: &Renderer<'_, P>,
+    store: &FeatureStore,
+    path: &Path,
+    bounds: [f64; 4],
+) -> Result<()> {
+    use rustile_sources::{Projection, ShapeGeom};
+    let t = Instant::now();
+    let before = store.len();
+    let name = rustile_shortbread::TIMEZONES;
+    let first_id = shape_ids(2 + rustile_shortbread::natural_earth::SOURCES.len());
+    let shapes = rustile_sources::read_clipped_polygons(path, Projection::LonLat, bounds)
+        .with_context(|| format!("reading {name} from {}", path.display()))?;
+    let count = shapes.len();
+    shapes.into_par_iter().enumerate().for_each_init(
+        || store.writer(),
+        |out, (i, shape)| {
+            let ShapeGeom::Polygons(polygons) = shape.geom else {
+                return;
+            };
+            let geometry = ShapeGeometry::Polygons(polygons, None);
+            let tags: Vec<(&str, &str)> = shape
+                .attrs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let source = SourceFeature {
+                source: name,
+                geometry: &geometry,
+                ..SourceFeature::new(
+                    rustile_core::ElementKind::Shape,
+                    first_id + i as i64,
+                    &tags,
+                    true,
+                )
+            };
+            renderer.process(&source, &geometry, out);
+        },
+    );
+    info!(source = name, shapes = count, features = store.len() - before, elapsed = ?t.elapsed(), "shapes");
+    Ok(())
 }
 
 /// Reads the Natural Earth shapefiles in `dir` and renders them into `store`.
@@ -609,6 +657,9 @@ fn read_sources<P: Profile>(
         let coverage = Coverage::for_build(bounds, true);
         land_cover::read(path, store, &coverage, renderer.min_zoom, renderer.max_zoom)?;
     }
+    if let Some(path) = &config.timezones {
+        read_timezones(renderer, store, path, bounds)?;
+    }
     info!(
         features = store.len(),
         disk_mib = store.disk_space() / 1_048_576,
@@ -667,6 +718,7 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         ("simplified_water", &config.simplified_water_polygons),
         ("natural_earth", &config.natural_earth),
         ("land_cover", &config.land_cover),
+        ("timezones", &config.timezones),
     ] {
         lines.push(match path {
             Some(path) => format!("{name} {}", file(path)?),
@@ -769,6 +821,7 @@ fn validate(config: &BuildConfig) -> Result<()> {
             "--simplified-water-polygons",
             &config.simplified_water_polygons,
         ),
+        ("--timezones", &config.timezones),
     ] {
         if let Some(path) = path
             && !path.exists()
@@ -995,6 +1048,7 @@ mod tests {
             nodes: None,
             natural_earth: None,
             land_cover: None,
+            timezones: None,
         }
     }
 

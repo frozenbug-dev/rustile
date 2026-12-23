@@ -11,7 +11,7 @@ mod streets;
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use rustile_mlt::{MltTarget, TileFormat};
 use rustile_shortbread::Shortbread;
 use rustile_sort::Backend;
@@ -26,72 +26,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Build a tile archive from an OSM PBF extract, using the Shortbread profile.
-    Build {
-        /// Input OSM PBF file.
-        #[arg(long)]
-        osm: PathBuf,
-        /// Output archive: .pmtiles (one static file) or .mbtiles (SQLite).
-        #[arg(long, short)]
-        output: PathBuf,
-        /// Tile format.
-        #[arg(long, value_enum, default_value_t = Format::Mlt)]
-        format: Format,
-        /// What the MLT encoding is tuned for (ignored for MVT).
-        #[arg(long, value_enum, default_value_t = Target::Web)]
-        mlt_target: Target,
-        /// Allow MLT shared string dictionaries (needs `MapLibre GL JS` 6; no smaller on Shortbread).
-        #[arg(long)]
-        mlt_shared_dict: bool,
-        #[arg(long, default_value_t = 0)]
-        min_zoom: u8,
-        /// Highest zoom (14 by default, 15 with --streets).
-        #[arg(long)]
-        max_zoom: Option<u8>,
-        /// Add detailed street polygons, paths and lane markings at zoom 15.
-        #[arg(long)]
-        streets: bool,
-        /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
-        #[arg(long)]
-        water_polygons: Option<PathBuf>,
-        /// osmdata `simplified-water-polygons-split-3857`: the ocean at z0-9.
-        #[arg(long)]
-        simplified_water_polygons: Option<PathBuf>,
-        /// Map bounds `min_lon,min_lat,max_lon,max_lat` (default: the bbox in the OSM file header, else
-        /// the bounding box of the nodes).
-        /// Shape sources such as the ocean are clipped to it.
-        #[arg(long, value_parser = parse_bounds)]
-        bounds: Option<[f64; 4]>,
-        /// Directory for temporary data: the build works in `rustile-<output name>` inside it
-        /// (default: `<output>.tmp`), which is deleted after a successful build. Rendered
-        /// features are checkpointed there; rerunning a failed build with the same inputs resumes
-        /// from them.
-        #[arg(long)]
-        tmp_dir: Option<PathBuf>,
-        /// How rendered features are sorted on disk.
-        #[arg(long, value_enum, default_value_t = Store::Spill)]
-        store: Store,
-        /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this. Default: an
-        /// eighth of the physical memory, between 256 MiB and 3 GiB.
-        #[arg(long)]
-        sort_budget: Option<usize>,
-        /// Seconds between progress logs of the long phases (0: none).
-        #[arg(long, default_value_t = 10)]
-        progress: u64,
-        /// Node store layout. `auto` picks `packed` for inputs above 10 GB, else `sorted`.
-        #[arg(long, value_enum, default_value_t = Nodes::Auto)]
-        nodes: Nodes,
-        /// Directory of Natural Earth shapefiles (`mise run data:natural-earth`): the whole world's
-        /// ocean, lakes, country borders and labels at z0-5.
-        #[arg(long)]
-        natural_earth: Option<PathBuf>,
-        /// `VersaTiles` land cover archive (`mise run data:land-cover`), as .pmtiles or .mbtiles:
-        /// the `land_cover` layer, for the whole world at z0-5 and within the bounds at z6-10.
-        #[arg(long)]
-        land_cover: Option<PathBuf>,
-        /// Do not merge features (for comparing feature counts with tools that do not merge).
-        #[arg(long)]
-        no_merge: bool,
-    },
+    Build(Box<BuildArgs>),
     /// Decode every tile of a .pmtiles or .mbtiles archive (MLT or MVT) and print statistics.
     Inspect {
         /// Archive to inspect.
@@ -109,6 +44,79 @@ enum Command {
         #[arg(long, default_value_t = 14)]
         zoom: u8,
     },
+}
+
+/// The options of `rustile build`; boxed in [`Command`], since they dwarf the other commands'.
+#[derive(Args)]
+struct BuildArgs {
+    /// Input OSM PBF file.
+    #[arg(long)]
+    osm: PathBuf,
+    /// Output archive: .pmtiles (one static file) or .mbtiles (SQLite).
+    #[arg(long, short)]
+    output: PathBuf,
+    /// Tile format.
+    #[arg(long, value_enum, default_value_t = Format::Mlt)]
+    format: Format,
+    /// What the MLT encoding is tuned for (ignored for MVT).
+    #[arg(long, value_enum, default_value_t = Target::Web)]
+    mlt_target: Target,
+    /// Allow MLT shared string dictionaries (needs `MapLibre GL JS` 6; no smaller on Shortbread).
+    #[arg(long)]
+    mlt_shared_dict: bool,
+    #[arg(long, default_value_t = 0)]
+    min_zoom: u8,
+    /// Highest zoom (14 by default, 15 with --streets).
+    #[arg(long)]
+    max_zoom: Option<u8>,
+    /// Add detailed street polygons, paths and lane markings at zoom 15.
+    #[arg(long)]
+    streets: bool,
+    /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
+    #[arg(long)]
+    water_polygons: Option<PathBuf>,
+    /// osmdata `simplified-water-polygons-split-3857`: the ocean at z0-9.
+    #[arg(long)]
+    simplified_water_polygons: Option<PathBuf>,
+    /// Map bounds `min_lon,min_lat,max_lon,max_lat` (default: the bbox in the OSM file header, else
+    /// the bounding box of the nodes).
+    /// Shape sources such as the ocean are clipped to it.
+    #[arg(long, value_parser = parse_bounds)]
+    bounds: Option<[f64; 4]>,
+    /// Directory for temporary data: the build works in `rustile-<output name>` inside it
+    /// (default: `<output>.tmp`), which is deleted after a successful build. Rendered
+    /// features are checkpointed there; rerunning a failed build with the same inputs resumes
+    /// from them.
+    #[arg(long)]
+    tmp_dir: Option<PathBuf>,
+    /// How rendered features are sorted on disk.
+    #[arg(long, value_enum, default_value_t = Store::Spill)]
+    store: Store,
+    /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this. Default: an
+    /// eighth of the physical memory, between 256 MiB and 3 GiB.
+    #[arg(long)]
+    sort_budget: Option<usize>,
+    /// Seconds between progress logs of the long phases (0: none).
+    #[arg(long, default_value_t = 10)]
+    progress: u64,
+    /// Node store layout. `auto` picks `packed` for inputs above 10 GB, else `sorted`.
+    #[arg(long, value_enum, default_value_t = Nodes::Auto)]
+    nodes: Nodes,
+    /// Directory of Natural Earth shapefiles (`mise run data:natural-earth`): the whole world's
+    /// ocean, lakes, country borders and labels at z0-5.
+    #[arg(long)]
+    natural_earth: Option<PathBuf>,
+    /// `VersaTiles` land cover archive (`mise run data:land-cover`), as .pmtiles or .mbtiles:
+    /// the `land_cover` layer, for the whole world at z0-5 and within the bounds at z6-10.
+    #[arg(long)]
+    land_cover: Option<PathBuf>,
+    /// timezone-boundary-builder time zone polygons (`mise run data:timezones`; directory or
+    /// .shp): the `timezones` layer, one polygon per IANA zone with its `tzid`, at every zoom.
+    #[arg(long)]
+    timezones: Option<PathBuf>,
+    /// Do not merge features (for comparing feature counts with tools that do not merge).
+    #[arg(long)]
+    no_merge: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -208,6 +216,68 @@ fn tile_format(format: Format, target: Target) -> TileFormat {
     }
 }
 
+fn build(args: BuildArgs) -> anyhow::Result<()> {
+    let BuildArgs {
+        osm,
+        output,
+        format,
+        mlt_target,
+        mlt_shared_dict,
+        min_zoom,
+        max_zoom,
+        streets,
+        water_polygons,
+        simplified_water_polygons,
+        bounds,
+        tmp_dir,
+        store,
+        sort_budget,
+        progress,
+        nodes,
+        natural_earth,
+        land_cover,
+        timezones,
+        no_merge,
+    } = args;
+    progress::set_interval(progress);
+    let config = pipeline::BuildConfig {
+        osm,
+        output,
+        format: tile_format(format, mlt_target),
+        mlt_shared_dict,
+        min_zoom,
+        max_zoom: max_zoom.unwrap_or(if streets { streets::ZOOM } else { 14 }),
+        streets,
+        water_polygons,
+        simplified_water_polygons,
+        bounds,
+        tmp_dir,
+        store: match store {
+            Store::Spill => Backend::Spill {
+                budget: sort_budget.map_or_else(default_sort_budget, |mib| mib << 20),
+            },
+            Store::Fjall => Backend::Fjall,
+        },
+        nodes: match nodes {
+            Nodes::Auto => None,
+            Nodes::Sorted => Some(pipeline::NodeLayout::Sorted),
+            Nodes::Dense => Some(pipeline::NodeLayout::Dense),
+            Nodes::Packed => Some(pipeline::NodeLayout::Packed),
+        },
+        natural_earth,
+        land_cover,
+        timezones,
+    };
+    let profile = Shortbread {
+        natural_earth: config.natural_earth.is_some(),
+    };
+    if no_merge {
+        pipeline::build(&pipeline::NoMerge(profile), &config)
+    } else {
+        pipeline::build(&profile, &config)
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -216,64 +286,7 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     match Cli::parse().command {
-        Command::Build {
-            osm,
-            output,
-            format,
-            mlt_target,
-            mlt_shared_dict,
-            min_zoom,
-            max_zoom,
-            streets,
-            water_polygons,
-            simplified_water_polygons,
-            bounds,
-            tmp_dir,
-            store,
-            sort_budget,
-            progress,
-            nodes,
-            natural_earth,
-            land_cover,
-            no_merge,
-        } => {
-            progress::set_interval(progress);
-            let config = pipeline::BuildConfig {
-                osm,
-                output,
-                format: tile_format(format, mlt_target),
-                mlt_shared_dict,
-                min_zoom,
-                max_zoom: max_zoom.unwrap_or(if streets { streets::ZOOM } else { 14 }),
-                streets,
-                water_polygons,
-                simplified_water_polygons,
-                bounds,
-                tmp_dir,
-                store: match store {
-                    Store::Spill => Backend::Spill {
-                        budget: sort_budget.map_or_else(default_sort_budget, |mib| mib << 20),
-                    },
-                    Store::Fjall => Backend::Fjall,
-                },
-                nodes: match nodes {
-                    Nodes::Auto => None,
-                    Nodes::Sorted => Some(pipeline::NodeLayout::Sorted),
-                    Nodes::Dense => Some(pipeline::NodeLayout::Dense),
-                    Nodes::Packed => Some(pipeline::NodeLayout::Packed),
-                },
-                natural_earth,
-                land_cover,
-            };
-            let profile = Shortbread {
-                natural_earth: config.natural_earth.is_some(),
-            };
-            if no_merge {
-                pipeline::build(&pipeline::NoMerge(profile), &config)
-            } else {
-                pipeline::build(&profile, &config)
-            }
-        }
+        Command::Build(args) => build(*args),
         Command::Diff { a, b, zoom } => {
             let report = diff::diff(&a, &b, zoom)?;
             // Stdout is the command's output.
