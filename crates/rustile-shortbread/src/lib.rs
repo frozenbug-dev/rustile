@@ -5,6 +5,9 @@
 //! boundaries come from `boundary` relations. Optionally, Natural Earth fills z0-5 for the whole
 //! world (see [`natural_earth`]), with two layers of our own: `physical_labels` (continents,
 //! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
+//! A fourth, `timezones`, holds
+//! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
+//! when they are given (see [`TIMEZONES`]).
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -189,6 +192,8 @@ layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
 // (`--land-cover`) without asking the profile. `kind` shares its values with `land` where both
 // have one, and adds `glacier` and `water`.
 layer!(land_cover, 28, "land_cover", [KIND = "kind": Str]);
+// Not in Shortbread: time zone polygons, for looking up a place's time zone (`--timezones`).
+layer!(timezones, 29, "timezones", [TZID = "tzid": Str]);
 
 /// The highest zoom of `land_cover`: from the next one, OSM fills all but the smallest `land`
 /// kinds.
@@ -224,7 +229,12 @@ const LAYERS: &[LayerSchema] = &[
     physical_labels::SCHEMA,
     bathymetry::SCHEMA,
     land_cover::SCHEMA,
+    timezones::SCHEMA,
 ];
+
+/// The source name of timezone-boundary-builder's time zone polygons, one shape per IANA zone with
+/// its name in `tzid`.
+pub const TIMEZONES: &str = "timezones";
 
 /// The Shortbread v1.0 profile.
 #[derive(Debug, Default, Clone, Copy)]
@@ -307,6 +317,14 @@ impl Profile for Shortbread {
             }
             "water_polygons" => {
                 out.polygon(ocean::ID).min_zoom(10);
+                return;
+            }
+            TIMEZONES => {
+                // At every zoom: a client overzooms a source only past its maximum zoom, not a
+                // layer that stops earlier.
+                if let Some(tzid) = f.tag("tzid") {
+                    out.polygon(timezones::ID).attr(timezones::TZID, tzid);
+                }
                 return;
             }
             _ => {}

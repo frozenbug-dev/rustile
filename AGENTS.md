@@ -8,11 +8,11 @@ Open work is tracked in local, git-ignored plan files under `.agents/plans/` (`r
 
 rustile is a vector tile generator written in Rust, in the same family as Planetiler or Tilemaker. It turns OpenStreetMap (OSM) data into map tiles that a web map such as MapLibre can draw. It ships as one binary (`rustile`), and it is used like this:
 
-1. You give it an OSM extract (a `.osm.pbf` file, e.g. Romania from Geofabrik, or the whole planet), plus optional shapefiles for the ocean and the low-zoom world map.
+1. You give it an OSM extract (a `.osm.pbf` file, e.g. Romania from Geofabrik, or the whole planet), plus optional shapefiles for the ocean, the low-zoom world map and time zones.
 2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
 3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus two layers of our own (`physical_labels`, `bathymetry`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels.
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels.
 
 rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 
@@ -38,7 +38,7 @@ Open <http://localhost:8080/?source=monaco> to see the tiles. Martin picks up ne
 For real work use Romania, which builds in about 10 seconds:
 
 ```sh
-mise run build:romania       # downloads Romania, the water polygons and Natural Earth first
+mise run build:romania       # downloads Romania, the water polygons, Natural Earth and time zones first
 ```
 
 To build the street layers (what rustroute's viewer draws on):
@@ -92,7 +92,7 @@ The bridge and tunnel viewer for the street layers lives in `viewer/structures` 
 ```mermaid
 flowchart TD
     pbf[(OSM PBF)] --> p1
-    shp[(Shapefiles:<br/>water polygons, Natural Earth)] --> shapes
+    shp[(Shapefiles:<br/>water polygons, Natural Earth, time zones)] --> shapes
 
     subgraph read["Read (osm_source.rs, pipeline.rs)"]
         p1["Pass 1: nodes and kept relations<br/>builds the NodeStore"]
@@ -111,7 +111,7 @@ flowchart TD
     encode --> archive[("Archive: PMTiles or MBTiles<br/>written to .part, then renamed")]
 ```
 
-**1. Read.** The PBF is read three times, each time decoding blocks in parallel. Pass 1 stores every node's coordinates in the node store and hands tagged nodes to the profile. Pass 2 hands ways to the profile, and writes the node lists of ways that relations will need to disk. Pass 3 assembles area relations (multipolygons) from those ways. Then the shapefile sources (ocean, Natural Earth) are read.
+**1. Read.** The PBF is read three times, each time decoding blocks in parallel. Pass 1 stores every node's coordinates in the node store and hands tagged nodes to the profile. Pass 2 hands ways to the profile, and writes the node lists of ways that relations will need to disk. Pass 3 assembles area relations (multipolygons) from those ways. Then the shapefile sources (ocean, Natural Earth, time zones) are read.
 
 **2. Profile.** For every element, `Profile::process` decides what to emit. It runs on many threads and must depend only on that element, which keeps the output deterministic. Geometry is only built when the profile emits something, so ignored elements never pay for node lookups.
 
@@ -146,7 +146,7 @@ rustile/
 │   ├── rustile-sort/        the external sort of rendered features
 │   ├── rustile-mlt/         MLT and MVT encoding
 │   ├── rustile-archive/     PMTiles and MBTiles
-│   ├── rustile-sources/     shapefile sources (ocean, Natural Earth)
+│   ├── rustile-sources/     shapefile sources (ocean, Natural Earth, time zones)
 │   ├── rustile-shortbread/  the Shortbread profile
 │   ├── rustile-streets/     the lane-level street layers
 │   └── rustile-cli/         the `rustile` binary and the build pipeline
@@ -199,7 +199,7 @@ rustile/
 
 - `rustile-mlt/src/lib.rs`: `TileEncoder`, one tile's features to MLT or MVT bytes through `mlt-core`.
 - `rustile-archive/src/lib.rs`: archive writers chosen by file extension, written to `.part` and renamed. `mbtiles.rs`: the deduplicated MBTiles layout Planetiler writes and Martin reads. `read.rs`: reads every tile back for `inspect` and `diff`.
-- `rustile-sources/src/lib.rs`: shapefiles: osmdata water polygons (EPSG:3857) and Natural Earth (EPSG:4326).
+- `rustile-sources/src/lib.rs`: shapefiles: osmdata water polygons (EPSG:3857), Natural Earth and timezone-boundary-builder's time zones (both EPSG:4326).
 
 ### `rustile-shortbread`: the profile
 
@@ -208,7 +208,7 @@ rustile/
 - `lines.rs`: line layers (streets, water lines, boundaries…).
 - `points.rs`: point layers (POIs, places, addresses…).
 - `tables.rs`: tag tables from the Shortbread spec.
-- `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers.
+- `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers. (The `timezones` shapes are handled in `lib.rs`, like the ocean.)
 - `tests.rs`: profile behaviour per tag combination.
 
 ### `rustile-streets`: lane-level streets
@@ -326,7 +326,7 @@ mise run fix       # apply clippy's fixes, then format
   - Tile ids are PMTiles Hilbert ids, so sorting by key gives the PMTiles write order.
   - `MAX_ZOOM` is 15, because z15 ids are below 2^31.
 - **Source key:** `(id << 2 | kind) << 8 | seq`, with kind Node 0, Way 1, Relation 2, Shape 3. `seq` is the feature's index among its element's features.
-  - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`).
+  - Shape sources get ranges of 2^32 ids each (`shape_ids(n)`): the two water polygon files, then the Natural Earth files in `SOURCES` order, then time zones.
   - Features with equal packed keys are sorted by it, which keeps the output deterministic.
 - **Render constants** (`pipeline.rs`, in tile units, where 1 px = 16 units at extent 4096):
 
