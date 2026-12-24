@@ -49,6 +49,53 @@ fn join_inner(edge: &mut Ring, start: Point, end: Point) {
     edge.push(start);
 }
 
+/// The line at `offset` from `line`, without the area in between. Adjacent points
+/// must be distinct.
+pub(super) fn parallel(line: &[Point], offset: f64) -> Ring {
+    trace(line, offset, |_| {})
+}
+
+/// Follows `line` at `offset` and hands out the pieces of the area it sweeps.
+fn trace(line: &[Point], offset: f64, mut piece: impl FnMut(Ring)) -> Ring {
+    if offset == 0.0 {
+        return line.to_vec();
+    }
+    let mut edge = Vec::new();
+    let mut previous = None;
+    for pair in line.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let n = normal(a, b);
+        let start = add(a, scale(n, offset));
+        let end = add(b, scale(n, offset));
+        piece(vec![a, b, end, start]);
+        if let Some(prev) = previous {
+            let sum = add(prev, n);
+            let denom = sum[0] * sum[0] + sum[1] * sum[1];
+            if cross(prev, n) * offset >= 0.0 {
+                join_inner(&mut edge, start, end);
+            } else {
+                let before = edge.pop().unwrap();
+                // The mitre length in units of strip width is 2 / |prev + n|.
+                // Wind the join like the rectangles so overlaps stay filled.
+                if denom >= 4.0 / 9.0 {
+                    let tip = add(a, scale(sum, 2.0 * offset / denom));
+                    piece(vec![a, start, tip, before]);
+                    edge.push(tip);
+                } else {
+                    piece(vec![a, start, before]);
+                    edge.extend([before, start]);
+                }
+            }
+        } else {
+            edge.push(start);
+        }
+        edge.push(end);
+        previous = Some(n);
+    }
+    edge.dedup();
+    edge
+}
+
 /// The edge follows the way. The area extends from the way to the edge.
 pub(super) struct Side {
     pub edge: Ring,
@@ -60,50 +107,15 @@ impl Side {
     /// Adjacent points must be distinct. Each piece contributes a rectangle. Overlaps
     /// on the inside of a bend fill once, even when a short piece is swallowed whole.
     pub(super) fn new(line: &[Point], offset: f64) -> Self {
-        if offset == 0.0 {
-            return Self {
-                edge: line.to_vec(),
-                area: Vec::new(),
-                offset,
-            };
-        }
-        let mut edge = Vec::new();
         let mut pieces = Vec::new();
-        let mut previous = None;
-        for pair in line.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let n = normal(a, b);
-            let start = add(a, scale(n, offset));
-            let end = add(b, scale(n, offset));
-            pieces.push(vec![a, b, end, start]);
-            if let Some(prev) = previous {
-                let sum = add(prev, n);
-                let denom = sum[0] * sum[0] + sum[1] * sum[1];
-                if cross(prev, n) * offset >= 0.0 {
-                    join_inner(&mut edge, start, end);
-                } else {
-                    let before = edge.pop().unwrap();
-                    // The mitre length in units of strip width is 2 / |prev + n|.
-                    // Wind the join like the rectangles so overlaps stay filled.
-                    if denom >= 4.0 / 9.0 {
-                        let tip = add(a, scale(sum, 2.0 * offset / denom));
-                        pieces.push(vec![a, start, tip, before]);
-                        edge.push(tip);
-                    } else {
-                        pieces.push(vec![a, start, before]);
-                        edge.extend([before, start]);
-                    }
-                }
-            } else {
-                edge.push(start);
-            }
-            edge.push(end);
-            previous = Some(n);
-        }
-        edge.dedup();
+        let edge = trace(line, offset, |piece| pieces.push(piece));
         Self {
             edge,
-            area: pieces.simplify_shape(FillRule::NonZero),
+            area: if pieces.is_empty() {
+                Vec::new()
+            } else {
+                pieces.simplify_shape(FillRule::NonZero)
+            },
             offset,
         }
     }
@@ -152,7 +164,7 @@ impl Side {
 
 /// A difference of two buffers can run out and back along the same end
 /// cap. Remove sub-millimetre slivers before rounding creates a triangle.
-fn remove_spikes(ring: &mut Ring) {
+pub(super) fn remove_spikes(ring: &mut Ring) {
     let mut i = 0;
     while i < ring.len() && ring.len() >= 3 {
         let tip = ring[i];

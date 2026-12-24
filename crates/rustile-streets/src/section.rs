@@ -11,12 +11,26 @@ pub enum ParkingOrientation {
     Perpendicular,
 }
 
+/// Which roads merge and part at speed, with lanes to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoadClass {
+    /// One carriageway of a motorway or trunk road.
+    Fast,
+    /// A slip road: `highway=*_link`.
+    Link,
+    #[default]
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct CrossSection {
     pub structure: crate::Structure,
+    pub class: RoadClass,
     pub parts: Vec<StreetPart>,
     /// Metres from the left edge to the OSM line.
     pub line_offset: f64,
+    /// A `placement` tag says where the line runs, so `line_offset` is not a guess.
+    pub placed: bool,
     pub marked: bool,
     /// Raw turn restrictions by strip, in way order.
     pub turns: Vec<Option<String>>,
@@ -495,8 +509,16 @@ impl CrossSection {
                 ));
         Some(Self {
             structure: crate::Structure::read(tags),
+            class: if highway != class {
+                RoadClass::Link
+            } else if oneway.is_some() && matches!(class, "motorway" | "trunk") {
+                RoadClass::Fast
+            } else {
+                RoadClass::Other
+            },
             parts,
             line_offset,
+            placed: t.get("placement").is_some() || t.get("placement:forward").is_some(),
             marked,
             turns,
         })
@@ -608,6 +630,7 @@ impl CrossSection {
             });
         Some(Self {
             structure: crate::Structure::read(t.0),
+            class: RoadClass::Other,
             parts: if shared {
                 let width = width / 2.;
                 vec![
@@ -624,6 +647,7 @@ impl CrossSection {
                 vec![StreetPart { kind, width }]
             },
             line_offset: width / 2.,
+            placed: false,
             marked: matches!(kind, CycleTrack(_))
                 && t.get("cycleway") == Some("crossing")
                 && !matches!(t.get("crossing"), Some("unmarked" | "no" | "informal"))

@@ -14,7 +14,8 @@ use rustile_osm::{NodeStore, OsmElement, OsmGeometry};
 use rustile_sort::{FeatureStore, SortWriter, Sorter, Tile as Group, Writer, pack_key};
 use rustile_streets::{
     BridgeHeights, BridgeNode, CrossSection, Crossing, Decoder, Encoder, MarkingKind, PartKind,
-    RoadSegment, Signal, Structure, StructureKind, render_network_with_crossings,
+    PocketArm, Road, RoadSegment, Signal, Structure, StructureKind, add_slip_lanes, pocket_shifts,
+    render_network_with_crossings,
 };
 use std::{
     collections::BTreeMap,
@@ -547,10 +548,10 @@ pub(crate) struct NodeBlock {
     crossings: Vec<(i64, WorldPoint)>,
 }
 
-/// A crossing node on a `footway=crossing` way: `(node, way, position in the way, direction)`.
-/// Crossings are painted from their nodes on the road; the way only gives the direction the
-/// stripes run across it.
-type Across = (i64, i64, usize, Option<[f64; 2]>);
+/// A path leaving a crossing node: `(node, not a mapped crossing, way, position in the way,
+/// direction)`. Crossings are painted from their nodes on the road; the paths only give the
+/// direction the stripes run across it. Mapped crossings (`footway=crossing`) sort first.
+type Across = (i64, bool, i64, usize, [f64; 2]);
 
 /// Per-worker state of pass 2.
 pub(crate) struct Block<'a> {
@@ -803,17 +804,27 @@ impl Extension {
             return;
         };
         let Some(line) = points() else { return };
+        let path = section.is_path();
         // Preserve the walking approaches outside the carriageway. The clip
         // removes asphalt overlap and the crossing node paints the stripes.
-        if w.tags.contains(&("footway", "crossing")) {
+        if path {
             let pass = self.pass_one();
+            let other = !w.tags.contains(&("footway", "crossing"));
             for (i, &id) in refs.iter().enumerate() {
-                if pass.crossing(id).is_some() {
-                    block.across.push((id, w.id, i, tangent(&line, i)));
+                if pass.crossing(id).is_none() {
+                    continue;
+                }
+                let legs = [
+                    leg(&line, (0..i).rev(), i),
+                    leg(&line, i + 1..line.len(), i),
+                ];
+                for (k, leg) in legs.into_iter().enumerate() {
+                    if let Some(leg) = leg {
+                        block.across.push((id, other, w.id, 2 * i + k, leg));
+                    }
                 }
             }
         }
-        let path = section.is_path();
         if !path || raised(&section.structure) {
             for &id in refs {
                 self.shared.add(if path { -id } else { id });
@@ -924,8 +935,52 @@ fn douglas_peucker(
     }
 }
 
-/// The crossing a crossing node at `road.refs[i]` paints. Stripes run along the crossing way
-/// through the node when one is mapped (`across`), otherwise straight across the road. The
+/// Direction from point `i` of a line to the first of `others` at least a metre away.
+fn leg(line: &[WorldPoint], others: impl Iterator<Item = usize>, i: usize) -> Option<[f64; 2]> {
+    let [x, y] = line[i];
+    let metre = ((1.0 - 2.0 * y) * PI).cosh() / WORLD_METERS;
+    let mut best = None;
+    for j in others {
+        let (dx, dy) = (line[j][0] - x, line[j][1] - y);
+        let len = dx.hypot(dy);
+        if len > 0. {
+            best = Some([dx / len, dy / len]);
+        }
+        if len >= metre {
+            break;
+        }
+    }
+    best
+}
+
+/// The way people walk over a crossing node, from the paths that meet there: straight on
+/// along two of them, or along a single one. None where they turn at the node, as on a
+/// traffic island, because neither side then shows the line across the road.
+fn walking_direction(legs: &[Across]) -> Option<[f64; 2]> {
+    let straight = |legs: &[Across]| {
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for (i, a) in legs.iter().enumerate() {
+            for b in &legs[i + 1..] {
+                let (u, v) = (a.4, b.4);
+                let cos = u[0] * v[0] + u[1] * v[1];
+                if cos < -0.7 && best.is_none_or(|b| cos < b.0) {
+                    best = Some((cos, [u[0] - v[0], u[1] - v[1]]));
+                }
+            }
+        }
+        best.map(|(_, [x, y])| [x / x.hypot(y), y / x.hypot(y)])
+    };
+    let mapped = &legs[..legs.partition_point(|l| !l.1)];
+    straight(mapped)
+        .or_else(|| straight(legs))
+        .or(match (mapped, legs) {
+            ([one], _) | ([], [one]) => Some(one.4),
+            _ => None,
+        })
+}
+
+/// The crossing a crossing node at `road.refs[i]` paints. Stripes run along the paths
+/// through the node when there are any (`across`), otherwise straight across the road. The
 /// line reaches past the whole cross-section and is cut to the carriageway when the tile is
 /// derived.
 fn node_crossing(
@@ -951,6 +1006,7 @@ fn node_crossing(
             [point[0] + reach * dx, point[1] + reach * dy],
         ],
         at: Some(road.line[i]),
+        mapped: across.is_some(),
     })
 }
 
@@ -1047,10 +1103,9 @@ fn segment_ways(
                         let Some(point) = pass.crossing(id) else {
                             continue;
                         };
-                        let dir = across
-                            .binary_search_by_key(&id, |a| a.0)
-                            .ok()
-                            .and_then(|k| across[k].3);
+                        let first = across.partition_point(|a| a.0 < id);
+                        let count = across[first..].partition_point(|a| a.0 == id);
+                        let dir = walking_direction(&across[first..first + count]);
                         if let Some(c) = node_crossing(&way, i, id, point, dir) {
                             found.push((id, way.id, i, c));
                         }
@@ -1075,8 +1130,11 @@ fn segment_ways(
                     for v in [rect.0[0], rect.0[1], rect.1[0], rect.1[1]] {
                         entry.extend_from_slice(&v.to_le_bytes());
                     }
-                    // Skip geometry decoding at junctions without a bridge.
-                    entry.push(u8::from(raised(&way.section.structure)));
+                    // Skip geometry decoding at junctions without a bridge or a turn pocket.
+                    entry.push(
+                        u8::from(raised(&way.section.structure))
+                            | u8::from(way.section.has_pockets()) << 1,
+                    );
                     entry.extend_from_slice(buf);
                     for node in nodes
                         .into_iter()
@@ -1115,14 +1173,19 @@ fn file_nodes(tiles: &Sorter, pass: &PassOne, mut candidates: Vec<Candidate>) ->
     candidates.len()
 }
 
+/// Metres to add to the line offset of a way, by id.
+type Shifts = BTreeMap<i64, f64>;
+
 /// Stage 2: a long segment's far junction can be outside a tile's neighborhood. Adds every arm
-/// at a segment's ends to the segment's tiles, so trims never depend on the tile.
+/// at a segment's ends to the segment's tiles, so trims never depend on the tile. Also finds
+/// the ways to move sideways so that their through lanes line up beside a turn pocket.
 fn file_arms(
     junctions: &Sorter,
     tiles: &Sorter,
     covered: &(impl Fn(TileCoord) -> bool + Sync),
-) -> Result<BridgeHeights> {
+) -> Result<(BridgeHeights, Shifts)> {
     let graph = Mutex::new(BTreeMap::new());
+    let shifts = Mutex::new(Shifts::new());
     par_groups(
         junctions,
         || tiles.writer(),
@@ -1131,6 +1194,7 @@ fn file_arms(
             let mut bridge = BridgeNode::default();
             let mut has_bridge = false;
             let mut ground = false;
+            let mut pockets = false;
             let arms = group
                 .entries()
                 .filter_map(|(_, source, data)| {
@@ -1142,7 +1206,8 @@ fn file_arms(
                         u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().expect("4 bytes"))
                     };
                     let segment = &data[17..];
-                    if data[16] != 0 {
+                    pockets |= data[16] & 2 != 0;
+                    if data[16] & 1 != 0 {
                         let ([a, b], line, section) = decode_segment(segment);
                         bridge.connect(if a == id { b } else { a }, &line, &section);
                         has_bridge = true;
@@ -1161,6 +1226,29 @@ fn file_arms(
             if id < 0 {
                 return;
             }
+            if pockets {
+                let roads = arms
+                    .iter()
+                    .map(|&(source, _, data)| {
+                        let (nodes, line, section) = decode_segment(data);
+                        let way = (source >> SEGMENT_BITS) as i64;
+                        (way, line, section, usize::from(nodes[1] == id))
+                    })
+                    .collect::<Vec<_>>();
+                let arms = roads
+                    .iter()
+                    .map(|(way, line, section, end)| (*way, line.as_slice(), section, *end))
+                    .collect::<Vec<PocketArm<'_>>>();
+                let mut shifts = shifts.lock().expect("lock poisoned");
+                for (way, shift) in pocket_shifts(&arms) {
+                    // An end that needs the way where it is wins. Otherwise keep the larger
+                    // shift, whichever thread comes first.
+                    let kept = shifts.entry(way).or_insert(shift);
+                    if *kept != 0. && (shift == 0. || (shift.abs(), shift) > (kept.abs(), *kept)) {
+                        *kept = shift;
+                    }
+                }
+            }
             for &(a, rect, _) in &arms {
                 for &(b, other, segment) in &arms {
                     if a == b {
@@ -1174,8 +1262,9 @@ fn file_arms(
             }
         },
     )?;
-    Ok(BridgeHeights::solve(
-        &graph.into_inner().expect("lock poisoned"),
+    Ok((
+        BridgeHeights::solve(&graph.into_inner().expect("lock poisoned")),
+        shifts.into_inner().expect("lock poisoned"),
     ))
 }
 
@@ -1186,6 +1275,7 @@ fn derive_tiles(
     store: &FeatureStore,
     first_layer: u8,
     heights: &BridgeHeights,
+    shifts: &Shifts,
 ) -> Result<u64> {
     let count = AtomicU64::new(0);
     par_groups(
@@ -1195,7 +1285,6 @@ fn derive_tiles(
             let id = group.tile_id;
             let tile = TileCoord::new(ZOOM, (id >> ZOOM) as u32, (id & ((1 << ZOOM) - 1)) as u32);
             let mut roads = Vec::new();
-            let mut sources = Vec::new();
             let mut signals = Vec::new();
             let mut crossings = Vec::new();
             let mut last = None;
@@ -1206,8 +1295,16 @@ fn derive_tiles(
                     signals.push(Signal::decode(&mut Decoder(data)));
                 } else if last != Some(source) {
                     last = Some(source);
-                    sources.push(source);
-                    roads.push(decode_segment(data));
+                    let (nodes, line, mut section) = decode_segment(data);
+                    if let Some(&shift) = shifts.get(&((source >> SEGMENT_BITS) as i64)) {
+                        section.shift(shift);
+                    }
+                    roads.push(Road {
+                        source,
+                        nodes,
+                        line,
+                        section,
+                    });
                 }
             }
             if roads.is_empty() {
@@ -1216,18 +1313,20 @@ fn derive_tiles(
             count.fetch_add(1, Ordering::Relaxed);
             // Resolve the grade before junctions, crossings and portals use it.
             for i in 0..roads.len() {
-                let (_, line, section) = &roads[i];
-                let nearby = roads.iter().map(|(_, axis, road)| (axis.as_slice(), road));
-                if section.is_level_underpass(line, nearby) {
-                    roads[i].2.structure.kind = StructureKind::Covered;
+                let road = &roads[i];
+                let nearby = roads.iter().map(|r| (r.line.as_slice(), &r.section));
+                if road.section.is_level_underpass(&road.line, nearby) {
+                    roads[i].section.structure.kind = StructureKind::Covered;
                 }
             }
+            add_slip_lanes(&mut roads);
+            let sources = roads.iter().map(|r| r.source).collect::<Vec<_>>();
             let segments = roads
                 .iter()
-                .map(|(nodes, line, section)| RoadSegment {
-                    nodes: *nodes,
-                    line,
-                    section,
+                .map(|road| RoadSegment {
+                    nodes: road.nodes,
+                    line: &road.line,
+                    section: &road.section,
                     signals: &signals,
                     crossings: &[],
                 })
@@ -1264,10 +1363,8 @@ impl Extension {
         let pass = pass_one.into_inner().unwrap_or_default();
         let covered = |tile: TileCoord| coverage.as_ref().is_none_or(|c| c.contains(tile));
 
-        // The crossing way with the lowest id sets each crossing node's direction.
         let mut across = blocks.into_iter().flatten().collect::<Vec<_>>();
-        across.sort_unstable_by_key(|&(node, way, i, _)| (node, way, i));
-        across.dedup_by_key(|a| a.0);
+        across.sort_unstable_by_key(|&(node, other, way, i, _)| (node, other, way, i));
 
         let t = Instant::now();
         let candidates =
@@ -1285,17 +1382,18 @@ impl Extension {
         drop(pass);
 
         let t = Instant::now();
-        let heights = file_arms(&junctions, &tiles, &covered)?;
+        let (heights, shifts) = file_arms(&junctions, &tiles, &covered)?;
         info!(
             segment_tiles = tiles.len(),
             crossings,
+            pockets = shifts.len(),
             elapsed = ?t.elapsed(),
             "streets: junction arms"
         );
         drop(junctions);
 
         let t = Instant::now();
-        let count = derive_tiles(&tiles, store, first_layer, &heights)?;
+        let count = derive_tiles(&tiles, store, first_layer, &heights, &shifts)?;
         info!(tiles = count, elapsed = ?t.elapsed(), "streets: tiles");
         Ok(())
     }
@@ -1304,6 +1402,31 @@ impl Extension {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_paths_show_the_way_people_walk() {
+        let leg = |other, way, dir| (1, other, way, 0, dir);
+        let (east, west, north) = ([1., 0.], [-1., 0.], [0., 1.]);
+        // Straight on along two pieces, and on along the only one there is.
+        let through = walking_direction(&[leg(false, 1, east), leg(false, 2, west)]);
+        assert_eq!(through, Some(east));
+        assert_eq!(walking_direction(&[leg(true, 1, north)]), Some(north));
+        // A mapped crossing counts before the sidewalks that meet it.
+        assert_eq!(
+            walking_direction(&[
+                leg(false, 1, north),
+                leg(true, 2, east),
+                leg(true, 3, [0.6, 0.8])
+            ]),
+            Some(north)
+        );
+        // A bend, as on a traffic island, says nothing about the road.
+        assert_eq!(
+            walking_direction(&[leg(false, 1, north), leg(false, 2, east)]),
+            None
+        );
+        assert_eq!(walking_direction(&[]), None);
+    }
 
     /// The shared-node test of a build over `ways`.
     fn shared_in(ways: &[Way]) -> SharedNodes {

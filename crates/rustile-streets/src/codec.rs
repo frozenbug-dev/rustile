@@ -2,8 +2,8 @@
 //! memory. Floats are stored bit for bit: a decoded value renders exactly like the original.
 
 use crate::{
-    CrossSection, Crossing, Direction, ParkingOrientation, PartKind, Signal, StreetPart, Structure,
-    StructureKind,
+    CrossSection, Crossing, Direction, ParkingOrientation, PartKind, RoadClass, Signal, StreetPart,
+    Structure, StructureKind,
 };
 use rustile_core::WorldPoint;
 
@@ -192,6 +192,11 @@ impl Structure {
 impl CrossSection {
     pub fn encode(&self, e: &mut Encoder<'_>) {
         self.structure.encode(e);
+        e.u8(match self.class {
+            RoadClass::Fast => 0,
+            RoadClass::Link => 1,
+            RoadClass::Other => 2,
+        });
         e.u32(u32::try_from(self.parts.len()).expect("few parts"));
         for part in &self.parts {
             let [tag, sub] = part_kind(part.kind);
@@ -200,6 +205,7 @@ impl CrossSection {
             e.f64(part.width);
         }
         e.f64(self.line_offset);
+        e.u8(u8::from(self.placed));
         e.u8(u8::from(self.marked));
         e.u32(u32::try_from(self.turns.len()).expect("few turns"));
         for turn in &self.turns {
@@ -209,6 +215,11 @@ impl CrossSection {
 
     pub fn decode(d: &mut Decoder<'_>) -> Self {
         let structure = Structure::decode(d);
+        let class = match d.u8() {
+            0 => RoadClass::Fast,
+            1 => RoadClass::Link,
+            _ => RoadClass::Other,
+        };
         let parts = (0..d.u32())
             .map(|_| StreetPart {
                 kind: read_part_kind([d.u8(), d.u8()]),
@@ -216,12 +227,15 @@ impl CrossSection {
             })
             .collect();
         let line_offset = d.f64();
+        let placed = d.u8() != 0;
         let marked = d.u8() != 0;
         let turns = (0..d.u32()).map(|_| d.str().map(str::to_owned)).collect();
         Self {
             structure,
+            class,
             parts,
             line_offset,
+            placed,
             marked,
             turns,
         }
@@ -259,6 +273,7 @@ impl Crossing {
                 e.point(p);
             }
         }
+        e.u8(u8::from(self.mapped));
     }
 
     pub fn decode(d: &mut Decoder<'_>) -> Self {
@@ -267,6 +282,7 @@ impl Crossing {
             structure: Structure::decode(d),
             line: d.points(),
             at: (d.u8() == 1).then(|| d.point()),
+            mapped: d.u8() == 1,
         }
     }
 }

@@ -231,7 +231,6 @@ impl CrossSection {
         let road = local(line);
         let [start, end] = ctx.trims;
         let trimmed = trim(&road, start, end)?;
-        self.arrows(&frame, &trimmed, ctx.arms, &mut shapes.arrows);
         let crossings: Vec<_> = ctx.crossings.iter().map(|c| local(c)).collect();
         let length = line_length(&road);
         let first = start.clamp(0., 0.45 * length) + 0.5;
@@ -270,6 +269,17 @@ impl CrossSection {
                 }
             }
         }
+        // Arrows stand clear of stop bars and stripes.
+        let mut blocked = crossings
+            .iter()
+            .map(|c| (c.clone(), 1.7))
+            .collect::<Vec<_>>();
+        for (kind, bar) in &shapes.markings {
+            if *kind == MarkingKind::Stop {
+                blocked.push((local(bar), 0.3));
+            }
+        }
+        self.arrows(&frame, &trimmed, ctx.arms, &blocked, &mut shapes.arrows);
         Some(shapes)
     }
 
@@ -287,7 +297,19 @@ impl CrossSection {
         left.map(|l| (l, right))
     }
 
-    fn arrows(&self, frame: &Frame, line: &[Point], arms: [usize; 2], out: &mut Vec<Arrow>) {
+    /// Paint each lane's turns before the end it leads to, and once more 30 m earlier.
+    /// `blocked` holds lines across the road with half their width.
+    fn arrows(
+        &self,
+        frame: &Frame,
+        line: &[Point],
+        arms: [usize; 2],
+        blocked: &[(Ring, f64)],
+        out: &mut Vec<Arrow>,
+    ) {
+        /// Length of the painted symbol, and the room it needs at either end.
+        const SYMBOL: f64 = 5.;
+        const ROOM: f64 = 0.7;
         let mut offset = self.line_offset;
         for (p, restriction) in self.parts.iter().zip(&self.turns) {
             offset -= p.width;
@@ -298,9 +320,9 @@ impl CrossSection {
             else {
                 continue;
             };
-            let reverse = match p.kind.traffic() {
-                Some(Direction::Forward) if arms[1] >= 3 => false,
-                Some(Direction::Backward) if arms[0] >= 3 => true,
+            let (reverse, arms) = match p.kind.traffic() {
+                Some(Direction::Forward) => (false, arms[1]),
+                Some(Direction::Backward) => (true, arms[0]),
                 _ => continue,
             };
             let mut center = Side::new(line, offset + p.width / 2.).edge;
@@ -308,22 +330,56 @@ impl CrossSection {
                 center.reverse();
             }
             let length = line_length(&center);
-            for tip in [length - 3., length - 33.] {
-                if tip < 6. {
+            let mut tip = match arms {
+                // Only the map splits the road here: the next piece has its own arrows.
+                2 if length >= 20. => length - 12.,
+                3.. if length >= SYMBOL + 4. => length - 3.,
+                3.. => f64::midpoint(length, SYMBOL),
+                _ => continue,
+            };
+            let stops = blocked
+                .iter()
+                .filter_map(|(line, half)| Some((crossed(&center, line)?, *half)))
+                .collect::<Vec<_>>();
+            for _ in 0..2 {
+                // Move back past whatever is in the way, however many there are.
+                while let Some((at, half)) = stops
+                    .iter()
+                    .find(|(at, half)| tip - SYMBOL - ROOM < at + half && at - half < tip + ROOM)
+                {
+                    tip = at - half - ROOM - 0.01;
+                }
+                if tip < SYMBOL {
                     break;
                 }
-                let a = sample(&center, tip - 5.).0;
+                let a = sample(&center, tip - SYMBOL).0;
                 let b = sample(&center, tip).0;
                 let bearing = (b[0] - a[0])
                     .atan2(b[1] - a[1])
                     .to_degrees()
                     .rem_euclid(360.);
                 out.push(Arrow {
-                    point: frame.world(sample(&center, tip - 2.5).0),
+                    point: frame.world(sample(&center, tip - SYMBOL / 2.).0),
                     bearing: (bearing * 10.).round() / 10.,
                     turn: turn.clone(),
                 });
+                tip -= 30.;
             }
         }
     }
+}
+
+/// Where a lane first meets a line across the road, in metres along the lane.
+fn crossed(lane: &[Point], across: &[Point]) -> Option<f64> {
+    let mut along = 0.;
+    for p in lane.windows(2) {
+        let length = distance(p[0], p[1]);
+        for q in across.windows(2) {
+            if let Some((share, _)) = crate::junction::meet(p, q) {
+                return Some(along + share * length);
+            }
+        }
+        along += length;
+    }
+    None
 }

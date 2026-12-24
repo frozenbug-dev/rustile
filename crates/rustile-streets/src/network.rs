@@ -2,8 +2,8 @@
 //! elevation has no shared endpoint and must never create a junction.
 
 use crate::{
-    Approaches, Arm, CrossSection, Crossing, Frame, Junction, Signal, StreetShapes, Stripes,
-    crossings::Bounds, junction,
+    Approaches, Arm, Beyond, CrossSection, Crossing, Frame, Junction, Signal, StreetShapes,
+    Stripes, crossings::Bounds, junction, markings::sample,
 };
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -11,7 +11,7 @@ use i_overlay::{
     string::clip::ClipRule,
 };
 use rustile_core::WorldPoint;
-use rustile_geom::{Polygon, Ring};
+use rustile_geom::{Polygon, Ring, line_length};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -21,6 +21,22 @@ pub struct RoadSegment<'a> {
     pub section: &'a CrossSection,
     pub signals: &'a [Signal],
     pub crossings: &'a [Ring],
+}
+
+/// Segments and which of their ends meet, by node.
+pub(super) type Ends = BTreeMap<i64, Vec<(usize, usize)>>;
+
+impl RoadSegment<'_> {
+    /// Direction away from one end, over the first metres, in radians.
+    pub(super) fn bearing(&self, end: usize) -> f64 {
+        let frame = Frame::new(self.line[if end == 0 { 0 } else { self.line.len() - 1 }]);
+        let mut line = self.line.iter().map(|&p| frame.local(p)).collect::<Ring>();
+        if end == 1 {
+            line.reverse();
+        }
+        let p = sample(&line, 5_f64.min(line_length(&line) / 2.)).0;
+        p[1].atan2(p[0])
+    }
 }
 
 #[derive(Debug)]
@@ -42,7 +58,7 @@ pub fn render_network_with_crossings(
     segments: &[RoadSegment<'_>],
     crossings: &[Crossing],
 ) -> Network {
-    let mut ends = BTreeMap::<i64, Vec<(usize, usize)>>::new();
+    let mut ends = Ends::new();
     let mut contexts = Vec::new();
     for (i, s) in segments.iter().enumerate() {
         for (end, node) in s.nodes.into_iter().enumerate() {
@@ -58,7 +74,7 @@ pub fn render_network_with_crossings(
         });
     }
     let mut junctions = BTreeMap::new();
-    for (node, roads) in ends {
+    for (&node, roads) in &ends {
         if roads.len() < 2 {
             continue;
         }
@@ -68,26 +84,33 @@ pub fn render_network_with_crossings(
                 line: segments[i].line,
                 section: segments[i].section,
                 at_start: end == 0,
+                beyond: beyond(segments, &ends, i, end),
             })
             .collect::<Vec<_>>();
+        for &(i, end) in roads {
+            contexts[i].arms[end] = arms.len();
+        }
         let Some(j) = junction(&arms) else {
             continue;
         };
         for (&(i, end), &trim) in roads.iter().zip(&j.trims) {
             contexts[i].trims[end] = trim;
-            contexts[i].arms[end] = arms.len();
         }
         junctions.insert(node, j);
     }
     let mut crossings: Vec<_> = crossings
         .iter()
-        .filter_map(|c| c.clip(segments, &contexts, &junctions))
+        .filter_map(|c| match c.at {
+            Some(at) => c.place(at, segments, &contexts, &junctions, &ends),
+            None => c.clip(segments, &contexts, &junctions),
+        })
         .collect();
     let mut roads = segments
         .iter()
         .zip(contexts)
         .map(|(s, ctx)| {
-            if ctx.signals.is_empty() || crossings.is_empty() {
+            let arrows = s.section.turns.iter().any(Option::is_some);
+            if crossings.is_empty() || (ctx.signals.is_empty() && !arrows) {
                 return s.section.render(s.line, &ctx);
             }
             let bounds = Bounds::new(s.line, 1e-7);
@@ -114,13 +137,124 @@ pub fn render_network_with_crossings(
         .collect::<Vec<_>>();
     for crossing in &mut crossings {
         crossing.paint(segments, &roads, &junctions);
+        crossing.interrupt(&mut roads, &mut junctions, segments);
     }
     clip_walkways(segments, &mut roads, &junctions);
+    clip_sidewalks(segments, &ends, &mut roads, &mut junctions);
     Network {
         roads,
         crossings,
         junctions,
     }
+}
+
+/// The road that goes straight on from the far end of a segment too short for the corners
+/// at its near `end`. Longer segments hold their corners themselves.
+fn beyond<'a>(
+    segments: &[RoadSegment<'a>],
+    ends: &Ends,
+    index: usize,
+    end: usize,
+) -> Option<Beyond<'a>> {
+    const SHORT: f64 = 40.;
+    let road = &segments[index];
+    let far = 1 - end;
+    let frame = Frame::new(road.line[0]);
+    let line = road.line.iter().map(|&p| frame.local(p)).collect::<Ring>();
+    if line_length(&line) > SHORT {
+        return None;
+    }
+    let back = road.bearing(far);
+    let bend = |angle: f64| {
+        ((angle - back).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI).abs()
+    };
+    ends.get(&road.nodes[far])?
+        .iter()
+        .filter(|&&(i, _)| {
+            i != index
+                && segments[i].section.structure.level() == road.section.structure.level()
+                && segments[i].section.parts.iter().any(|p| p.kind.travel())
+        })
+        .map(|&(i, at)| (bend(segments[i].bearing(at)), i, at))
+        .filter(|&(bend, ..)| bend <= 35_f64.to_radians())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i, at)| Beyond {
+            line: segments[i].line,
+            section: segments[i].section,
+            at_start: at == 0,
+        })
+}
+
+/// A corner that reaches past a short road covers that road's sidewalk, and the next
+/// junction's. Asphalt wins.
+fn clip_sidewalks(
+    segments: &[RoadSegment<'_>],
+    ends: &Ends,
+    roads: &mut [Option<StreetShapes>],
+    junctions: &mut BTreeMap<i64, Junction>,
+) {
+    let wide = junctions
+        .iter()
+        .filter(|(_, j)| j.overflows)
+        .map(|(&node, _)| node)
+        .collect::<Vec<_>>();
+    for node in wide {
+        let asphalt = junctions[&node].carriageway.clone();
+        // The arms, and the roads and junctions at their far ends.
+        let arms = &ends[&node];
+        let far = arms
+            .iter()
+            .map(|&(i, end)| segments[i].nodes[1 - end])
+            .filter(|&n| n != node)
+            .collect::<Vec<_>>();
+        let near = arms
+            .iter()
+            .chain(far.iter().filter_map(|n| ends.get(n)).flatten())
+            .map(|&(i, _)| i)
+            .collect::<std::collections::BTreeSet<_>>();
+        for i in near {
+            let Some(shapes) = &mut roads[i] else {
+                continue;
+            };
+            for (part, strip) in segments[i].section.parts.iter().zip(&mut shapes.parts) {
+                if part.kind == crate::PartKind::Sidewalk {
+                    subtract(strip, &asphalt);
+                }
+            }
+        }
+        for n in far {
+            let Some(other) = junctions.get_mut(&n) else {
+                continue;
+            };
+            subtract(&mut other.sidewalk, &asphalt);
+            let other = other.carriageway.clone();
+            if let Some(j) = junctions.get_mut(&node) {
+                subtract(&mut j.sidewalk, &other);
+            }
+        }
+    }
+}
+
+fn subtract(areas: &mut Vec<Polygon>, mask: &[Polygon]) {
+    let Some(origin) = areas.first().and_then(|p| p.first()?.first().copied()) else {
+        return;
+    };
+    let frame = Frame::new(origin);
+    let local = |areas: &[Polygon]| {
+        areas
+            .iter()
+            .map(|p| {
+                p.iter()
+                    .map(|r| r.iter().map(|&p| frame.local(p)).collect::<Ring>())
+                    .collect::<Polygon>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut result = local(areas).overlay(&local(mask), OverlayRule::Difference, FillRule::NonZero);
+    for ring in result.iter_mut().flatten() {
+        *ring = frame.line(ring);
+    }
+    *areas = result;
 }
 
 /// Round ends close the wedge between walking routes that meet at an angle: paths

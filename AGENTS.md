@@ -132,7 +132,7 @@ flowchart TD
 - *The build is slow or uses too much memory:* `rustile-osm` (node stores, passes), `rustile-sort` (the external sort) and `rustile-cli/src/pipeline.rs`. Read Knowledge first.
 - *Tiles fail to decode or are too large:* `rustile-mlt` and the MLT notes in Knowledge.
 - *A street is drawn wrongly (lanes, widths, sidewalks):* `rustile-streets/src/section.rs`. If you change how cross-sections are read, change rustroute's copy too.
-- *Lanes join wrongly at junctions:* `rustile-streets/src/junction.rs`.
+- *Lanes join wrongly at junctions:* `rustile-streets/src/junction.rs`. *A turn lane opens on the wrong side, or a motorway entry or exit looks wrong:* `lanes.rs`.
 - *Markings, arrows, crossings:* `markings.rs`, `crossings.rs`. *Bridges and tunnels:* `structure.rs`, `bridge.rs`, `tunnel.rs`.
 
 ## Codebase structure
@@ -221,6 +221,7 @@ All geometry here is in metres around a local frame, with positive offsets to th
 - **Network and junctions**
   - `network.rs`: joins road segments by OSM node id into a network (a crossing at another level never makes a junction).
   - `junction.rs`: trims road ends at a junction and joins them with smooth corners; carries strips (bike lanes, bus lanes) through.
+  - `lanes.rs`: lanes that come and go: which side a turn pocket opens on, and entry and exit lanes at motorway slip roads.
 - **Paint and details**
   - `markings.rs`: lane lines, parking bays, lane arrows, stop bars.
   - `crossings.rs`: zebra crossings clipped to the asphalt between kerbs.
@@ -382,6 +383,14 @@ Things learned the hard way. Check here before redoing an experiment.
 - **Size filtering for merged layers happens after merging and works on connected networks.** Filtering each OSM way before merging left gaps in roads at low zooms.
 - **Clipping and borders:** Sutherland–Hodgman leaves zero-width bridges along the tile border. At the last tile, those rings go through `i_overlay` to separate the parts. Without this, `land` multipolygon counts were far off Planetiler's.
 - **Tiles outside the bounds are skipped,** as Planetiler does. A long ferry once produced about 740 empty z14 tiles in the Black Sea.
+
+### Street junctions and crossings
+
+- **Corners look past short segments.** Crossings and tag changes split a side street a few metres from the junction. The corner then continues along the road behind the short piece (`Arm::beyond`), and `clip_sidewalks` removes the sidewalks it covers.
+- **Clean polygons before offsetting them.** Slivers from rounding made i_overlay's `outline` take up to 16 s for a single junction (`clean` in `junction.rs`). Offsetting in and out with miter joins also shoots needles out of small notches, so the result is cut to the original shape.
+- **Turn pockets shift the whole way** (`pocket_shifts`): the lanes that carry on line up with the neighbouring road that lacks the pocket. If the neighbour at either end has the same lane counts, the way stays put, or every lane jumps there. Ways with `placement` are never moved. The shift happens after the cross-section is read, so rustroute's lane positions don't include it.
+- **A slip road's node says little about where lanes split.** Mappers lead the link to the motorway's centre line, so the extra lane also runs on past the node until the link is clear of the motorway (`alongside`).
+- **A crossing's direction comes from the paths at its node** only when they run straight through. At a bend, as on a traffic island, the stripes go square across the road.
 
 ### Shortbread against Planetiler (deliberate)
 
