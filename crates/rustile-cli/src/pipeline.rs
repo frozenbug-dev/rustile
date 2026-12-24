@@ -369,10 +369,9 @@ fn read_natural_earth<P: Profile>(
     use rustile_sources::{Projection, ShapeGeom};
     let t = Instant::now();
     let before = store.len();
-    for (n, name) in rustile_shortbread::natural_earth::SOURCES
-        .iter()
-        .enumerate()
-    {
+    // The files are read in parallel too: each is parsed on one thread.
+    let sources = rustile_shortbread::natural_earth::SOURCES;
+    sources.par_iter().enumerate().try_for_each(|(n, name)| {
         let first_id = shape_ids(2 + n);
         let path = dir.join(format!("{name}.shp"));
         let shapes =
@@ -416,7 +415,8 @@ fn read_natural_earth<P: Profile>(
                 renderer.process(&source, &geometry, out);
             },
         );
-    }
+        anyhow::Ok(())
+    })?;
     info!(source = "natural_earth", features = store.len() - before, elapsed = ?t.elapsed(), "shapes");
     Ok(())
 }

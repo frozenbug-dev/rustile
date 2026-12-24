@@ -92,8 +92,9 @@ struct BuildArgs {
     /// How rendered features are sorted on disk.
     #[arg(long, value_enum, default_value_t = Store::Spill)]
     store: Store,
-    /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this. Default: an
-    /// eighth of the physical memory, between 256 MiB and 3 GiB.
+    /// Memory for sorting, in MiB (`spill` store). Peak use is about twice this. Default: the
+    /// size of the OSM input, between 256 MiB and an eighth of the physical memory (at most
+    /// 3 GiB).
     #[arg(long)]
     sort_budget: Option<usize>,
     /// Seconds between progress logs of the long phases (0: none).
@@ -165,12 +166,16 @@ enum Target {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// An eighth of the physical memory, between 256 MiB and 3 GiB (spill chunks stay below 4 GiB).
-fn default_sort_budget() -> usize {
-    let budget = physical_memory().map_or(256 << 20, |m| m / 8);
-    let budget = budget.clamp(256 << 20, 3 << 30);
-    tracing::info!(mib = budget >> 20, "sort budget");
-    budget
+/// The default sort budget in bytes for an OSM input of `input` bytes on a machine with `memory`
+/// bytes: the input's size, between 256 MiB and an eighth of the memory (3 GiB at most: spill
+/// chunks stay below 4 GiB).
+///
+/// The rendered features take about 2.5 times the input's size, so small inputs spill a few runs
+/// instead of holding everything in memory. On Romania that saves about 0.5 GiB for 0.2 s more.
+fn default_sort_budget(input: u64, memory: Option<usize>) -> usize {
+    const MIN: usize = 256 << 20;
+    let most = memory.map_or(MIN, |m| m / 8).clamp(MIN, 3 << 30);
+    usize::try_from(input).unwrap_or(most).clamp(MIN, most)
 }
 
 #[cfg(unix)]
@@ -240,6 +245,16 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         no_merge,
     } = args;
     progress::set_interval(progress);
+    let sort_budget = sort_budget.map_or_else(
+        || {
+            // A missing input is reported by the build itself.
+            let input = std::fs::metadata(&osm).map_or(0, |m| m.len());
+            let budget = default_sort_budget(input, physical_memory());
+            tracing::info!(mib = budget >> 20, "sort budget");
+            budget
+        },
+        |mib| mib << 20,
+    );
     let config = pipeline::BuildConfig {
         osm,
         output,
@@ -254,7 +269,7 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         tmp_dir,
         store: match store {
             Store::Spill => Backend::Spill {
-                budget: sort_budget.map_or_else(default_sort_budget, |mib| mib << 20),
+                budget: sort_budget,
             },
             Store::Fjall => Backend::Fjall,
         },
@@ -301,5 +316,24 @@ fn main() -> anyhow::Result<()> {
             inspect::print(&path, &stats);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_sort_budget;
+
+    #[test]
+    fn sort_budget_follows_input_within_memory() {
+        const MIB: usize = 1 << 20;
+        let budget = |input_mib: u64, memory_gib: usize| {
+            default_sort_budget(input_mib << 20, Some(memory_gib << 30)) / MIB
+        };
+        assert_eq!(budget(1, 64), 256, "never below 256 MiB");
+        assert_eq!(budget(320, 64), 320, "the input's size");
+        assert_eq!(budget(4000, 16), 2048, "an eighth of the memory");
+        assert_eq!(budget(96_000, 64), 3072, "never above 3 GiB");
+        assert_eq!(budget(320, 1), 256, "little memory");
+        assert_eq!(default_sort_budget(u64::MAX, None) / MIB, 256);
     }
 }

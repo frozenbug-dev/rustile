@@ -357,7 +357,8 @@ Things learned the hard way. Check here before redoing an experiment.
 ### Sorting, storage and memory
 
 - **Spill sort is the default.** 4 MiB writer buffers fill 256 MiB chunks, each chunk is sorted in parallel into a run, and the runs are k-way merged. Each feature is written once and read once.
-  - `--sort-budget` defaults to 1/8 of RAM, clamped to 256 MiB–3 GiB.
+  - `--sort-budget` defaults to the size of the OSM input, between 256 MiB and 1/8 of RAM (at most 3 GiB). On Romania (320 MiB instead of 3 GiB, 16 cores, NVMe) peak memory went from 3.0 to 2.5 GiB for 0.2 s more, and with `--streets` from 7.5 to 5.2 GiB at the same speed.
+  - Measure budgets with the output on a real disk: on tmpfs (`/tmp` on Fedora) spilling looks free.
   - fjall is slower for this, because of its journal and compaction.
 - **fjall FIFO compaction lost data in a test,** and it would also hit the L0 write halt at planet scale. Don't use it.
 - **mimalloc** is the global allocator. It took a native Romania MLT build from 8.1 s to 6.3–6.9 s.
@@ -369,6 +370,7 @@ Things learned the hard way. Check here before redoing an experiment.
 - **The dense node store** (`--nodes dense`) is a memory-mapped sparse file indexed by node id (8 bytes per possible id). On an extract nearly every page gets touched, so it thrashes the page cache.
 - **The work directory is always our own** (`<output>.tmp`, or `rustile-<name>` inside `--tmp-dir`), because it is deleted at the end. An earlier bug deleted `/tmp` itself.
 - **Archives are written to `<output>.part` and renamed,** so Martin never sees a partial file.
+- **Shapefile records are read in parallel, bounding box first** (`read_intersecting` in `rustile-sources`). The water polygons are 1.3 GB, of which Romania needs 2 shapes: parsing them all on one thread took 0.8 s, reading the boxes takes 0.02 s. With the Natural Earth files also read side by side, Romania went from 6.1 to 4.7 s on 16 cores at the same sort budget.
 
 ### Geometry and merging
 

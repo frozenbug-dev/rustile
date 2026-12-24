@@ -223,7 +223,7 @@ The extension keeps the street network in memory during the build. It has been t
 |---|---|---|
 | `--nodes <auto\|sorted\|packed\|dense>` | `auto` | Node store: `sorted` keeps sorted arrays on the heap (16 bytes per node, for small extracts); `packed` delta-codes groups of 64 ids into a memory-mapped file written once (about 5 bytes per node, for large extracts and the planet); `dense` memory-maps an array indexed by node id (8 bytes per possible id, a sparse file of about 110 GB). `auto` picks `packed` for inputs above 10 GB, else `sorted`. |
 | `--store <spill\|fjall>` | `spill` | How rendered features are sorted on disk: an external merge sort, or a temporary fjall LSM tree. |
-| `--sort-budget <MiB>` | RAM / 8 | Memory for sorting (`spill` store), between 256 MiB and 3 GiB by default. Peak use is about twice this. |
+| `--sort-budget <MiB>` | input size | Memory for sorting (`spill` store): by default the size of the OSM input, between 256 MiB and an eighth of the RAM (at most 3 GiB). Peak use is about twice this. A larger budget writes less to disk. |
 | `--tmp-dir <DIR>` | `<output>.tmp` | Where temporary data goes: the build works in `rustile-<output name>` inside it, deleted after a successful build. |
 | `--progress <SECONDS>` | `10` | Seconds between progress logs of the long phases (percent, rate, time left); `0` turns them off. |
 

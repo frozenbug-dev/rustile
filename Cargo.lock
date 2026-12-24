@@ -1435,6 +1435,7 @@ dependencies = [
 name = "rustile-sources"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "rustile-core",
  "rustile-geom",
  "shapefile",
