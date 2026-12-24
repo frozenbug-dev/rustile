@@ -317,6 +317,7 @@ mise run fix       # apply clippy's fixes, then format
 
 - rustroute's viewer draws routes on top of the street layers, served by a Martin on `:3001` from `data/out/streets.mbtiles`. After rebuilding the street tiles into a new file, swap it in and restart that Martin.
 - `rustile-streets/src/section.rs` and rustroute's `section.rs` must read cross-sections the same way. Change both together and regenerate rustroute's `section-vectors.json` from rustile.
+- `rustile-streets/src/lanes.rs` (which side a turn lane opens on, motorway entry and exit lanes) has a counterpart in rustroute's `lanes/streets.rs`, or routes leave the drawn lanes. Change both together.
 - How a lane *looks* (widths, joins, markings) is fixed here; which lane a *route* uses is fixed in rustroute.
 
 ## Detailed notes by area
@@ -388,7 +389,7 @@ Things learned the hard way. Check here before redoing an experiment.
 
 - **Corners look past short segments.** Crossings and tag changes split a side street a few metres from the junction. The corner then continues along the road behind the short piece (`Arm::beyond`), and `clip_sidewalks` removes the sidewalks it covers.
 - **Clean polygons before offsetting them.** Slivers from rounding made i_overlay's `outline` take up to 16 s for a single junction (`clean` in `junction.rs`). Offsetting in and out with miter joins also shoots needles out of small notches, so the result is cut to the original shape.
-- **Turn pockets shift the whole way** (`pocket_shifts`): the lanes that carry on line up with the neighbouring road that lacks the pocket. If the neighbour at either end has the same lane counts, the way stays put, or every lane jumps there. Ways with `placement` are never moved. The shift happens after the cross-section is read, so rustroute's lane positions don't include it.
+- **Turn pockets shift the whole way** (`pocket_shifts`): the lanes that carry on line up with the neighbouring road that lacks the pocket. If the neighbour at either end has the same lane counts, the way stays put, or every lane jumps there. Ways with `placement` are never moved. The shift happens after the cross-section is read, so rustroute repeats it in its own `lanes/streets.rs`.
 - **A slip road's node says little about where lanes split.** Mappers lead the link to the motorway's centre line, so the extra lane also runs on past the node until the link is clear of the motorway (`alongside`).
 - **A crossing's direction comes from the paths at its node** only when they run straight through. At a bend, as on a traffic island, the stripes go square across the road.
 
