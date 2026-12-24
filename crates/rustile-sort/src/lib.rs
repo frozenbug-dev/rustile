@@ -6,7 +6,7 @@
 //!
 //! Features are encoded compactly ([`rustile_core::encode_feature`]) and handed to a
 //! [`FeatureStore`], which sorts them on disk and yields them back in output order, grouped by
-//! tile. Two backends: [`Backend::Spill`], a plain external merge sort (the default), and
+//! tile and cut into [`Part`]s that threads can read independently. Two backends: [`Backend::Spill`], a plain external merge sort (the default), and
 //! [`Backend::Fjall`], a temporary fjall LSM tree.
 
 use std::path::Path;
@@ -18,6 +18,8 @@ mod spill;
 
 const LAYER_BITS: u32 = 8;
 const SORT_BITS: u32 = 24;
+/// Bits of a packed key below the tile id.
+const TILE_SHIFT: u32 = LAYER_BITS + SORT_BITS;
 const SORT_MIN: i32 = -(1 << (SORT_BITS - 1));
 const SORT_MAX: i32 = (1 << (SORT_BITS - 1)) - 1;
 
@@ -29,13 +31,13 @@ pub const MAX_ZOOM: u8 = 15;
 pub fn pack_key(tile_id: u64, layer: u8, sort_key: i32) -> u64 {
     debug_assert!(tile_id < 1 << 32, "tile id {tile_id} does not fit the key");
     let sort = (sort_key.clamp(SORT_MIN, SORT_MAX) - SORT_MIN) as u64;
-    (tile_id << (LAYER_BITS + SORT_BITS)) | (u64::from(layer) << SORT_BITS) | sort
+    (tile_id << TILE_SHIFT) | (u64::from(layer) << SORT_BITS) | sort
 }
 
 /// The tile id part of a packed key.
 #[must_use]
 pub fn key_tile_id(key: u64) -> u64 {
-    key >> (LAYER_BITS + SORT_BITS)
+    key >> TILE_SHIFT
 }
 
 /// Failure of the feature store.
@@ -179,15 +181,15 @@ impl FeatureStore {
         }
     }
 
-    /// Iterates the features in key order, grouped by tile. Call once, after all writers are
-    /// dropped.
+    /// The features in key order, cut into parts of whole tiles. Call once, after all writers
+    /// are dropped, and keep the store until every part is loaded.
     ///
     /// # Errors
     /// When an earlier write failed or the sorted data cannot be opened.
-    pub fn tiles(&self) -> Result<Tiles, Error> {
-        Ok(Tiles(match &self.0 {
-            Inner::Spill(s) => TilesInner::Spill(s.tiles(LAYER_BITS + SORT_BITS)?),
-            Inner::Fjall(s) => TilesInner::Fjall(s.tiles()?),
+    pub fn parts(&self) -> Result<Parts, Error> {
+        Ok(Parts(match &self.0 {
+            Inner::Spill(s) => PartsInner::Spill(s.parts(TILE_SHIFT)?),
+            Inner::Fjall(s) => PartsInner::Fjall(s.parts()?),
         }))
     }
 }
@@ -212,7 +214,7 @@ impl std::fmt::Debug for Writer<'_> {
 impl Writer<'_> {
     /// Adds a feature under the packed `key`; `source` breaks ties between equal keys.
     ///
-    /// A failed write is recorded and returned by [`FeatureStore::tiles`].
+    /// A failed write is recorded and returned by [`FeatureStore::parts`].
     pub fn add(&mut self, key: u64, source: u64, feature: &RenderedFeature) {
         self.buf.clear();
         encode_feature(feature, &mut self.buf);
@@ -223,85 +225,121 @@ impl Writer<'_> {
     }
 }
 
-/// Encoded features of one tile, in output order, stored back to back.
-#[derive(Debug, Default)]
-pub struct Tile {
-    pub tile_id: u64,
-    data: Vec<u8>,
-    ends: Vec<usize>,
-    /// Packed key and source of each feature.
-    ids: Vec<(u64, u64)>,
+/// Iterator over the [`Part`]s of a sorted store, in key order.
+pub struct Parts(PartsInner);
+
+enum PartsInner {
+    Spill(spill::SpillParts),
+    Fjall(fjall_store::FjallParts),
 }
 
-impl Tile {
-    fn new(tile_id: u64) -> Self {
-        Self {
-            tile_id,
-            ..Self::default()
-        }
-    }
-
-    /// A tile of `features` (packed key, source, encoded feature), which must be in key order.
-    #[must_use]
-    pub fn from_entries<'a>(
-        tile_id: u64,
-        features: impl IntoIterator<Item = (u64, u64, &'a [u8])>,
-    ) -> Self {
-        let mut tile = Self::new(tile_id);
-        for (key, source, data) in features {
-            tile.push(key, source, data);
-        }
-        tile
-    }
-
-    fn push(&mut self, key: u64, source: u64, feature: &[u8]) {
-        self.data.extend_from_slice(feature);
-        self.ends.push(self.data.len());
-        self.ids.push((key, source));
-    }
-
-    /// Packed key, source and encoded feature of each feature, in output order.
-    pub fn entries(&self) -> impl Iterator<Item = (u64, u64, &[u8])> {
-        self.ids
-            .iter()
-            .zip(self.features())
-            .map(|(&(key, source), data)| (key, source, data))
-    }
-
-    /// The encoded features, for [`rustile_core::decode_feature`].
-    pub fn features(&self) -> impl Iterator<Item = &[u8]> {
-        let starts = std::iter::once(0).chain(self.ends.iter().copied());
-        starts.zip(&self.ends).map(|(a, &b)| &self.data[a..b])
-    }
-
-    /// Total encoded bytes.
-    pub fn bytes(&self) -> usize {
-        self.data.len()
-    }
-}
-
-/// Iterator over the tiles of a [`FeatureStore`].
-pub struct Tiles(TilesInner);
-
-enum TilesInner {
-    Spill(spill::SpillTiles),
-    Fjall(fjall_store::FjallTiles),
-}
-
-impl std::fmt::Debug for Tiles {
+impl std::fmt::Debug for Parts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Tiles").finish_non_exhaustive()
+        f.debug_struct("Parts").finish_non_exhaustive()
     }
 }
 
-impl Iterator for Tiles {
-    type Item = Result<Tile, Error>;
+impl Parts {
+    /// About how many bytes a part holds once loaded.
+    pub fn part_bytes(&self) -> usize {
+        match &self.0 {
+            PartsInner::Spill(p) => p.part_bytes(),
+            PartsInner::Fjall(_) => fjall_store::PART_BYTES,
+        }
+    }
+}
+
+impl Iterator for Parts {
+    type Item = Result<Part, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
-            TilesInner::Spill(t) => t.next(),
-            TilesInner::Fjall(t) => t.next(),
+            PartsInner::Spill(p) => p.next().map(|part| Ok(Part(PartInner::Spill(part)))),
+            PartsInner::Fjall(p) => p
+                .next()
+                .map(|batch| batch.map(|b| Part(PartInner::Loaded(b)))),
         }
+    }
+}
+
+/// A range of whole tiles (or groups of a [`Sorter`]). [`Part::load`] does the reading and
+/// merging, so call it on a worker thread.
+pub struct Part(PartInner);
+
+enum PartInner {
+    Spill(spill::SpillPart),
+    /// Fjall reads on the iterating thread.
+    Loaded(Batch),
+}
+
+impl std::fmt::Debug for Part {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Part").finish_non_exhaustive()
+    }
+}
+
+impl Part {
+    /// Reads the part's records into memory, in order.
+    ///
+    /// # Errors
+    /// When the sorted data cannot be read.
+    pub fn load(self) -> Result<Batch, Error> {
+        match self.0 {
+            PartInner::Spill(part) => part.load(),
+            PartInner::Loaded(batch) => Ok(batch),
+        }
+    }
+}
+
+/// The records of a [`Part`], in order.
+#[derive(Debug)]
+pub struct Batch {
+    chunk: spill::Chunk,
+    shift: u32,
+}
+
+impl Batch {
+    /// `chunk` must be sorted; its groups are the records with equal `key >> shift`.
+    fn new(chunk: spill::Chunk, shift: u32) -> Self {
+        Self { chunk, shift }
+    }
+
+    /// The tiles, or groups of a [`Sorter`].
+    pub fn tiles(&self) -> impl Iterator<Item = Tile<'_>> {
+        let group = |r: &spill::Rec| r.key >> self.shift;
+        self.chunk
+            .recs
+            .chunk_by(move |a, b| group(a) == group(b))
+            .map(move |recs| Tile {
+                tile_id: group(&recs[0]),
+                data: &self.chunk.data,
+                recs,
+            })
+    }
+}
+
+/// Encoded features of one tile, in output order.
+#[derive(Debug, Clone, Copy)]
+pub struct Tile<'a> {
+    pub tile_id: u64,
+    /// The bytes of the whole batch.
+    data: &'a [u8],
+    recs: &'a [spill::Rec],
+}
+
+impl<'a> Tile<'a> {
+    /// Packed key, source and encoded feature of each feature, in output order.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, u64, &'a [u8])> + use<'a> {
+        let data = self.data;
+        self.recs
+            .iter()
+            .map(move |r| (r.key, r.source, r.bytes(data)))
+    }
+
+    /// The encoded features, for [`rustile_core::decode_feature`].
+    pub fn features(&self) -> impl ExactSizeIterator<Item = &'a [u8]> + use<'a> {
+        let data = self.data;
+        self.recs.iter().map(move |r| r.bytes(data))
     }
 }
 
@@ -353,12 +391,13 @@ impl Sorter {
     }
 
     /// The records in `(key, source)` order, in groups of equal `key >> shift` (the group is
-    /// [`Tile::tile_id`]). Call once, after all writers are dropped.
+    /// [`Tile::tile_id`]), cut into parts of whole groups. Call once, after all writers are
+    /// dropped, and keep the sorter until every part is loaded.
     ///
     /// # Errors
-    /// When an earlier write failed or the runs cannot be opened.
-    pub fn groups(&self) -> Result<Groups, Error> {
-        Ok(Groups(self.store.tiles(self.shift)?))
+    /// When an earlier write failed.
+    pub fn parts(&self) -> Result<Parts, Error> {
+        Ok(Parts(PartsInner::Spill(self.store.parts(self.shift)?)))
     }
 }
 
@@ -373,26 +412,9 @@ impl std::fmt::Debug for SortWriter<'_> {
 
 impl SortWriter<'_> {
     /// Adds a record; equal keys are ordered by `source`. A failed write is returned by
-    /// [`Sorter::groups`].
+    /// [`Sorter::parts`].
     pub fn add(&mut self, key: u64, source: u64, data: &[u8]) {
         self.0.add(key, source, data);
-    }
-}
-
-/// Groups of records from [`Sorter::groups`].
-pub struct Groups(spill::SpillTiles);
-
-impl std::fmt::Debug for Groups {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Groups").finish_non_exhaustive()
-    }
-}
-
-impl Iterator for Groups {
-    type Item = Result<Tile, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
     }
 }
 
@@ -403,6 +425,21 @@ mod tests {
     use rustile_core::{LayerId, TileCoord, TileGeom, decode_feature};
 
     use super::*;
+
+    /// Calls `f` on every tile, in order.
+    fn for_each_tile(parts: Parts, mut f: impl FnMut(Tile<'_>)) {
+        for part in parts {
+            part.unwrap().load().unwrap().tiles().for_each(&mut f);
+        }
+    }
+
+    /// The x of the feature's first point.
+    fn first_x(feature: &[u8]) -> i32 {
+        match decode_feature(feature).unwrap().geom {
+            TileGeom::Points(p) => p[0][0],
+            _ => unreachable!(),
+        }
+    }
 
     #[test]
     fn key_orders_by_tile_then_layer_then_sort_key() {
@@ -448,15 +485,11 @@ mod tests {
             }
             sorter.writer().add(0x10, 3, b"a");
         }
-        let groups = sorter
-            .groups()
-            .unwrap()
-            .map(|g| {
-                let g = g.unwrap();
-                let data = g.features().map(|d| d[0]).collect::<Vec<_>>();
-                (g.tile_id, String::from_utf8(data).unwrap())
-            })
-            .collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        for_each_tile(sorter.parts().unwrap(), |g| {
+            let data = g.features().map(|d| d[0]).collect::<Vec<_>>();
+            groups.push((g.tile_id, String::from_utf8(data).unwrap()));
+        });
         assert_eq!(groups, [(1, "ab".into()), (2, "cd".into())]);
         drop(sorter);
         assert!(!dir.exists());
@@ -484,21 +517,10 @@ mod tests {
         }
         assert_eq!(store.len(), 4);
 
-        let tiles: Vec<(u64, Vec<i32>)> = store
-            .tiles()
-            .unwrap()
-            .map(|t| {
-                let t = t.unwrap();
-                let xs = t
-                    .features()
-                    .map(|v| match decode_feature(v).unwrap().geom {
-                        TileGeom::Points(p) => p[0][0],
-                        _ => unreachable!(),
-                    })
-                    .collect();
-                (t.tile_id, xs)
-            })
-            .collect();
+        let mut tiles: Vec<(u64, Vec<i32>)> = Vec::new();
+        for_each_tile(store.parts().unwrap(), |t| {
+            tiles.push((t.tile_id, t.features().map(first_x).collect()));
+        });
         assert_eq!(
             tiles,
             [(a.tile_id(), vec![1, 2]), (b.tile_id(), vec![3, 4])]
@@ -530,12 +552,11 @@ mod tests {
         assert_eq!(store.len(), 100_000);
         let mut last = 0;
         let mut count = 0;
-        for tile in store.tiles().unwrap() {
-            let tile = tile.unwrap();
+        for_each_tile(store.parts().unwrap(), |tile| {
             assert!(tile.tile_id >= last);
             last = tile.tile_id;
-            count += tile.features().count();
-        }
+            count += tile.features().len();
+        });
         assert_eq!(count, 100_000);
         drop(store);
         assert!(!dir.exists());
@@ -550,20 +571,12 @@ mod tests {
             geom: TileGeom::Points(vec![[x, 0]]),
             attrs: Arc::from(vec![]),
         };
-        let xs = |store: &FeatureStore| -> Vec<i32> {
-            store
-                .tiles()
-                .unwrap()
-                .flat_map(|t| {
-                    t.unwrap()
-                        .features()
-                        .map(|v| match decode_feature(v).unwrap().geom {
-                            TileGeom::Points(p) => p[0][0],
-                            _ => unreachable!(),
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect()
+        let xs = |store: &FeatureStore| {
+            let mut xs = Vec::new();
+            for_each_tile(store.parts().unwrap(), |t| {
+                xs.extend(t.features().map(first_x));
+            });
+            xs
         };
         // A budget of one spills every writer flush: one run per writer, and the rest in memory
         // until the checkpoint.

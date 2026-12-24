@@ -987,23 +987,21 @@ fn split(w: &Way, shared: impl Fn(i64) -> bool) -> Vec<([i64; 2], [usize; 2])> {
 fn par_groups<T>(
     sorter: &Sorter,
     init: impl Fn() -> T + Sync + Send,
-    f: impl Fn(&mut T, Group) + Sync + Send,
+    f: impl Fn(&mut T, Group<'_>) + Sync + Send,
 ) -> Result<()> {
-    let error = Mutex::new(None);
-    sorter
-        .groups()
-        .context("reading sorted street data")?
-        .par_bridge()
-        .for_each_init(init, |state, group| match group {
-            Ok(group) => f(state, group),
-            Err(e) => {
-                error.lock().expect("lock poisoned").get_or_insert(e);
+    let parts: Vec<_> = sorter
+        .parts()
+        .and_then(Iterator::collect)
+        .context("reading sorted street data")?;
+    parts
+        .into_par_iter()
+        .try_for_each_init(init, |state, part| {
+            for group in part.load()?.tiles() {
+                f(state, group);
             }
-        });
-    match error.into_inner().expect("lock poisoned") {
-        Some(e) => Err(e).context("reading sorted street data"),
-        None => Ok(()),
-    }
+            Ok::<_, rustile_sort::Error>(())
+        })
+        .context("reading sorted street data")
 }
 
 /// A crossing found on a road: `(node, way, position in the way, crossing)`.

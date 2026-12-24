@@ -9,10 +9,13 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 
-use crate::{Error, Tile, key_tile_id};
+use crate::spill::Chunk;
+use crate::{Batch, Error, TILE_SHIFT, key_tile_id};
 
 /// Buffered bytes after which a writer commits a batch.
 const BATCH_BYTES: usize = 4 << 20;
+/// Feature bytes after which a part ends.
+pub(crate) const PART_BYTES: usize = 1 << 20;
 
 pub(crate) struct FjallStore {
     db: Database,
@@ -62,11 +65,11 @@ impl FjallStore {
         self.features.disk_space()
     }
 
-    pub(crate) fn tiles(&self) -> Result<FjallTiles, Error> {
+    pub(crate) fn parts(&self) -> Result<FjallParts, Error> {
         if let Some(e) = self.error.lock().expect("lock poisoned").take() {
             return Err(e);
         }
-        Ok(FjallTiles {
+        Ok(FjallParts {
             iter: self.features.iter(),
             next: None,
         })
@@ -127,50 +130,52 @@ impl Drop for FjallWriter<'_> {
     }
 }
 
-pub(crate) struct FjallTiles {
+/// Reads the tiles back in batches, on the thread that iterates.
+pub(crate) struct FjallParts {
     iter: fjall::Iter,
+    /// The first entry of the next batch.
     next: Option<Entry>,
 }
 
-/// Tile id, packed key, source and encoded feature.
-type Entry = (u64, u64, u64, fjall::Slice);
+/// Packed key, source and encoded feature.
+type Entry = (u64, u64, fjall::Slice);
 
-impl FjallTiles {
-    fn pull(&mut self) -> Option<Result<Entry, Error>> {
-        let (k, v) = match self.iter.next()?.into_inner() {
-            Ok(kv) => kv,
-            Err(e) => return Some(Err(e.into())),
+impl FjallParts {
+    fn pull(&mut self) -> Result<Option<Entry>, Error> {
+        if let Some(entry) = self.next.take() {
+            return Ok(Some(entry));
+        }
+        let Some(entry) = self.iter.next() else {
+            return Ok(None);
         };
+        let (k, v) = entry.into_inner()?;
         let key = u64::from_be_bytes(k[..8].try_into().expect("24-byte key"));
         let source = u64::from_be_bytes(k[8..16].try_into().expect("24-byte key"));
-        Some(Ok((key_tile_id(key), key, source, v)))
+        Ok(Some((key, source, v)))
     }
 }
 
-impl Iterator for FjallTiles {
-    type Item = Result<Tile, Error>;
+impl Iterator for FjallParts {
+    type Item = Result<Batch, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (tile_id, key, source, first) = match self.next.take() {
-            Some(item) => item,
-            None => match self.pull()? {
-                Ok(item) => item,
-                Err(e) => return Some(Err(e)),
-            },
-        };
-        let mut tile = Tile::new(tile_id);
-        tile.push(key, source, &first);
+        let mut chunk = Chunk::default();
         loop {
-            match self.pull() {
-                None => break,
-                Some(Err(e)) => return Some(Err(e)),
-                Some(Ok((id, key, source, v))) if id == tile_id => tile.push(key, source, &v),
-                Some(Ok(item)) => {
-                    self.next = Some(item);
-                    break;
-                }
+            let (key, source, data) = match self.pull() {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(e) => return Some(Err(e)),
+            };
+            let new_tile = chunk
+                .recs
+                .last()
+                .is_some_and(|r| key_tile_id(r.key) != key_tile_id(key));
+            if new_tile && chunk.data.len() >= PART_BYTES {
+                self.next = Some((key, source, data));
+                break;
             }
+            chunk.push(key, source, &data);
         }
-        Some(Ok(tile))
+        (!chunk.recs.is_empty()).then(|| Ok(Batch::new(chunk, TILE_SHIFT)))
     }
 }

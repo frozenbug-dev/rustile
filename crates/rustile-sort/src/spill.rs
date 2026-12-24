@@ -1,7 +1,12 @@
 //! Backend with a plain external merge sort: features collect in a shared in-memory chunk; a full
-//! chunk is sorted and written to disk as a run; reading k-way merges the runs and the last chunk.
+//! chunk is sorted and written to disk as a run; reading merges the runs and the last chunk.
 //!
 //! Each feature is written once and read once, with no journal and no compaction.
+//!
+//! The merge is cut into parts, ranges of groups (tiles) that together cover all keys, so that
+//! many threads can merge at once. A sparse index of every run, kept in memory, says where to
+//! cut and where a part starts in each run. A single thread merging all runs held back the
+//! encoder on large inputs.
 //!
 //! Memory stays at about twice the budget: one chunk filling and at most one being sorted and
 //! written. Writers wait while both are full. The budget counts the 24-byte record of each
@@ -12,40 +17,52 @@
 //!
 //! Run file record: key (u64 BE), source (u64 BE), length (u32 LE), encoded feature.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use rayon::slice::ParallelSliceMut;
 
-use crate::{Error, Tile};
+use crate::{Batch, Error};
 
 /// Memory a writer buffers (records and bytes) before handing them to the shared chunk, at most.
 /// Smaller budgets get smaller writers: 1/32 of the budget, at least [`MIN_WRITER_BYTES`].
 const WRITER_BYTES: usize = 4 << 20;
 const MIN_WRITER_BYTES: usize = 256 << 10;
-/// Read and write buffer size of run files.
+/// Write buffer size of run files.
 const IO_BUFFER: usize = 1 << 20;
+/// Bytes of a run between two entries of its index. A part reads up to this much too much at
+/// each end of each run.
+const INDEX_STEP: u64 = 32 << 10;
+/// The least a part reads, in total and from each run on average: small parts keep the threads
+/// busy to the end, but with many runs they would be mostly seeks and bytes of their neighbours.
+const PART_BYTES: usize = 1 << 20;
+const PART_BYTES_PER_RUN: usize = 64 << 10;
+/// Bytes of a record in a run besides the encoded feature.
+const RECORD_HEADER: usize = 20;
 /// File listing the runs of a checkpointed store.
 const MANIFEST: &str = "manifest";
 /// First line of the manifest; bump when the run format changes.
-const MANIFEST_VERSION: &str = "rustile-spill 1";
+const MANIFEST_VERSION: &str = "rustile-spill 2";
 
 /// One record in a chunk: its sort key and where its bytes are.
 #[derive(Debug, Clone, Copy)]
-struct Rec {
-    key: u64,
-    source: u64,
+pub(crate) struct Rec {
+    pub(crate) key: u64,
+    pub(crate) source: u64,
     offset: u32,
     len: u32,
 }
 
 impl Rec {
+    /// The record's bytes in the `data` of its chunk.
+    pub(crate) fn bytes<'a>(&self, data: &'a [u8]) -> &'a [u8] {
+        &data[self.offset as usize..][..self.len as usize]
+    }
+
     fn order(&self) -> (u64, u64) {
         (self.key, self.source)
     }
@@ -53,9 +70,9 @@ impl Rec {
 
 /// Records and their encoded features. Offsets are `u32`, so chunks stay below 4 GiB.
 #[derive(Debug, Default)]
-struct Chunk {
-    data: Vec<u8>,
-    recs: Vec<Rec>,
+pub(crate) struct Chunk {
+    pub(crate) data: Vec<u8>,
+    pub(crate) recs: Vec<Rec>,
 }
 
 impl Chunk {
@@ -79,7 +96,7 @@ impl Chunk {
         self.recs.clear();
     }
 
-    fn push(&mut self, key: u64, source: u64, data: &[u8]) {
+    pub(crate) fn push(&mut self, key: u64, source: u64, data: &[u8]) {
         self.recs.push(Rec {
             key,
             source,
@@ -98,12 +115,143 @@ impl Chunk {
         }));
     }
 
-    fn bytes(&self, r: &Rec) -> &[u8] {
-        &self.data[r.offset as usize..(r.offset + r.len) as usize]
-    }
-
     fn sort(&mut self) {
         self.recs.par_sort_unstable_by_key(Rec::order);
+    }
+
+    /// The index the sorted chunk has as a run.
+    fn index(&self) -> Vec<IndexEntry> {
+        let mut index = Vec::new();
+        let mut offset = 0;
+        for r in &self.recs {
+            if index
+                .last()
+                .is_none_or(|last: &IndexEntry| offset >= last.offset + INDEX_STEP)
+            {
+                index.push(IndexEntry { key: r.key, offset });
+            }
+            offset += RECORD_HEADER as u64 + u64::from(r.len);
+        }
+        index
+    }
+}
+
+/// The key and byte offset of a record in a run, one about every [`INDEX_STEP`] bytes from the
+/// first record on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexEntry {
+    key: u64,
+    offset: u64,
+}
+
+/// A sorted run on disk.
+#[derive(Debug, Clone)]
+struct Run {
+    path: PathBuf,
+    index: Vec<IndexEntry>,
+    /// File size.
+    len: u64,
+}
+
+impl Run {
+    /// Where the index is kept once checkpointed.
+    fn index_path(&self) -> PathBuf {
+        self.path.with_extension("index")
+    }
+
+    fn write_index(&self) -> io::Result<()> {
+        let bytes: Vec<u8> = self
+            .index
+            .iter()
+            .flat_map(|e| [e.key.to_be_bytes(), e.offset.to_be_bytes()])
+            .flatten()
+            .collect();
+        let mut file = File::create(self.index_path())?;
+        file.write_all(&bytes)?;
+        file.sync_all()
+    }
+
+    fn read_index(&mut self) -> io::Result<()> {
+        let bytes = std::fs::read(self.index_path())?;
+        let (words, _) = bytes.as_chunks::<8>();
+        let (entries, _) = words.as_chunks::<2>();
+        self.index = entries
+            .iter()
+            .map(|&[key, offset]| IndexEntry {
+                key: u64::from_be_bytes(key),
+                offset: u64::from_be_bytes(offset),
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// Appends the records with `keys` to `chunk`.
+    fn read(&self, keys: &KeyRange, chunk: &mut Chunk) -> io::Result<()> {
+        // Equal keys can start before the entry that has them, so start at a smaller one.
+        let first = self.index.partition_point(|e| e.key < keys.from);
+        let start = self
+            .index
+            .get(first.saturating_sub(1))
+            .map_or(self.len, |e| e.offset);
+        let end = self
+            .index
+            .get(self.index.partition_point(|e| keys.before_end(e.key)))
+            .map_or(self.len, |e| e.offset);
+        if start >= end {
+            return Ok(());
+        }
+        let size = (end - start) as usize;
+        let mut at = chunk.data.len();
+        if at + size > u32::MAX as usize {
+            return Err(io::Error::other("over 4 GiB of features in one tile"));
+        }
+        chunk.data.reserve(size);
+        // Opened per read, so that threads don't share a position and hundreds of runs don't
+        // need as many open files.
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(start))?;
+        if file.take(size as u64).read_to_end(&mut chunk.data)? != size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        while at < chunk.data.len() {
+            let corrupt = || io::Error::other(format!("corrupt run {}", self.path.display()));
+            let header: &[u8; RECORD_HEADER] =
+                chunk.data[at..].first_chunk().ok_or_else(corrupt)?;
+            let key = u64::from_be_bytes(header[..8].try_into().expect("8 bytes"));
+            let source = u64::from_be_bytes(header[8..16].try_into().expect("8 bytes"));
+            let len = u32::from_le_bytes(header[16..].try_into().expect("4 bytes"));
+            if !keys.before_end(key) {
+                break;
+            }
+            let offset = at + RECORD_HEADER;
+            at = offset + len as usize;
+            if at > chunk.data.len() {
+                return Err(corrupt());
+            }
+            if key >= keys.from {
+                chunk.recs.push(Rec {
+                    key,
+                    source,
+                    offset: offset as u32,
+                    len,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Keys from `from` up to but not including `to`; without `to`, all from `from` on.
+#[derive(Debug, Clone, Copy)]
+struct KeyRange {
+    from: u64,
+    to: Option<u64>,
+}
+
+impl KeyRange {
+    /// Whether `key` is before the end of the range.
+    fn before_end(&self, key: u64) -> bool {
+        self.to.is_none_or(|to| key < to)
     }
 }
 
@@ -148,7 +296,7 @@ pub(crate) struct SpillStore {
     /// Sorts full chunks while the reading threads, which may be waiting for that sort, keep
     /// their own pool.
     sorter: rayon::ThreadPool,
-    runs: Mutex<Vec<PathBuf>>,
+    runs: Mutex<Vec<Run>>,
     count: AtomicU64,
     disk: AtomicU64,
     /// First failed run write.
@@ -196,14 +344,15 @@ impl SpillStore {
             self.len(),
             self.disk_space()
         );
-        for path in self.runs.lock().expect("lock poisoned").iter() {
-            let file = File::open(path)?;
-            file.sync_all()?;
-            let name = path
+        for run in self.runs.lock().expect("lock poisoned").iter() {
+            File::open(&run.path)?.sync_all()?;
+            run.write_index()?;
+            let name = run
+                .path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .expect("run names are ASCII");
-            let _ = writeln!(manifest, "run {name} {}", file.metadata()?.len());
+            let _ = writeln!(manifest, "run {name} {} {}", run.len, run.index.len());
         }
         manifest += "meta\n";
         manifest += meta;
@@ -217,7 +366,7 @@ impl SpillStore {
     }
 
     /// Reopens a store checkpointed in `dir`, with its `meta`; `None` when there is no complete
-    /// checkpoint (no manifest, another version, or run files of the wrong size).
+    /// checkpoint (no manifest, another version, or files of the wrong size).
     pub(crate) fn open(dir: &Path, budget: usize) -> Result<Option<(Self, String)>, Error> {
         let manifest = match std::fs::read_to_string(dir.join(MANIFEST)) {
             Ok(m) => m,
@@ -250,15 +399,23 @@ impl SpillStore {
                     store.disk.store(n, Ordering::Relaxed);
                 }
                 Some("run") => {
-                    let (Some(name), Some(size)) = (parts.next(), number(parts.next())) else {
+                    let (Some(name), Some(len), Some(entries)) =
+                        (parts.next(), number(parts.next()), number(parts.next()))
+                    else {
                         return Ok(None);
                     };
-                    let path = dir.join(name);
-                    match std::fs::metadata(&path) {
-                        Ok(m) if m.len() == size => {}
-                        _ => return Ok(None),
+                    let mut run = Run {
+                        path: dir.join(name),
+                        index: Vec::new(),
+                        len,
+                    };
+                    let whole = std::fs::metadata(&run.path).is_ok_and(|m| m.len() == len)
+                        && run.read_index().is_ok()
+                        && run.index.len() as u64 == entries;
+                    if !whole {
+                        return Ok(None);
                     }
-                    store.runs.lock().expect("lock poisoned").push(path);
+                    store.runs.lock().expect("lock poisoned").push(run);
                 }
                 _ => return Ok(None),
             }
@@ -341,60 +498,60 @@ impl SpillStore {
                 .join()
                 .expect("sorting a chunk panicked");
         });
-        let path = {
-            let mut runs = self.runs.lock().expect("lock poisoned");
-            let path = self.dir.join(format!("run-{:05}.bin", runs.len()));
-            runs.push(path.clone());
-            path
-        };
+        // One spill runs at a time, so the number is not taken before the run is added below.
+        let number = self.runs.lock().expect("lock poisoned").len();
+        let path = self.dir.join(format!("run-{number:05}.bin"));
         let mut out = BufWriter::with_capacity(IO_BUFFER, File::create(&path)?);
         for r in &chunk.recs {
             out.write_all(&r.key.to_be_bytes())?;
             out.write_all(&r.source.to_be_bytes())?;
             out.write_all(&r.len.to_le_bytes())?;
-            out.write_all(chunk.bytes(r))?;
+            out.write_all(r.bytes(&chunk.data))?;
         }
         let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
         drop_from_cache(&file)?;
-        self.disk.fetch_add(
-            (chunk.data.len() + chunk.recs.len() * 20) as u64,
-            Ordering::Relaxed,
-        );
+        let len = (chunk.data.len() + chunk.recs.len() * RECORD_HEADER) as u64;
+        self.disk.fetch_add(len, Ordering::Relaxed);
+        self.runs.lock().expect("lock poisoned").push(Run {
+            path,
+            index: chunk.index(),
+            len,
+        });
         Ok(())
     }
 
-    /// Records in `(key, source)` order, grouped by `key >> shift`.
-    pub(crate) fn tiles(&self, shift: u32) -> Result<SpillTiles, Error> {
+    /// All records, cut into parts of whole groups of equal `key >> shift`, in key order.
+    pub(crate) fn parts(&self, shift: u32) -> Result<SpillParts, Error> {
+        let runs = self.runs.lock().expect("lock poisoned").len();
+        self.parts_of(shift, PART_BYTES.max(runs * PART_BYTES_PER_RUN))
+    }
+
+    /// [`SpillStore::parts`] of about `part_bytes` each; a group larger than that is a part of
+    /// its own.
+    fn parts_of(&self, shift: u32, part_bytes: usize) -> Result<SpillParts, Error> {
         if let Some(e) = self.error.lock().expect("lock poisoned").take() {
             return Err(e.into());
         }
         let mut last = self.take_last();
         last.sort();
-        let mut sources = vec![Source::Memory {
-            chunk: last,
-            next: 0,
-        }];
-        for path in self.runs.lock().expect("lock poisoned").iter() {
-            sources.push(Source::File(BufReader::with_capacity(
-                IO_BUFFER,
-                File::open(path)?,
-            )));
-        }
-
-        let mut heads = Vec::with_capacity(sources.len());
-        let mut heap = BinaryHeap::with_capacity(sources.len());
-        for (i, source) in sources.iter_mut().enumerate() {
-            let mut head = Head::default();
-            if source.read(&mut head)? {
-                heap.push(Reverse((head.key, head.source, i)));
-            }
-            heads.push(head);
-        }
-        Ok(SpillTiles {
-            shift,
-            sources,
-            heads,
-            heap,
+        let runs = self.runs.lock().expect("lock poisoned").clone();
+        // Every index entry stands for about the same number of bytes.
+        let mut groups: Vec<u64> = runs
+            .iter()
+            .flat_map(|run| &run.index)
+            .chain(&last.index())
+            .map(|e| e.key >> shift)
+            .collect();
+        groups.par_sort_unstable();
+        let mut cuts: Vec<u64> = groups
+            .chunks((part_bytes as u64 / INDEX_STEP).max(1) as usize)
+            .map(|c| c[0])
+            .collect();
+        cuts.dedup();
+        Ok(SpillParts {
+            data: Arc::new(Sorted { shift, runs, last }),
+            cuts: cuts.into_iter(),
+            part_bytes,
         })
     }
 }
@@ -434,87 +591,125 @@ impl Drop for SpillWriter<'_> {
     }
 }
 
-/// The current record of a source.
-#[derive(Debug, Default)]
-struct Head {
-    key: u64,
-    source: u64,
-    data: Vec<u8>,
-}
-
-enum Source {
-    Memory { chunk: Chunk, next: usize },
-    File(BufReader<File>),
-}
-
-impl Source {
-    /// Reads the next record into `head`; `false` at the end.
-    fn read(&mut self, head: &mut Head) -> io::Result<bool> {
-        match self {
-            Self::Memory { chunk, next } => {
-                let Some(r) = chunk.recs.get(*next) else {
-                    return Ok(false);
-                };
-                *next += 1;
-                head.key = r.key;
-                head.source = r.source;
-                head.data.clear();
-                head.data.extend_from_slice(chunk.bytes(r));
-                Ok(true)
-            }
-            Self::File(file) => {
-                let mut fixed = [0u8; 20];
-                match file.read_exact(&mut fixed) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
-                    Err(e) => return Err(e),
-                }
-                head.key = u64::from_be_bytes(fixed[..8].try_into().expect("8 bytes"));
-                head.source = u64::from_be_bytes(fixed[8..16].try_into().expect("8 bytes"));
-                let len = u32::from_le_bytes(fixed[16..].try_into().expect("4 bytes")) as usize;
-                head.data.resize(len, 0);
-                file.read_exact(&mut head.data)?;
-                Ok(true)
-            }
-        }
-    }
-}
-
-pub(crate) struct SpillTiles {
+/// The runs and the sorted chunk that stayed in memory.
+#[derive(Debug)]
+struct Sorted {
     shift: u32,
-    sources: Vec<Source>,
-    heads: Vec<Head>,
-    /// `(key, source, source index)` of each source's current record.
-    heap: BinaryHeap<Reverse<(u64, u64, usize)>>,
+    runs: Vec<Run>,
+    last: Chunk,
 }
 
-impl SpillTiles {
-    /// Appends the smallest record to `tile` and advances its source.
-    fn pop_into(&mut self, tile: &mut Tile) -> io::Result<()> {
-        let Reverse((_, _, i)) = self.heap.pop().expect("caller checked");
-        tile.push(self.heads[i].key, self.heads[i].source, &self.heads[i].data);
-        if self.sources[i].read(&mut self.heads[i])? {
-            self.heap
-                .push(Reverse((self.heads[i].key, self.heads[i].source, i)));
-        }
-        Ok(())
+/// Parts of a store in key order; see [`SpillStore::parts`].
+pub(crate) struct SpillParts {
+    data: Arc<Sorted>,
+    /// The first group of each part left.
+    cuts: std::vec::IntoIter<u64>,
+    part_bytes: usize,
+}
+
+impl SpillParts {
+    pub(crate) fn part_bytes(&self) -> usize {
+        self.part_bytes
     }
 }
 
-impl Iterator for SpillTiles {
-    type Item = Result<Tile, Error>;
+impl Iterator for SpillParts {
+    type Item = SpillPart;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        let &Reverse((key, _, _)) = self.heap.peek()?;
-        let tile_id = key >> self.shift;
-        let mut tile = Tile::new(tile_id);
-        while let Some(&Reverse((key, _, _))) = self.heap.peek()
-            && key >> self.shift == tile_id
-        {
-            if let Err(e) = self.pop_into(&mut tile) {
-                return Some(Err(e.into()));
+    fn next(&mut self) -> Option<SpillPart> {
+        let shift = self.data.shift;
+        let from = self.cuts.next()? << shift;
+        let to = self.cuts.as_slice().first().map(|group| group << shift);
+        Some(SpillPart {
+            data: Arc::clone(&self.data),
+            keys: KeyRange { from, to },
+        })
+    }
+}
+
+/// A range of groups, not read yet.
+pub(crate) struct SpillPart {
+    data: Arc<Sorted>,
+    keys: KeyRange,
+}
+
+impl SpillPart {
+    /// Reads and merges the part's records.
+    pub(crate) fn load(&self) -> Result<Batch, Error> {
+        let mut chunk = Chunk::default();
+        let last = &self.data.last;
+        let from = last.recs.partition_point(|r| r.key < self.keys.from);
+        for r in &last.recs[from..] {
+            if !self.keys.before_end(r.key) {
+                break;
             }
+            chunk.push(r.key, r.source, r.bytes(&last.data));
         }
-        Some(Ok(tile))
+        for run in &self.data.runs {
+            run.read(&self.keys, &mut chunk)?;
+        }
+        // The stable sort finds the sorted stretches, one per run, and merges them.
+        chunk.recs.sort_by_key(Rec::order);
+        Ok(Batch::new(chunk, self.data.shift))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parts of every size, down to one per index entry, give back every record in order, with
+    /// whole groups, whether the records are in runs, in memory or in groups larger than a part.
+    #[test]
+    fn parts_cover_every_record_once() {
+        let dir = std::env::temp_dir().join(format!("rustile-parts-{}", std::process::id()));
+        let shift = 4;
+        // Group 40 alone is far larger than a part. Records are 100 to 163 bytes.
+        let key = |i: u64| {
+            if i.is_multiple_of(4) {
+                (40 << shift) | (i % 3)
+            } else {
+                i * 7919 % 5000
+            }
+        };
+        let expected: Vec<(u64, u64)> = {
+            let mut all: Vec<_> = (0..20_000).map(|i| (key(i), i)).collect();
+            all.sort_unstable();
+            all
+        };
+        // Budgets for several runs of several index entries, and for no run at all.
+        for (budget, part_bytes) in [
+            (300 << 10, 1),
+            (300 << 10, 200 << 10),
+            (300 << 10, usize::MAX),
+            (1 << 30, 1),
+        ] {
+            let store = SpillStore::create(&dir, budget).unwrap();
+            let mut writer = store.writer();
+            for i in 0..20_000 {
+                writer.add(key(i), i, &vec![i as u8; 100 + (i % 64) as usize]);
+            }
+            drop(writer);
+            let runs = store.runs.lock().unwrap().len();
+            assert_eq!(runs > 2, budget < 1 << 20, "{runs} runs");
+            let mut got = Vec::new();
+            let mut parts = 0;
+            let mut last_group = None;
+            for part in store.parts_of(shift, part_bytes).unwrap() {
+                parts += 1;
+                let batch = part.load().unwrap();
+                for tile in batch.tiles() {
+                    assert!(last_group < Some(tile.tile_id), "whole groups, in order");
+                    last_group = Some(tile.tile_id);
+                    for (key, source, data) in tile.entries() {
+                        assert_eq!(key >> shift, tile.tile_id);
+                        assert_eq!(data, vec![source as u8; 100 + (source % 64) as usize]);
+                        got.push((key, source));
+                    }
+                }
+            }
+            assert_eq!(parts > 1, part_bytes < 1 << 20, "{parts} parts");
+            assert_eq!(got, expected);
+        }
     }
 }

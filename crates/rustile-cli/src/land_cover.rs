@@ -285,16 +285,15 @@ mod tests {
         // The north-western quarter of the world.
         let coverage = Coverage::new([-179.0, 1.0, -1.0, 80.0], None);
         read(&input, &store, &coverage, 0, 1).unwrap();
-        let got: Vec<RenderedFeature> = store
-            .tiles()
-            .unwrap()
-            .flat_map(|tile| {
-                tile.unwrap()
-                    .features()
-                    .map(|f| rustile_core::decode_feature(f).unwrap())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let mut got: Vec<RenderedFeature> = Vec::new();
+        for part in store.parts().unwrap() {
+            for tile in part.unwrap().load().unwrap().tiles() {
+                got.extend(
+                    tile.features()
+                        .map(|f| rustile_core::decode_feature(f).unwrap()),
+                );
+            }
+        }
         let tiles: Vec<TileCoord> = got.iter().map(|f| f.tile).collect();
         assert_eq!(tiles, [TileCoord::new(0, 0, 0), TileCoord::new(1, 0, 0)]);
         // The input's buffer stays where the world ends and there is no neighbour to cut it for;

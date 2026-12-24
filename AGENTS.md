@@ -105,7 +105,7 @@ flowchart TD
     p1 & p2 & p3 & shapes --> profile["Profile::process(&SourceFeature, &mut FeatureCollector)<br/>per element, many threads"]
     profile --> render["Renderer: for each zoom, rustile_geom::render<br/>simplify, clip with buffer, quantize to extent 4096"]
     render --> store["FeatureStore (spill or fjall)<br/>key = (tile id, layer, sort key), plus source key"]
-    store --> runs["Sorted runs, k-way merged in tile order"]
+    store --> runs["Sorted runs, cut into parts (ranges of tiles)<br/>each part read and merged by one thread"]
     runs --> merge["Per tile: merge layers (Profile::merge),<br/>size filter after merging"]
     merge --> encode["TileEncoder: MLT or MVT"]
     encode --> archive[("Archive: PMTiles or MBTiles<br/>written to .part, then renamed")]
@@ -119,9 +119,9 @@ flowchart TD
 
 **4. Sort.** Every tile piece gets a packed key and goes into the feature store, which sorts in memory and spills sorted runs to disk when the budget is full.
 
-**5. Merge and encode.** The runs are merged back in tile order. For each tile, features with equal attributes are merged (at z14 and below, per layer), tiny features dropped, and the tile encoded as MLT or MVT.
+**5. Merge and encode.** The sorted runs are cut into parts, ranges of whole tiles, and each part is read, merged and encoded on its own by a worker thread. For each tile, features with equal attributes are merged (at z14 and below, per layer), tiny features dropped, and the tile encoded as MLT or MVT.
 
-**6. Write.** Tiles go into the archive, written to `<output>.part` and renamed at the end, so Martin never opens a half-written file.
+**6. Write.** One thread writes the finished parts in tile order into the archive, written to `<output>.part` and renamed at the end, so Martin never opens a half-written file.
 
 **Streets.** With `--streets`, an extra stage (`rustile-cli/src/streets.rs`) collects road ways and nodes during the same passes, sorts them on disk, splits them per z15 tile, and builds the street layers with `rustile-streets`: cross-sections from tags, strips offset from the centre line, trimmed and joined at junctions, plus markings, crossings, bridges and tunnels. Street geometry is in metres around a local frame and is written at extent 8192 without simplification.
 
@@ -192,7 +192,7 @@ rustile/
 ### `rustile-sort`: the external sort
 
 - `lib.rs`: `pack_key` and the `FeatureStore` interface.
-- `spill.rs`: the default backend: in-memory chunks sorted in parallel, written as runs, k-way merged.
+- `spill.rs`: the default backend: in-memory chunks sorted in parallel, written as indexed runs, merged in independent parts.
 - `fjall_store.rs`: the `--store fjall` backend on an LSM tree (slower; kept for comparison).
 
 ### `rustile-mlt`, `rustile-archive`, `rustile-sources`
@@ -356,9 +356,11 @@ Things learned the hard way. Check here before redoing an experiment.
 
 ### Sorting, storage and memory
 
-- **Spill sort is the default.** 4 MiB writer buffers fill 256 MiB chunks, each chunk is sorted in parallel into a run, and the runs are k-way merged. Each feature is written once and read once.
+- **Spill sort is the default.** 4 MiB writer buffers fill 256 MiB chunks, each chunk is sorted in parallel into a run, and the runs are merged. Each feature is written once and read once.
   - `--sort-budget` defaults to the size of the OSM input, between 256 MiB and 1/8 of RAM (at most 3 GiB). On Romania (320 MiB instead of 3 GiB, 16 cores, NVMe) peak memory went from 3.0 to 2.5 GiB for 0.2 s more, and with `--streets` from 7.5 to 5.2 GiB at the same speed.
   - Measure budgets with the output on a real disk: on tmpfs (`/tmp` on Fedora) spilling looks free.
+  - **The merge is parallel.** Each run has a sparse index in memory (a key every 32 KiB), used to cut the merge into parts of at least 1 MiB, or 64 KiB per run. A worker reads its part of every run, sorts the records (the stable sort merges the presorted stretches) and encodes the tiles; one thread writes the parts in order. With one thread merging everything, encoding kept about 20 of 32 threads busy; now about 30. Encoding took 167 s before and 121 s after on Europe, 2.7 s and 1.6 s on Romania.
+  - The encode window (`ENCODE_WINDOW_BYTES`) has to be wide: one low-zoom tile takes as long as hundreds of z14 parts, and the window stops moving until it is written.
   - fjall is slower for this, because of its journal and compaction.
 - **fjall FIFO compaction lost data in a test,** and it would also hit the L0 write halt at planet scale. Don't use it.
 - **mimalloc** is the global allocator. It took a native Romania MLT build from 8.1 s to 6.3–6.9 s.

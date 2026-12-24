@@ -1,5 +1,6 @@
 //! The build pipeline: read → profile → render → sort → encode → write.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,7 +15,7 @@ use rustile_core::{
 use rustile_geom::{RenderOptions, WorldGeom, render};
 use rustile_mlt::{TileEncoder, TileFormat};
 use rustile_osm::NodeStoreKind;
-use rustile_sort::{Backend, FeatureStore, Tile, Writer};
+use rustile_sort::{Backend, FeatureStore, Part, Tile, Writer};
 use tracing::info;
 
 use crate::progress::{Unit, report};
@@ -143,10 +144,11 @@ pub(crate) const TOLERANCE_AT_MAX_ZOOM: f64 = 0.0625 * PX;
 const MIN_SIZE_PX: f64 = 1.0;
 const MIN_SIZE_PX_AT_MAX_ZOOM: f64 = 0.0625;
 
-/// Tiles encoded per parallel batch, and the encoded feature bytes after which a batch is cut.
-/// Up to three batches are alive at once: being read, queued, being encoded.
-const TILE_BATCH: usize = 4096;
-const BATCH_BYTES: usize = 64 << 20;
+/// Features in parts that are being encoded or wait for an earlier part to be written, in bytes
+/// before encoding. One tile, mostly at low zooms, can take as long as hundreds of parts at z14;
+/// a wide window keeps the other threads busy meanwhile. Waiting parts only hold encoded tiles,
+/// which are smaller.
+const ENCODE_WINDOW_BYTES: usize = 512 << 20;
 
 type Attrs = Arc<[(ColId, Value)]>;
 
@@ -874,8 +876,8 @@ fn node_store_kind(config: &BuildConfig, tmp: &Path) -> Result<NodeStoreKind> {
 /// Merges (see `Profile::merge`) and encodes every tile of `store` into `sink`. Returns the tile
 /// count and encoded bytes.
 ///
-/// A reader thread merges the sorted features into batches of tiles while the rayon pool
-/// decodes and encodes the previous batch; batches are written in order.
+/// The store is cut into parts of whole tiles. Each is read, merged and encoded on the rayon
+/// pool, many at once, and this thread writes them in order.
 fn encode_tiles(
     profile: &impl Profile,
     max_zoom: u8,
@@ -885,57 +887,44 @@ fn encode_tiles(
     sink: &mut TileSink,
     progress: &Progress,
 ) -> Result<(usize, usize)> {
+    let encode_part = |part: Part| -> Result<Vec<(TileCoord, Vec<u8>)>> {
+        let batch = part.load()?;
+        let mut encoded = Vec::new();
+        for tile in batch.tiles() {
+            encoded.extend(encode_tile(profile, max_zoom, coverage, encoder, &tile)?);
+            progress.add(tile.features().len() as u64);
+        }
+        Ok(encoded)
+    };
+    let encode_part = &encode_part;
+    let mut parts = store.parts()?;
+    // At least two parts per thread, so that none waits for this thread to start the next.
+    let window = (ENCODE_WINDOW_BYTES / parts.part_bytes()).max(2 * rayon::current_num_threads());
     let mut bytes = 0usize;
     let mut tile_count = 0usize;
-    std::thread::scope(|scope| -> Result<()> {
-        let (send, batches) = std::sync::mpsc::sync_channel::<Result<Vec<Tile>>>(1);
-        scope.spawn(|| {
-            let send = send;
-            let mut tiles = match store.tiles() {
-                Ok(tiles) => tiles,
-                Err(e) => {
-                    let _ = send.send(Err(e.into()));
-                    return;
-                }
-            };
-            loop {
-                let mut batch = Vec::with_capacity(TILE_BATCH);
-                let mut batch_bytes = 0usize;
-                while batch.len() < TILE_BATCH && batch_bytes < BATCH_BYTES {
-                    match tiles.next() {
-                        Some(Ok(tile)) => {
-                            batch_bytes += tile.bytes();
-                            batch.push(tile);
-                        }
-                        Some(Err(e)) => {
-                            let _ = send.send(Err(e.into()));
-                            return;
-                        }
-                        None => break,
-                    }
-                }
-                // Stop when the batch is empty or the receiver gave up after an error.
-                if batch.is_empty() || send.send(Ok(batch)).is_err() {
-                    return;
-                }
+    rayon::in_place_scope(|scope| -> Result<()> {
+        // The parts in the window, in order, each with a channel for its one result.
+        let mut started = VecDeque::with_capacity(window);
+        loop {
+            while started.len() < window
+                && let Some(part) = parts.next()
+            {
+                let part = part?;
+                let (send, result) = std::sync::mpsc::sync_channel(1);
+                // Sending fails when this thread gave up after an error.
+                scope.spawn(move |_| drop(send.send(encode_part(part))));
+                started.push_back(result);
             }
-        });
-        for batch in batches {
-            let batch = batch?;
-            progress.add(batch.iter().map(|t| t.features().count() as u64).sum());
-            let encoded: Vec<(TileCoord, Vec<u8>)> = batch
-                .par_iter()
-                .filter_map(|tile| {
-                    encode_tile(profile, max_zoom, coverage, encoder, tile).transpose()
-                })
-                .collect::<Result<_>>()?;
+            let Some(result) = started.pop_front() else {
+                return Ok(());
+            };
+            let encoded = result.recv().context("encoding tiles panicked")??;
             tile_count += encoded.len();
             for (tile, data) in encoded {
                 bytes += data.len();
                 sink.add(tile, &data)?;
             }
         }
-        Ok(())
     })?;
     Ok((tile_count, bytes))
 }
@@ -947,7 +936,7 @@ fn encode_tile(
     max_zoom: u8,
     coverage: &Coverage,
     encoder: &TileEncoder<'_>,
-    tile: &Tile,
+    tile: &Tile<'_>,
 ) -> Result<Option<(TileCoord, Vec<u8>)>> {
     let features = tile
         .features()
