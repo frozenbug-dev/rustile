@@ -3,24 +3,77 @@
 use rustile_core::{ColId, FeatureCollector, SourceFeature};
 
 use crate::{
-    addresses as a, names, place_labels as pl, pois as p, public_transport as pt,
-    street_labels_points as slp, tables,
+    addresses as a,
+    importance::{self, Importance},
+    names, place_labels as pl, pois as p, public_transport as pt, street_labels_points as slp,
+    tables, zoom_for_area,
 };
 
+/// The first zoom of the largest parks and reserves. The others start once they are about
+/// [`PARK_PX`] wide: by z14 the label point of a large one is mostly off the screen.
+const PARKS_FROM: u8 = 8;
+const PARK_PX: f64 = 64.0;
+
+/// The importance (in percent) of the Wikipedia article about a POI itself.
+fn article_importance(f: &SourceFeature<'_>, importance: &Importance) -> Option<i32> {
+    let item = f.tag("wikidata")?;
+    // The article is often about the company, the state or the town instead of the building.
+    let organisation = f.has("office")
+        || f.tag("shop")
+            .is_some_and(|s| !matches!(s, "mall" | "department_store"))
+        || matches!(
+            f.tag("amenity"),
+            Some("townhall" | "bank" | "post_office" | "embassy" | "fast_food")
+        )
+        || ["brand:wikidata", "operator:wikidata", "network:wikidata"]
+            .iter()
+            .any(|key| f.tag(key) == Some(item));
+    // A museum in a bank's old head office is still a sight.
+    let sight = f.has("historic") || f.has("tourism");
+    if organisation && !sight {
+        return None;
+    }
+    importance.get(item)
+}
+
 /// Emits a POI; returns whether it did (addresses are not duplicated for POIs).
-pub(crate) fn pois(f: &SourceFeature<'_>, out: &mut FeatureCollector) -> bool {
-    let base: Vec<(ColId, &str)> = tables::POI_KEYS
+pub(crate) fn pois(
+    f: &SourceFeature<'_>,
+    out: &mut FeatureCollector,
+    importance: Option<&Importance>,
+) -> bool {
+    let mut base: Vec<(ColId, &str)> = tables::POI_KEYS
         .iter()
         .filter_map(|&(key, col, values)| {
             f.tag(key).filter(|v| values.contains(v)).map(|v| (col, v))
         })
         .collect();
+    if f.closed && !f.has("leisure") && tables::is_reserve(|k| f.tag(k)) {
+        base.push((p::LEISURE, "nature_reserve"));
+    }
     // Most unnamed gardens are private yards, which would outnumber every other POI.
     let yard = f.is("leisure", "garden") && !f.has("name") && base.len() == 1;
     if base.is_empty() || yard {
         return false;
     }
-    let feature = out.point(p::ID).min_zoom(14);
+    let area = if f.closed { f.area() } else { 0.0 };
+    let importance = importance
+        .and_then(|i| article_importance(f, i))
+        .max(importance::of_area(area));
+    let mut min_zoom = 14;
+    if f.has("name") {
+        min_zoom = importance::poi_zoom(importance.unwrap_or(0));
+        let park =
+            |&(col, v): &(ColId, &str)| col == p::LEISURE && matches!(v, "park" | "nature_reserve");
+        if base.iter().any(park) {
+            min_zoom = min_zoom.min(zoom_for_area(area, PARK_PX).max(PARKS_FROM));
+        }
+    }
+    let feature = out
+        .point(p::ID)
+        .min_zoom(min_zoom)
+        .sort_key(-importance.unwrap_or(0))
+        .attr_opt(p::IMPORTANCE, importance);
     for (col, value) in base {
         feature.attr(col, value);
     }
@@ -101,7 +154,11 @@ pub(crate) fn public_transport(f: &SourceFeature<'_>, out: &mut FeatureCollector
     names(f, feature, [pt::NAME, pt::NAME_EN, pt::NAME_DE]);
 }
 
-pub(crate) fn place_labels(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
+pub(crate) fn place_labels(
+    f: &SourceFeature<'_>,
+    out: &mut FeatureCollector,
+    importance: Option<&Importance>,
+) {
     let Some(place) = f.tag("place") else {
         return;
     };
@@ -123,12 +180,18 @@ pub(crate) fn place_labels(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
         .tag("population")
         .and_then(|p| p.replace([',', ' ', '.'], "").parse::<i64>().ok())
         .unwrap_or(default_population);
+    let importance = importance.and_then(|i| i.get(f.tag("wikidata")?));
+    // A small famous place goes before larger ones nobody has heard of.
+    let rank = importance
+        .and_then(importance::as_population)
+        .map_or(population, |p| p.max(population));
     let label = out
         .point(pl::ID)
         .min_zoom(min_zoom)
-        .sort_key(-(population.min(8_000_000) as i32))
+        .sort_key(-(rank.min(8_000_000) as i32))
         .attr(pl::KIND, kind)
-        .attr(pl::POPULATION, population);
+        .attr(pl::POPULATION, population)
+        .attr_opt(pl::IMPORTANCE, importance);
     names(f, label, [pl::NAME, pl::NAME_EN, pl::NAME_DE]);
 }
 

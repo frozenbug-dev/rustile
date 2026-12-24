@@ -1,5 +1,7 @@
 //! Non-OSM sources: shapefiles, such as osmdata water polygons (EPSG:3857), Natural Earth and
-//! timezone-boundary-builder's time zones (both EPSG:4326).
+//! timezone-boundary-builder's time zones (both EPSG:4326). Also the Wikipedia importance file.
+
+mod importance;
 
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
@@ -11,6 +13,7 @@ use rustile_geom::{Polygon, clip_ring};
 use shapefile::dbase::{self, FieldValue};
 use shapefile::{PolygonRing, ReadableShape, Shape};
 
+pub use importance::read_importance;
 pub use shapefile::Error;
 
 /// Half the width of the EPSG:3857 world, in meters.

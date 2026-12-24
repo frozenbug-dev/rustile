@@ -199,7 +199,7 @@ rustile/
 
 - `rustile-mlt/src/lib.rs`: `TileEncoder`, one tile's features to MLT or MVT bytes through `mlt-core`.
 - `rustile-archive/src/lib.rs`: archive writers chosen by file extension, written to `.part` and renamed. `mbtiles.rs`: the deduplicated MBTiles layout Planetiler writes and Martin reads. `read.rs`: reads every tile back for `inspect` and `diff`.
-- `rustile-sources/src/lib.rs`: shapefiles: osmdata water polygons (EPSG:3857), Natural Earth and timezone-boundary-builder's time zones (both EPSG:4326).
+- `rustile-sources/src/lib.rs`: shapefiles: osmdata water polygons (EPSG:3857), Natural Earth and timezone-boundary-builder's time zones (both EPSG:4326). `importance.rs`: Nominatim's Wikipedia importance file.
 
 ### `rustile-shortbread`: the profile
 
@@ -207,6 +207,7 @@ rustile/
 - `areas.rs`: polygon layers and the labels placed on them.
 - `lines.rs`: line layers (streets, water lines, boundaries…).
 - `points.rs`: point layers (POIs, places, addresses…).
+- `importance.rs`: how important a POI or place is, from Wikipedia or its area.
 - `tables.rs`: tag tables from the Shortbread spec.
 - `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers. (The `timezones` shapes are handled in `lib.rs`, like the ocean.)
 - `tests.rs`: profile behaviour per tag combination.
@@ -406,7 +407,15 @@ Things learned the hard way. Check here before redoing an experiment.
 - empty strings for an absent `surface`, `bicycle` or `horse`;
 - `public_transport` kinds.
 
-**Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Nature reserves mapped as `type=boundary` relations are not read, so they have no POI.
+**Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Reserves also come from `boundary=national_park` and `boundary=protected_area` with `protect_class` 1 to 5, relations included. The other classes are left out: in Romania most are EU habitat sites (97) that overlap the actual parks.
+
+**Importance** (`importance.rs`, `--importance`):
+
+- Only `wikidata` tags are looked up. Falling back to `wikipedia` titles would rate about 8% more POIs in Romania, but needs a table of 19 million titles instead of 18 MB.
+- The article is often about an organisation: a TAROM office scores like the national stadium, and town halls link to their town. `article_importance` skips such kinds unless they are also a sight.
+- Scores of places and POIs don't compare. Villages of any size sit around 41, as high as a national museum, so for places the score only counts from 45.
+- Parts of a site often repeat its item (the sanctuaries of Sarmizegetusa all rank like the whole), which one element at a time cannot tell.
+- Reading the file takes 2.4 s on one thread, before the build starts (Romania: 3.7 s without it, 6.2 s with it).
 
 **Judgement calls, where the spec is silent:**
 

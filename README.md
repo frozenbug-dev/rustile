@@ -125,6 +125,14 @@ unzip -q -j timezones-with-oceans.shapefile.zip -d timezones && rm timezones-wit
 
 Then pass `--timezones timezones` to the build.
 
+**Importance** (optional). [Nominatim's file](https://nominatim.org/release-docs/latest/customize/Importance/) (322 MB) rates 3.6 million Wikidata items by the links between their Wikipedia articles. It ranks POIs and places that have a `wikidata` tag, and brings well-known POIs into the tiles before z14. The server refuses `curl`:
+
+```sh
+wget https://nominatim.org/data/wikimedia-importance.csv.gz
+```
+
+Then pass `--importance wikimedia-importance.csv.gz` to the build. Nominatim states no licence for the file.
+
 ### 3. Build tiles
 
 Written as a single static PMTiles file (use `.mbtiles` for MBTiles):
@@ -184,6 +192,7 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--natural-earth <DIR>` | none | Directory of Natural Earth shapefiles: the world's ocean, lakes, country borders and labels at z0–5, plus the `physical_labels` and `bathymetry` layers. With it, z0–5 covers the whole world. |
 | `--land-cover <ARCHIVE>` | none | VersaTiles land cover, as `.pmtiles` or `.mbtiles` with MVT tiles: the `land_cover` layer, for the whole world at z0–5 and within the bounds at z6–10. An archive that stops before z10 has its deepest tiles cut up to fill the rest. The output's `attribution` metadata then carries the archive's credits. |
 | `--timezones <PATH>` | none | [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons (`timezones-with-oceans` shapefile, directory or `.shp`): the `timezones` layer. Clipped to the bounds. |
+| `--importance <FILE>` | none | Nominatim's Wikipedia importance file, gzipped or not: fills `importance` in `place_labels`, raises it in `pois`, and shows named POIs from z10 (60 and up), z11 (50), z12 (45) or z13 (40). Reading it takes a few seconds. |
 | `--bounds <W,S,E,N>` | PBF header bbox | Map bounds `min_lon,min_lat,max_lon,max_lat`. Without a header bbox, the bounding box of the nodes. Shapes such as the ocean are clipped to it, and no tiles are written outside it. |
 
 **Tiles**
@@ -259,7 +268,9 @@ Build with `--no-merge` when the reference does not merge features (Planetiler's
 
 The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
-Beyond the Shortbread values, `pois` also carries `leisure` = `park`, `garden` (named ones), `nature_reserve`, `playground` and `dog_park`, and `tourism` = `museum`, `gallery`, `aquarium` and `attraction`.
+Beyond the Shortbread values, `pois` also carries `leisure` = `park`, `garden` (named ones), `nature_reserve`, `playground` and `dog_park`, and `tourism` = `museum`, `gallery`, `aquarium` and `attraction`. Named national parks and protected areas (`protect_class` 1 to 5) are `nature_reserve` too. Named parks and reserves start once they are about 64 px wide, from z8 at the earliest.
+
+`pois` and `place_labels` have one more column, `importance`, from 0 to 100. In `pois` it is the higher of two ratings: the Wikipedia one (`--importance`), and one for areas of a hectare or more, from 5 to 39 by size. It is absent when there is neither. Features are sorted by it, so the most important labels are placed first; to rank across tiles as well, set `"symbol-sort-key": ["-", 0, ["coalesce", ["get", "importance"], 0]]`. In `place_labels` it needs `--importance`, and only lifts places that are far better known than their population suggests.
 
 ### rustile's own layers
 
@@ -336,6 +347,7 @@ mise run data:water          # the ocean
 mise run data:natural-earth  # the world at z0–5
 mise run data:land-cover     # satellite land cover at z0–10
 mise run data:timezones      # the timezones layer
+mise run data:importance     # ranks POIs and places
 mise run build:romania       # Romania as MLT PMTiles in data/out/
 mise run serve               # Martin on :3000 and the viewer on :8080
 ```
@@ -349,6 +361,7 @@ mise run serve               # Martin on :3000 and the viewer on :8080
 | `data:natural-earth` | Download the Natural Earth shapefiles (z0–5) |
 | `data:land-cover` | Download the VersaTiles land cover: the world at z0–8, and z9–10 within `LAND_COVER_BOUNDS` (`W,S,E,N`, default Romania) |
 | `data:timezones` | Download the time zone polygons (`timezones` layer) |
+| `data:importance` | Download Nominatim's Wikipedia importance file (ranks POIs and places) |
 | `build:monaco` | Build Monaco as MLT and MVT PMTiles |
 | `build:romania` | Build Romania as MLT PMTiles |
 | `build:planet` | Build the planet as MLT PMTiles |

@@ -9,11 +9,13 @@ mod pipeline;
 mod progress;
 mod streets;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use rustile_mlt::{MltTarget, TileFormat};
-use rustile_shortbread::Shortbread;
+use rustile_shortbread::{Importance, Shortbread};
 use rustile_sort::Backend;
 
 #[derive(Parser)]
@@ -115,6 +117,10 @@ struct BuildArgs {
     /// .shp): the `timezones` layer, one polygon per IANA zone with its `tzid`, at every zoom.
     #[arg(long)]
     timezones: Option<PathBuf>,
+    /// Nominatim's Wikipedia importance file (`mise run data:importance`), gzipped or not: ranks
+    /// POIs and places that have a `wikidata` tag, and shows well-known POIs from z10-13.
+    #[arg(long)]
+    importance: Option<PathBuf>,
     /// Do not merge features (for comparing feature counts with tools that do not merge).
     #[arg(long)]
     no_merge: bool,
@@ -221,6 +227,15 @@ fn tile_format(format: Format, target: Target) -> TileFormat {
     }
 }
 
+fn read_importance(path: &Path) -> anyhow::Result<Importance> {
+    let t = Instant::now();
+    let entries = rustile_sources::read_importance(path)
+        .with_context(|| format!("reading the importance file {}", path.display()))?;
+    let importance = Importance::new(entries);
+    tracing::info!(items = importance.len(), elapsed = ?t.elapsed(), "importance");
+    Ok(importance)
+}
+
 fn build(args: BuildArgs) -> anyhow::Result<()> {
     let BuildArgs {
         osm,
@@ -242,6 +257,7 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         natural_earth,
         land_cover,
         timezones,
+        importance,
         no_merge,
     } = args;
     progress::set_interval(progress);
@@ -282,9 +298,16 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         natural_earth,
         land_cover,
         timezones,
+        importance,
     };
+    let importance = config.importance.as_ref().map(|path| {
+        // Reading takes a few seconds: report the other problems first.
+        pipeline::validate(&config)?;
+        read_importance(path)
+    });
     let profile = Shortbread {
         natural_earth: config.natural_earth.is_some(),
+        importance: importance.transpose()?,
     };
     if no_merge {
         pipeline::build(&pipeline::NoMerge(profile), &config)

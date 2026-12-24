@@ -15,10 +15,13 @@ use rustile_core::{
 };
 
 mod areas;
+mod importance;
 mod lines;
 pub mod natural_earth;
 mod points;
 mod tables;
+
+pub use importance::Importance;
 
 /// Declares a layer module with its id, column ids and schema.
 macro_rules! layer {
@@ -170,6 +173,8 @@ layer!(pois, 23, "pois", [
     RECYCLING_CLOTHES = "recycling:clothes": Bool,
     RECYCLING_SCRAP_METAL = "recycling:scrap_metal": Bool,
     ATM = "atm": Bool,
+    // Not in Shortbread: 0-100, see [`importance`].
+    IMPORTANCE = "importance": I32,
 ]);
 layer!(place_labels, 24, "place_labels", [
     KIND = "kind": Str,
@@ -177,6 +182,8 @@ layer!(place_labels, 24, "place_labels", [
     NAME_EN = "name_en": Str,
     NAME_DE = "name_de": Str,
     POPULATION = "population": I64,
+    // Not in Shortbread: 0-100, only with [`Shortbread::importance`].
+    IMPORTANCE = "importance": I32,
 ]);
 layer!(addresses, 25, "addresses", [HOUSENAME = "housename": Str, HOUSENUMBER = "housenumber": Str]);
 // Not in Shortbread: Natural Earth only (see [`natural_earth`]).
@@ -237,16 +244,18 @@ const LAYERS: &[LayerSchema] = &[
 pub const TIMEZONES: &str = "timezones";
 
 /// The Shortbread v1.0 profile.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default)]
 pub struct Shortbread {
     /// Natural Earth sources fill z0-5 (ocean, lakes, country borders and labels); the OSM and
     /// osmdata features they replace start at [`natural_earth::OSM_FROM`].
     pub natural_earth: bool,
+    /// Ranks places and POIs that have a `wikidata` tag. Without it only the area of a POI does.
+    pub importance: Option<Importance>,
 }
 
 impl Shortbread {
     /// The first zoom of world-scale OSM features (the ocean, country borders and labels).
-    fn world_from(self) -> u8 {
+    fn world_from(&self) -> u8 {
         if self.natural_earth {
             natural_earth::OSM_FROM
         } else {
@@ -268,7 +277,10 @@ impl Profile for Shortbread {
         let tag = |k: &str| tags.iter().find(|(key, _)| *key == k).map(|&(_, v)| v);
         match tag("type") {
             Some("multipolygon") => true,
-            Some("boundary") => matches!(tag("boundary"), Some("administrative" | "disputed")),
+            Some("boundary") => {
+                matches!(tag("boundary"), Some("administrative" | "disputed"))
+                    || tables::is_reserve(tag)
+            }
             _ => false,
         }
     }
@@ -336,12 +348,15 @@ impl Profile for Shortbread {
 
         if is_boundary_relation {
             areas::boundary_labels(f, out, self.world_from());
+            if tables::is_reserve(|k| f.tag(k)) {
+                points::pois(f, out, self.importance.as_ref());
+            }
             return;
         }
         if f.kind == ElementKind::Node {
-            let poi = points::pois(f, out);
+            let poi = points::pois(f, out, self.importance.as_ref());
             points::public_transport(f, out);
-            points::place_labels(f, out);
+            points::place_labels(f, out, self.importance.as_ref());
             points::street_labels_points(f, out);
             if !poi {
                 points::addresses(f, out);
@@ -355,7 +370,7 @@ impl Profile for Shortbread {
             areas::dam_pier_bridge_polygons(f, out);
             areas::street_polygons(f, out);
             areas::buildings(f, out);
-            let poi = points::pois(f, out);
+            let poi = points::pois(f, out, self.importance.as_ref());
             points::public_transport(f, out);
             if !poi {
                 points::addresses(f, out);

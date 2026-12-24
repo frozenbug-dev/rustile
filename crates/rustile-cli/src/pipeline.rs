@@ -52,6 +52,9 @@ pub(crate) struct BuildConfig {
     /// timezone-boundary-builder time zone polygons (directory or `.shp`, EPSG:4326), for the
     /// `timezones` layer.
     pub(crate) timezones: Option<PathBuf>,
+    /// Wikipedia importance file. The profile must be built with its contents; it is named here
+    /// for the checks and the checkpoint.
+    pub(crate) importance: Option<PathBuf>,
 }
 
 impl BuildConfig {
@@ -721,6 +724,7 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         ("natural_earth", &config.natural_earth),
         ("land_cover", &config.land_cover),
         ("timezones", &config.timezones),
+        ("importance", &config.importance),
     ] {
         lines.push(match path {
             Some(path) => format!("{name} {}", file(path)?),
@@ -763,7 +767,7 @@ fn parse_checkpoint(meta: &str, fingerprint: &str) -> Option<[f64; 4]> {
 }
 
 /// Checks the inputs and settings before the long read, and reports every problem at once.
-fn validate(config: &BuildConfig) -> Result<()> {
+pub(crate) fn validate(config: &BuildConfig) -> Result<()> {
     let mut problems = Vec::new();
     if !config.osm.is_file() {
         problems.push(format!("--osm {}: no such file", config.osm.display()));
@@ -824,6 +828,7 @@ fn validate(config: &BuildConfig) -> Result<()> {
             &config.simplified_water_polygons,
         ),
         ("--timezones", &config.timezones),
+        ("--importance", &config.importance),
     ] {
         if let Some(path) = path
             && !path.exists()
@@ -1038,6 +1043,7 @@ mod tests {
             natural_earth: None,
             land_cover: None,
             timezones: None,
+            importance: None,
         }
     }
 

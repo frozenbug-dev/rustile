@@ -358,3 +358,111 @@ fn timezone_polygons_at_every_zoom() {
     // A shape without a zone name produces nothing.
     assert!(run_source(TIMEZONES, &[]).is_empty());
 }
+
+fn protected(tags: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut all = vec![("type", "boundary"), ("name", "Retezat")];
+    all.extend_from_slice(tags);
+    all
+}
+
+#[test]
+fn reserves_from_boundary_relations_are_pois() {
+    for tags in [
+        protected(&[("boundary", "protected_area"), ("protect_class", "2")]),
+        protected(&[("boundary", "national_park")]),
+        protected(&[
+            ("boundary", "protected_area"),
+            ("leisure", "nature_reserve"),
+        ]),
+    ] {
+        assert!(Shortbread::default().keep_relation(&tags), "{tags:?}");
+        let f = SourceFeature {
+            // 380 km², as Web Mercator has it at 45° north.
+            geometry: &Area(760e6),
+            ..SourceFeature::new(ElementKind::Relation, 1, &tags, true)
+        };
+        let fs = run_feature(&f);
+        assert_eq!(layers_of(&fs), [pois::ID]);
+        assert_eq!((fs[0].kind, fs[0].min_zoom), (GeomKind::Point, 9));
+        let a = attrs(&fs[0], 14);
+        assert!(a.contains(&(pois::LEISURE, Value::from("nature_reserve"))));
+        assert!(a.contains(&(pois::IMPORTANCE, Value::I32(39))));
+    }
+    // EU habitat sites and unnamed areas are not.
+    for tags in [
+        protected(&[("boundary", "protected_area"), ("protect_class", "97")]),
+        vec![("type", "boundary"), ("boundary", "national_park")],
+    ] {
+        assert!(!Shortbread::default().keep_relation(&tags), "{tags:?}");
+    }
+    // Neither does a border become a POI.
+    let border = protected(&[("boundary", "administrative"), ("admin_level", "8")]);
+    assert!(run(ElementKind::Relation, true, &border).is_empty());
+}
+
+#[test]
+fn well_known_pois_come_first_and_earlier() {
+    let profile = Shortbread {
+        importance: Some(Importance::new([(1, 0.52), (2, 0.3)])),
+        ..Shortbread::default()
+    };
+    let poi = |tags: &[(&str, &str)]| {
+        let mut out = FeatureCollector::new(14);
+        profile.process(
+            &SourceFeature::new(ElementKind::Node, 1, tags, false),
+            &mut out,
+        );
+        out.drain().next().unwrap()
+    };
+    let museum = |item| poi(&[("tourism", "museum"), ("name", "M"), ("wikidata", item)]);
+    let (famous, local, unknown) = (museum("Q1"), museum("Q2"), museum("Q3"));
+    assert_eq!((famous.min_zoom, famous.sort_key), (11, -52));
+    assert_eq!((local.min_zoom, local.sort_key), (14, -30));
+    assert_eq!((unknown.min_zoom, unknown.sort_key), (14, 0));
+    assert!(attrs(&famous, 14).contains(&(pois::IMPORTANCE, Value::I32(52))));
+    assert!(!attrs(&unknown, 14).iter().any(|a| a.0 == pois::IMPORTANCE));
+    // An embassy is not as famous as its country, nor a branch as its bank.
+    for (key, value) in [
+        ("office", "diplomatic"),
+        ("amenity", "bank"),
+        ("shop", "clothes"),
+    ] {
+        let f = poi(&[(key, value), ("name", "T"), ("wikidata", "Q1")]);
+        assert_eq!((f.min_zoom, f.sort_key), (14, 0), "{key}");
+    }
+    let chain = [
+        ("amenity", "restaurant"),
+        ("wikidata", "Q1"),
+        ("brand:wikidata", "Q1"),
+    ];
+    assert_eq!(poi(&chain).sort_key, 0);
+
+    // A famous village goes before a larger town, and keeps its own population.
+    let village = [
+        ("place", "village"),
+        ("population", "4000"),
+        ("wikidata", "Q1"),
+    ];
+    let village = poi(&village);
+    let town = poi(&[("place", "town"), ("population", "9000")]);
+    assert!(village.sort_key < town.sort_key);
+    assert!(attrs(&village, 14).contains(&(place_labels::POPULATION, Value::I64(4000))));
+}
+
+#[test]
+fn large_parks_come_before_small_ones() {
+    let tags = [("leisure", "park"), ("name", "P")];
+    let park = |area| {
+        let f = SourceFeature {
+            geometry: &Area(area),
+            ..SourceFeature::new(ElementKind::Way, 1, &tags, true)
+        };
+        let fs = run_feature(&f);
+        let poi = fs.iter().find(|f| f.layer == pois::ID).unwrap();
+        (poi.min_zoom, poi.sort_key)
+    };
+    assert_eq!(park(5e3), (14, 0));
+    assert_eq!(park(1e5), (14, -12));
+    assert_eq!(park(2e6), (13, -21));
+    assert_eq!(park(1e12), (8, -39));
+}

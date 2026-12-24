@@ -94,6 +94,22 @@ pub(crate) fn default_population(place: &str) -> i64 {
     }
 }
 
+/// Whether an area is a nature reserve or national park, from a lookup of its tags. Many are only
+/// tagged as protected areas; of those, the classes 1 to 5 of the IUCN are nature, and the others
+/// mostly water protection, treaties and EU habitat sites that overlap the actual parks.
+pub(crate) fn is_reserve<'a>(tag: impl Fn(&str) -> Option<&'a str>) -> bool {
+    tag("name").is_some()
+        && (tag("leisure") == Some("nature_reserve")
+            || match tag("boundary") {
+                Some("national_park") => true,
+                Some("protected_area") => matches!(
+                    tag("protect_class"),
+                    Some("1" | "1a" | "1b" | "2" | "3" | "4" | "5")
+                ),
+                _ => false,
+            })
+}
+
 /// POI keys, their attribute column and the values that make an element a POI. Shortbread has no
 /// parks, gardens, nature reserves, museums, galleries, aquariums or attractions, and lists
 /// playgrounds and dog parks only under `amenity`, where OSM no longer maps them.
