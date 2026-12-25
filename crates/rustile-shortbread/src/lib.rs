@@ -181,6 +181,9 @@ layer!(pois, 23, "pois", [
     ATM = "atm": Bool,
     // Not in Shortbread: 0-100, see [`importance`].
     IMPORTANCE = "importance": I32,
+    // Not in Shortbread: the lowest floor of a POI that `indoor_points` has as well, only with
+    // [`Shortbread::indoor`] and at its zoom.
+    LEVEL = "level": F64,
 ]);
 layer!(place_labels, 24, "place_labels", [
     KIND = "kind": Str,
@@ -302,7 +305,7 @@ pub struct Shortbread {
     /// Ranks places and POIs that have a `wikidata` tag. Without it only the area of a POI does.
     pub importance: Option<Importance>,
     /// Adds the interiors of buildings at [`INDOOR_ZOOM`]: `indoor_areas`, `indoor_lines`,
-    /// `indoor_points` and `indoor_labels`.
+    /// `indoor_points` and `indoor_labels`, and `level` in `pois`.
     pub indoor: bool,
 }
 
@@ -406,7 +409,7 @@ impl Profile for Shortbread {
         if is_boundary_relation {
             areas::boundary_labels(f, out, self.world_from());
             if tables::is_reserve(|k| f.tag(k)) {
-                points::pois(f, out, self.importance.as_ref());
+                points::pois(f, out, self.importance.as_ref(), false);
             }
             return;
         }
@@ -414,7 +417,7 @@ impl Profile for Shortbread {
             indoor::indoor(f, is_area, out);
         }
         if f.kind == ElementKind::Node {
-            let poi = points::pois(f, out, self.importance.as_ref());
+            let poi = points::pois(f, out, self.importance.as_ref(), self.indoor);
             points::public_transport(f, out);
             points::place_labels(f, out, self.importance.as_ref());
             points::street_labels_points(f, out);
@@ -430,7 +433,7 @@ impl Profile for Shortbread {
             areas::dam_pier_bridge_polygons(f, out);
             areas::street_polygons(f, out);
             areas::buildings(f, out);
-            let poi = points::pois(f, out, self.importance.as_ref());
+            let poi = points::pois(f, out, self.importance.as_ref(), self.indoor);
             points::public_transport(f, out);
             if !poi {
                 points::addresses(f, out);

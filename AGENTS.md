@@ -441,7 +441,8 @@ Things learned the hard way. Check here before redoing an experiment.
 - One feature per floor, with a numeric `level`, instead of a `0;1` string that every style would have to parse. In Romania about 6% of `level` tags name several floors. Comma lists and ranges are read too.
 - A missing `level` counts as 0, but an unreadable one (`mansarda`) drops the feature.
 - `level` alone makes an element indoor, since most shops and stairs in malls and stations lack `indoor`. Doors, entrances and elevators with neither tag are left out: no floor to put them on.
-- The indoor layers are declared last and only with the flag, so other builds stay byte-identical.
+- The indoor layers are declared last and only with the flag, so the tiles of other builds stay byte-identical.
+- `level` in `pois` marks what `indoor_points` repeats, so that a style can skip it. `pois` cannot replace `indoor_points`: it has one feature for all floors, and lacks about 30% of the indoor places of Romania (`shop=cosmetics`, `electronics`, `perfumery`), which Shortbread doesn't list.
 
 **Land cover** (`--land-cover`):
 

@@ -627,21 +627,54 @@ fn indoor_layers_by_tags() {
 }
 
 #[test]
-fn indoor_leaves_the_other_layers_alone() {
-    let tags = [("shop", "books"), ("name", "B"), ("level", "1")];
-    assert!(
-        run(ElementKind::Node, false, &tags)
-            .iter()
-            .all(|f| f.layer == pois::ID)
-    );
-    let mut out = FeatureCollector::new(15);
-    let profile = Shortbread {
-        indoor: true,
-        ..Shortbread::default()
+fn indoor_changes_nothing_in_pois_but_the_level() {
+    let poi = |kind, indoor, tags: &[(&str, &str)]| {
+        let profile = Shortbread {
+            indoor,
+            ..Shortbread::default()
+        };
+        let mut out = FeatureCollector::new(15);
+        let closed = kind == ElementKind::Way;
+        profile.process(&SourceFeature::new(kind, 1, tags, closed), &mut out);
+        let fs: Vec<_> = out.drain().collect();
+        let mut found = fs.iter().filter(|f| f.layer == pois::ID);
+        let poi = found.next().expect("a POI");
+        assert!(found.next().is_none());
+        // The level is there exactly when `indoor_points` has the same place.
+        let repeated = fs.iter().any(|f| {
+            f.layer == indoor_points::ID
+                && !f.attrs.iter().any(|a| {
+                    let doors = ["door", "entrance", "elevator"].map(Value::from);
+                    a.col == indoor_points::KIND && doors.contains(&a.value)
+                })
+        });
+        let mut attrs = attrs(poi, 15);
+        let level = attrs.iter().position(|(c, _)| *c == pois::LEVEL);
+        assert_eq!(level.is_some(), repeated, "{tags:?}");
+        assert!(poi.attrs_at(14).all(|(c, _)| c != pois::LEVEL));
+        let level = level.map(|i| attrs.remove(i).1);
+        (level, attrs)
     };
-    profile.process(
-        &SourceFeature::new(ElementKind::Node, 1, &tags, false),
-        &mut out,
-    );
-    assert_eq!(out.drain().filter(|f| f.layer == pois::ID).count(), 1);
+    let shop = [("shop", "books"), ("name", "B")];
+    let level = |kind, tags: &[(&str, &str)]| {
+        let tags = [&shop, tags].concat();
+        let (none, before) = poi(kind, false, &tags);
+        let (level, after) = poi(kind, true, &tags);
+        assert_eq!((none, before), (None, after));
+        level
+    };
+    for kind in [ElementKind::Node, ElementKind::Way] {
+        assert_eq!(level(kind, &[]), None);
+        assert_eq!(level(kind, &[("level", "1")]), Some(Value::F64(1.0)));
+        // Once in `pois`, on the lowest floor.
+        assert_eq!(level(kind, &[("level", "2;-1")]), Some(Value::F64(-1.0)));
+        assert_eq!(level(kind, &[("indoor", "yes")]), Some(Value::F64(0.0)));
+        assert_eq!(level(kind, &[("level", "roof")]), None);
+        assert_eq!(level(kind, &[("level", "0"), ("indoor", "no")]), None);
+    }
+    // Only a door in `indoor_points`, and nothing at all.
+    let door = [("door", "yes"), ("level", "0")];
+    assert_eq!(level(ElementKind::Node, &door), None);
+    let defibrillator = [("emergency", "defibrillator"), ("level", "0")];
+    assert_eq!(poi(ElementKind::Node, true, &defibrillator).0, None);
 }

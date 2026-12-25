@@ -18,10 +18,32 @@ const MAX_FLOORS: usize = 64;
 /// Floors outside of `-LIMIT..=LIMIT` are typing mistakes (or a height, or a year).
 const LIMIT: f64 = 200.0;
 
-/// Emits the indoor layers. An element is indoors when it has an `indoor` or `level` tag.
+/// The OSM keys of the places in `indoor_points`, which are also their `kind`.
+const PLACES: [&str; 7] = [
+    "shop",
+    "amenity",
+    "office",
+    "healthcare",
+    "tourism",
+    "leisure",
+    "craft",
+];
+
+/// An element is indoors when it has an `indoor` or `level` tag.
+fn is_indoor(f: &SourceFeature<'_>) -> bool {
+    !f.is("indoor", "no") && (f.has("indoor") || f.has("level") || f.is("highway", "corridor"))
+}
+
+/// The lowest floor of a node or area that [`indoor`] emits as a place in `indoor_points`, or
+/// none when it does not: a door with a shop's tags, say, is only a door there.
+pub(crate) fn lowest_floor(f: &SourceFeature<'_>) -> Option<f64> {
+    let is_place = is_indoor(f) && point_kind(f).is_some_and(|(kind, _)| PLACES.contains(&kind));
+    is_place.then(|| floors(f).first().copied()).flatten()
+}
+
+/// Emits the indoor layers.
 pub(crate) fn indoor(f: &SourceFeature<'_>, is_area: bool, out: &mut FeatureCollector) {
-    let corridor = f.is("highway", "corridor");
-    if f.is("indoor", "no") || !(f.has("indoor") || f.has("level") || corridor) {
+    if !is_indoor(f) {
         return;
     }
     let area = if is_area { area_kind(f) } else { None };
@@ -138,15 +160,6 @@ fn conveying<'a>(f: &SourceFeature<'a>) -> Option<&'a str> {
 
 /// The kind of a point and its more specific value, if any.
 fn point_kind<'a>(f: &SourceFeature<'a>) -> Option<(&'static str, Option<&'a str>)> {
-    const POIS: [&str; 7] = [
-        "shop",
-        "amenity",
-        "office",
-        "healthcare",
-        "tourism",
-        "leisure",
-        "craft",
-    ];
     let value = |key| f.tag(key).filter(|&v| v != "no");
     // `yes` says no more than the kind.
     let specific = |v| Some(v).filter(|&v| v != "yes");
@@ -164,7 +177,8 @@ fn point_kind<'a>(f: &SourceFeature<'a>) -> Option<(&'static str, Option<&'a str
             return Some(("door", value("door").and_then(specific)));
         }
     }
-    POIS.iter()
+    PLACES
+        .iter()
         .find_map(|&key| value(key).map(|v| (key, specific(v))))
         // Every space of a multi-storey car park.
         .filter(|&(_, v)| v != Some("parking_space"))

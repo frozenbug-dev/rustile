@@ -310,7 +310,7 @@ Four layers at z15 only, from OSM's [Simple Indoor Tagging](https://wiki.openstr
 
 A feature that spans several floors (`level=0;1`, `level=0-3` or `repeat_on`) is repeated on each of them, so one floor is `"filter": ["==", ["get", "level"], 0]`. `level` is a number and can be a fraction, such as 0.5 for a mezzanine. Without a tag it is 0; features whose `level` cannot be read are left out.
 
-The Shortbread layers don't change: indoor paths stay in `streets`, and indoor shops in `pois`, without a floor. The viewer has a floor picker for these layers.
+The Shortbread layers keep everything they have without the flag: indoor paths stay in `streets`, and indoor shops in `pois`. At z15, a feature in `pois` that `indoor_points` repeats has a `level` too: the lowest of its floors. Where a map draws `indoor_points`, `"filter": ["!", ["has", "level"]]` on `pois` leaves out the duplicates. Not every indoor shop is in `pois`, which only has the Shortbread values. The viewer has a floor picker for these layers.
 
 ### Street layers (`--streets`)
 
