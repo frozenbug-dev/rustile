@@ -50,6 +50,10 @@ enum Command {
 
 /// The options of `rustile build`; boxed in [`Command`], since they dwarf the other commands'.
 #[derive(Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent command line switches"
+)]
 struct BuildArgs {
     /// Input OSM PBF file.
     #[arg(long)]
@@ -68,12 +72,16 @@ struct BuildArgs {
     mlt_shared_dict: bool,
     #[arg(long, default_value_t = 0)]
     min_zoom: u8,
-    /// Highest zoom (14 by default, 15 with --streets).
+    /// Highest zoom (14 by default, 15 with --streets or --indoor).
     #[arg(long)]
     max_zoom: Option<u8>,
     /// Add detailed street polygons, paths and lane markings at zoom 15.
     #[arg(long)]
     streets: bool,
+    /// Add the interiors of buildings at zoom 15, one feature per floor: rooms, walls, indoor
+    /// paths, doors and shops.
+    #[arg(long)]
+    indoor: bool,
     /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
     #[arg(long)]
     water_polygons: Option<PathBuf>,
@@ -246,6 +254,7 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         min_zoom,
         max_zoom,
         streets,
+        indoor,
         water_polygons,
         simplified_water_polygons,
         bounds,
@@ -277,8 +286,15 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         format: tile_format(format, mlt_target),
         mlt_shared_dict,
         min_zoom,
-        max_zoom: max_zoom.unwrap_or(if streets { streets::ZOOM } else { 14 }),
+        max_zoom: max_zoom.unwrap_or(if streets {
+            streets::ZOOM
+        } else if indoor {
+            rustile_shortbread::INDOOR_ZOOM
+        } else {
+            14
+        }),
         streets,
+        indoor,
         water_polygons,
         simplified_water_polygons,
         bounds,
@@ -308,6 +324,7 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
     let profile = Shortbread {
         natural_earth: config.natural_earth.is_some(),
         importance: importance.transpose()?,
+        indoor: config.indoor,
     };
     if no_merge {
         pipeline::build(&pipeline::NoMerge(profile), &config)

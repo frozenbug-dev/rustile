@@ -12,7 +12,7 @@ rustile is a vector tile generator written in Rust, in the same family as Planet
 2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
 3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels.
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, four more at z15 hold the interiors of buildings, floor by floor.
 
 rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 
@@ -210,6 +210,7 @@ rustile/
 - `importance.rs`: how important a POI or place is, from Wikipedia or its area.
 - `tables.rs`: tag tables from the Shortbread spec.
 - `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers. (The `timezones` shapes are handled in `lib.rs`, like the ocean.)
+- `indoor.rs`: `--indoor`: the four `indoor_*` layers, and how `level` values are read.
 - `tests.rs`: profile behaviour per tag combination.
 
 ### `rustile-streets`: lane-level streets
@@ -340,6 +341,7 @@ mise run fix       # apply clippy's fixes, then format
   | Minimum size | 1 px, or 0.0625 px at the max zoom |
 
   Merged layers skip the size filter at render time. They are filtered after merging instead.
+- **The constants scale with the layer's extent** (`LayerSchema::extent`): the indoor layers use 8192.
 - **Street layers** use extent 8192 (about 0.1 m per unit at z15), are not simplified, and road centre lines are straightened by 0.25 m before lanes are built.
 
 ## Knowledge
@@ -433,6 +435,13 @@ Things learned the hard way. Check here before redoing an experiment.
 - It fills z0–5 for the whole world: 110m for z0–1, 50m for z2–3, 10m for z4–5.
 - The world-wide OSM features (ocean, country borders and labels) then start at z6.
 - The archive bounds become the whole world.
+
+**Indoor** (`--indoor`):
+
+- One feature per floor, with a numeric `level`, instead of a `0;1` string that every style would have to parse. In Romania about 6% of `level` tags name several floors. Comma lists and ranges are read too.
+- A missing `level` counts as 0, but an unreadable one (`mansarda`) drops the feature.
+- `level` alone makes an element indoor, since most shops and stairs in malls and stations lack `indoor`. Doors, entrances and elevators with neither tag are left out: no floor to put them on.
+- The indoor layers are declared last and only with the flag, so other builds stay byte-identical.
 
 **Land cover** (`--land-cover`):
 

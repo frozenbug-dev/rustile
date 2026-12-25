@@ -32,7 +32,14 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 30);
+    assert_eq!(LAYERS.len(), 34);
+    // The indoor layers are only declared when asked for.
+    assert_eq!(Shortbread::default().layers().len(), 30);
+    assert_eq!(LAYERS[usize::from(indoor_areas::ID.0)].name, "indoor_areas");
+    assert_eq!(
+        LAYERS[usize::from(indoor_labels::ID.0)].name,
+        "indoor_labels"
+    );
     assert_eq!(LAYERS[usize::from(timezones::ID.0)].name, "timezones");
     assert_eq!(LAYERS[usize::from(land_cover::ID.0)].name, "land_cover");
     assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
@@ -465,4 +472,176 @@ fn large_parks_come_before_small_ones() {
     assert_eq!(park(1e5), (14, -12));
     assert_eq!(park(2e6), (13, -21));
     assert_eq!(park(1e12), (8, -39));
+}
+
+/// The indoor features of an element, as their layer, kind and level.
+fn run_indoor(
+    kind: ElementKind,
+    closed: bool,
+    tags: &[(&str, &str)],
+) -> Vec<(LayerId, String, f64)> {
+    let profile = Shortbread {
+        indoor: true,
+        ..Shortbread::default()
+    };
+    let mut out = FeatureCollector::new(15);
+    profile.process(&SourceFeature::new(kind, 1, tags, closed), &mut out);
+    let mut found = Vec::new();
+    for f in out.drain().filter(|f| f.layer >= indoor_areas::ID) {
+        assert_eq!((f.min_zoom, f.max_zoom), (15, 15));
+        let columns = LAYERS[usize::from(f.layer.0)].columns;
+        let get = |name: &str| {
+            f.attrs
+                .iter()
+                .find(|a| columns[usize::from(a.col.0)].name == name)
+                .map(|a| a.value.clone())
+        };
+        let (Some(Value::Str(kind)), Some(Value::F64(level))) = (get("kind"), get("level")) else {
+            panic!("{f:?} has no kind or level");
+        };
+        found.push((f.layer, kind.into_string(), level));
+    }
+    found
+}
+
+#[test]
+fn indoor_levels_become_one_feature_each() {
+    let levels = |tags: &[(&str, &str)]| -> Vec<f64> {
+        let tags = [&[("indoor", "area")], tags].concat();
+        let fs = run_indoor(ElementKind::Way, true, &tags);
+        fs.into_iter().map(|(_, _, level)| level).collect()
+    };
+    let level = |value| levels(&[("level", value)]);
+    assert_eq!(levels(&[]), [0.0]);
+    assert_eq!(level("2"), [2.0]);
+    assert_eq!(level("-0"), [0.0]);
+    assert_eq!(level("0.5"), [0.5]);
+    assert_eq!(level("1; 0;1"), [0.0, 1.0]);
+    assert_eq!(level("-1,_0,_1"), [-1.0, 0.0, 1.0]);
+    assert_eq!(level("0-3"), [0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(level("-2--1"), [-2.0, -1.0]);
+    assert_eq!(level("1--1"), [-1.0, 0.0, 1.0]);
+    assert_eq!(level("0.5-2"), [0.5, 1.0, 2.0]);
+    assert_eq!(level("0;2-3"), [0.0, 2.0, 3.0]);
+    assert_eq!(level("0;roof"), [0.0]);
+    assert_eq!(
+        levels(&[("level", "0"), ("repeat_on", "2-3")]),
+        [0.0, 2.0, 3.0]
+    );
+    // Not guessed to be the ground floor.
+    for unreadable in ["roof", "", "nan", "inf", "1986", "-", "1-"] {
+        assert!(level(unreadable).is_empty(), "{unreadable:?}");
+    }
+    assert_eq!(level("-200-200").len(), 64);
+}
+
+#[test]
+fn indoor_layers_by_tags() {
+    use ElementKind::{Node, Relation, Way};
+    let (areas, lines) = (indoor_areas::ID, indoor_lines::ID);
+    let (points, labels) = (indoor_points::ID, indoor_labels::ID);
+    let check = |kind, closed, tags: &[(&str, &str)], expected: &[(LayerId, &str)]| {
+        let found = run_indoor(kind, closed, tags);
+        let found: Vec<_> = found.iter().map(|(l, k, _)| (*l, k.as_str())).collect();
+        assert_eq!(found, expected, "{kind:?} {tags:?}");
+    };
+    check(Way, true, &[("indoor", "room")], &[(areas, "room")]);
+    check(
+        Relation,
+        true,
+        &[("indoor", "corridor"), ("ref", "C1")],
+        &[(areas, "corridor"), (labels, "corridor")],
+    );
+    // A shop is named once, on its point.
+    check(
+        Way,
+        true,
+        &[("indoor", "room"), ("shop", "books"), ("name", "B")],
+        &[(areas, "room"), (points, "shop")],
+    );
+    // The building around a shop is not a room.
+    check(
+        Way,
+        true,
+        &[("building", "yes"), ("shop", "books"), ("level", "0")],
+        &[(points, "shop")],
+    );
+    check(Way, false, &[("indoor", "room")], &[]);
+    check(Way, true, &[("indoor", "wall")], &[(lines, "wall")]);
+    check(
+        Way,
+        true,
+        &[("indoor", "wall"), ("area", "yes")],
+        &[(areas, "wall")],
+    );
+    // A closed path is a loop unless it says that it is an area.
+    let path = [("indoor", "yes"), ("highway", "footway"), ("area", "yes")];
+    check(Way, true, &path[..2], &[(lines, "footway")]);
+    check(Way, true, &path, &[(areas, "corridor")]);
+    check(
+        Way,
+        false,
+        &[
+            ("highway", "steps"),
+            ("conveying", "forward"),
+            ("level", "0"),
+        ],
+        &[(lines, "escalator")],
+    );
+    check(
+        Way,
+        false,
+        &[("highway", "steps"), ("conveying", "no"), ("level", "0")],
+        &[(lines, "steps")],
+    );
+    check(
+        Way,
+        false,
+        &[("highway", "corridor")],
+        &[(lines, "corridor")],
+    );
+    check(Node, false, &[("indoor", "door")], &[(points, "door")]);
+    check(
+        Node,
+        false,
+        &[("door", "hinged"), ("entrance", "main"), ("level", "0")],
+        &[(points, "entrance")],
+    );
+    check(
+        Node,
+        false,
+        &[("highway", "elevator"), ("level", "0")],
+        &[(points, "elevator")],
+    );
+    // Outdoors, or without a floor to put it on.
+    check(
+        Node,
+        false,
+        &[("shop", "books"), ("indoor", "no"), ("level", "0")],
+        &[],
+    );
+    check(Node, false, &[("shop", "books")], &[]);
+    check(Node, false, &[("entrance", "main")], &[]);
+    check(Way, false, &[("highway", "footway")], &[]);
+    check(Way, false, &[("highway", "service"), ("level", "-1")], &[]);
+}
+
+#[test]
+fn indoor_leaves_the_other_layers_alone() {
+    let tags = [("shop", "books"), ("name", "B"), ("level", "1")];
+    assert!(
+        run(ElementKind::Node, false, &tags)
+            .iter()
+            .all(|f| f.layer == pois::ID)
+    );
+    let mut out = FeatureCollector::new(15);
+    let profile = Shortbread {
+        indoor: true,
+        ..Shortbread::default()
+    };
+    profile.process(
+        &SourceFeature::new(ElementKind::Node, 1, &tags, false),
+        &mut out,
+    );
+    assert_eq!(out.drain().filter(|f| f.layer == pois::ID).count(), 1);
 }

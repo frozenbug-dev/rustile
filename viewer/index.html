@@ -15,6 +15,16 @@
     #panel select { font: inherit; }
     #info, #zoom { margin-top: 4px; color: #555; }
     #zoom { font-variant-numeric: tabular-nums; }
+    #floors {
+      position: absolute; top: 110px; right: 10px; z-index: 1; display: flex;
+      flex-direction: column; background: #fff; border-radius: 4px; box-shadow: 0 0 0 2px #0002;
+      max-height: calc(100% - 160px); overflow: auto;
+    }
+    #floors[hidden] { display: none; }
+    #floors button {
+      font: inherit; min-width: 29px; padding: 6px 4px; border: 0; background: none; cursor: pointer;
+    }
+    #floors button[aria-pressed=true] { background: #2b5d8a; color: #fff; }
   </style>
 </head>
 <body>
@@ -23,6 +33,7 @@
   <div id="info"></div>
   <div id="zoom"></div>
 </div>
+<div id="floors" role="group" aria-label="Floor" hidden></div>
 <div id="map"></div>
 <script type="module">
   import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.mjs';
@@ -41,7 +52,70 @@
     14, ['+', extra, ['match', ['get', 'kind'], ['motorway', 'trunk', 'primary'], 8,
       ['secondary', 'tertiary'], 6, ['footway', 'path', 'steps', 'cycleway'], 1.2, 4]]];
 
-  function style(source, encoding) {
+  // The layers of `--indoor`, drawn above the buildings for one floor at a time.
+  const onFloor = (level) => ['==', ['get', 'level'], level];
+  const indoorLayers = [
+    { id: 'indoor-areas', type: 'fill', source: 'sb', 'source-layer': 'indoor_areas',
+      paint: { 'fill-color': ['match', ['get', 'kind'], 'level', '#f7f4ef', 'corridor', '#ffffff',
+                 'wall', '#6d6259', 'area', '#f3ead9', '#fbe3c0'],
+               'fill-outline-color': '#a08c78' } },
+    { id: 'indoor-walls', type: 'line', source: 'sb', 'source-layer': 'indoor_lines',
+      paint: { 'line-color': ['match', ['get', 'kind'], 'wall', '#6d6259',
+                 ['steps', 'escalator'], '#c0504d', '#5b8db8'],
+               'line-width': ['interpolate', ['linear'], ['zoom'], 15, 1, 20, 3] } },
+    { id: 'indoor-points', type: 'circle', source: 'sb', 'source-layer': 'indoor_points', minzoom: 16,
+      paint: { 'circle-radius': ['match', ['get', 'kind'], ['door', 'entrance'], 2.5, 4],
+               'circle-color': ['match', ['get', 'kind'], ['door', 'entrance'], '#6d6259',
+                 'elevator', '#2b5d8a', '#b5651d'],
+               'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } },
+    ...['indoor_points', 'indoor_labels'].map((layer) => (
+      { id: `${layer}-names`, type: 'symbol', source: 'sb', 'source-layer': layer, minzoom: 17,
+        layout: { 'text-field': ['coalesce', ['get', 'name'], ['get', 'ref'], ''],
+                  'text-font': ['Open Sans Semibold'], 'text-size': 11, 'text-max-width': 7,
+                  ...(layer === 'indoor_points' && { 'text-offset': [0, 0.6], 'text-anchor': 'top' }) },
+        paint: { 'text-color': '#4a3b2c', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })),
+  ];
+
+  /** Offers the floors of the interiors in view, and shows one of them (the ground floor first). */
+  function floorPicker(map) {
+    const box = document.getElementById('floors');
+    let current = 0;
+    let shown = '';
+    const show = (level) => {
+      current = level;
+      for (const { id } of indoorLayers) map.setFilter(id, onFloor(level));
+      for (const b of box.children) b.setAttribute('aria-pressed', b.value === String(level));
+    };
+    const update = () => {
+      const levels = new Set();
+      if (map.getZoom() >= 15) {
+        const view = map.getBounds();
+        for (const layer of ['indoor_areas', 'indoor_lines', 'indoor_points']) {
+          for (const f of map.querySourceFeatures('sb', { sourceLayer: layer })) {
+            const inView = f.geometry.coordinates.flat(Infinity)
+              .some((lon, i, c) => i % 2 === 0 && view.contains([lon, c[i + 1]]));
+            if (inView) levels.add(f.properties.level);
+          }
+        }
+      }
+      box.hidden = levels.size === 0;
+      if (box.hidden) return;
+      levels.add(current); // stay on the chosen floor while panning
+      const sorted = [...levels].sort((a, b) => b - a);
+      if (sorted.join() === shown) return;
+      shown = sorted.join();
+      box.replaceChildren(...sorted.map((level) => {
+        const b = document.createElement('button');
+        b.value = b.textContent = level;
+        b.onclick = () => show(level);
+        return b;
+      }));
+      show(current);
+    };
+    map.on('idle', update);
+  }
+
+  function style(source, encoding, indoor) {
     return {
       version: 8,
       sources: { sb: { type: 'vector', url: `${MARTIN}/${source}`, encoding } },
@@ -82,6 +156,7 @@
           paint: { 'line-color': lineColor, 'line-width': lineWidth() } },
         { id: 'ferries', type: 'line', source: 'sb', 'source-layer': 'ferries',
           paint: { 'line-color': '#6a8fd6', 'line-width': 1, 'line-dasharray': [4, 3] } },
+        ...(indoor ? indoorLayers.map((l) => ({ ...l, filter: onFloor(0) })) : []),
         { id: 'aerialways', type: 'line', source: 'sb', 'source-layer': 'aerialways',
           paint: { 'line-color': '#555', 'line-width': 1 } },
         { id: 'boundaries', type: 'line', source: 'sb', 'source-layer': 'boundaries',
@@ -130,8 +205,9 @@
   async function load(id, entry) {
     const encoding = entry.content_type === 'application/vnd.maplibre-tile' ? 'mlt' : 'mvt';
     info.textContent = `${encoding.toUpperCase()} · ${entry.content_type}`;
-    const s = style(id, encoding);
     const tj = await (await fetch(`${MARTIN}/${id}`)).json();
+    const indoor = tj.vector_layers?.some((l) => l.id === 'indoor_areas') ?? false;
+    const s = style(id, encoding, indoor);
     map = new maplibregl.Map({
       container: 'map', style: s, hash: true,
       // MSAA: smooths the edges of the z15 street polygons and thin lane markings.
@@ -141,10 +217,11 @@
     window.viewerMap = map; // for scripts (bench/screenshots/shoot.sh) that wait for the tiles
     map.addControl(new maplibregl.NavigationControl());
     map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
+    if (indoor) floorPicker(map);
     const zoom = document.getElementById('zoom');
     const showZoom = () => {
       const z = map.getZoom();
-      zoom.textContent = `Zoom ${z.toFixed(2)} · tiles z${Math.min(14, Math.floor(z))}`;
+      zoom.textContent = `Zoom ${z.toFixed(2)} · tiles z${Math.min(tj.maxzoom ?? 14, Math.floor(z))}`;
     };
     map.on('zoom', showZoom);
     showZoom();

@@ -7,7 +7,8 @@
 //! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
 //! A fourth, `timezones`, holds
 //! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
-//! when they are given (see [`TIMEZONES`]).
+//! when they are given (see [`TIMEZONES`]). Four more hold the interiors of buildings, when asked
+//! for (see [`Shortbread::indoor`]).
 
 use rustile_core::{
     ColId, ColumnDef, ColumnType as T, ElementKind, FeatureCollector, LayerId, LayerSchema,
@@ -16,6 +17,7 @@ use rustile_core::{
 
 mod areas;
 mod importance;
+mod indoor;
 mod lines;
 pub mod natural_earth;
 mod points;
@@ -23,16 +25,20 @@ mod tables;
 
 pub use importance::Importance;
 
-/// Declares a layer module with its id, column ids and schema.
+/// Declares a layer module with its id, column ids and schema. Layers start at z0 on the usual grid
+/// unless a minimum zoom and an extent follow the columns.
 macro_rules! layer {
-    ($module:ident, $id:literal, $name:literal, [$($col:ident = $col_name:literal : $ty:ident),* $(,)?]) => {
+    ($module:ident, $id:literal, $name:literal, [$($cols:tt)*]) => {
+        layer!($module, $id, $name, [$($cols)*], 0, rustile_core::EXTENT);
+    };
+    ($module:ident, $id:literal, $name:literal, [$($col:ident = $col_name:literal : $ty:ident),* $(,)?], $min_zoom:expr, $extent:expr) => {
         pub mod $module {
             use super::*;
             pub const ID: LayerId = LayerId($id);
             layer!(@cols 0u16, $($col,)*);
             pub const SCHEMA: LayerSchema = LayerSchema {
-                min_zoom: 0,
-                extent: rustile_core::EXTENT,
+                min_zoom: $min_zoom,
+                extent: $extent,
                 name: $name,
                 columns: &[$(ColumnDef::new($col_name, T::$ty)),*],
             };
@@ -201,6 +207,46 @@ layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
 layer!(land_cover, 28, "land_cover", [KIND = "kind": Str]);
 // Not in Shortbread: time zone polygons, for looking up a place's time zone (`--timezones`).
 layer!(timezones, 29, "timezones", [TZID = "tzid": Str]);
+// Not in Shortbread: interiors, only with [`Shortbread::indoor`] (see [`indoor`]).
+layer!(indoor_areas, 30, "indoor_areas", [
+    KIND = "kind": Str,
+    ROOM = "room": Str,
+    NAME = "name": Str,
+    REF = "ref": Str,
+    LEVEL = "level": F64,
+], INDOOR_ZOOM, INDOOR_EXTENT);
+layer!(indoor_lines, 31, "indoor_lines", [
+    KIND = "kind": Str,
+    CONVEYING = "conveying": Str,
+    LEVEL = "level": F64,
+], INDOOR_ZOOM, INDOOR_EXTENT);
+layer!(indoor_points, 32, "indoor_points", [
+    KIND = "kind": Str,
+    SUBKIND = "subkind": Str,
+    NAME = "name": Str,
+    NAME_EN = "name_en": Str,
+    NAME_DE = "name_de": Str,
+    REF = "ref": Str,
+    LEVEL = "level": F64,
+], INDOOR_ZOOM, INDOOR_EXTENT);
+layer!(indoor_labels, 33, "indoor_labels", [
+    KIND = "kind": Str,
+    ROOM = "room": Str,
+    NAME = "name": Str,
+    NAME_EN = "name_en": Str,
+    NAME_DE = "name_de": Str,
+    REF = "ref": Str,
+    LEVEL = "level": F64,
+], INDOOR_ZOOM, INDOOR_EXTENT);
+
+/// The only zoom of the indoor layers.
+pub const INDOOR_ZOOM: u8 = 15;
+
+/// About 0.1 m per unit at z15 in Europe: walls stay straight when overzoomed.
+const INDOOR_EXTENT: u32 = 2 * rustile_core::EXTENT;
+
+/// How many layers at the end of [`LAYERS`] are only there with [`Shortbread::indoor`].
+const INDOOR_LAYERS: usize = 4;
 
 /// The highest zoom of `land_cover`: from the next one, OSM fills all but the smallest `land`
 /// kinds.
@@ -237,6 +283,10 @@ const LAYERS: &[LayerSchema] = &[
     bathymetry::SCHEMA,
     land_cover::SCHEMA,
     timezones::SCHEMA,
+    indoor_areas::SCHEMA,
+    indoor_lines::SCHEMA,
+    indoor_points::SCHEMA,
+    indoor_labels::SCHEMA,
 ];
 
 /// The source name of timezone-boundary-builder's time zone polygons, one shape per IANA zone with
@@ -251,6 +301,9 @@ pub struct Shortbread {
     pub natural_earth: bool,
     /// Ranks places and POIs that have a `wikidata` tag. Without it only the area of a POI does.
     pub importance: Option<Importance>,
+    /// Adds the interiors of buildings at [`INDOOR_ZOOM`]: `indoor_areas`, `indoor_lines`,
+    /// `indoor_points` and `indoor_labels`.
+    pub indoor: bool,
 }
 
 impl Shortbread {
@@ -270,7 +323,11 @@ impl Profile for Shortbread {
     }
 
     fn layers(&self) -> &[LayerSchema] {
-        LAYERS
+        if self.indoor {
+            LAYERS
+        } else {
+            &LAYERS[..LAYERS.len() - INDOOR_LAYERS]
+        }
     }
 
     fn keep_relation(&self, tags: &[(&str, &str)]) -> bool {
@@ -352,6 +409,9 @@ impl Profile for Shortbread {
                 points::pois(f, out, self.importance.as_ref());
             }
             return;
+        }
+        if self.indoor {
+            indoor::indoor(f, is_area, out);
         }
         if f.kind == ElementKind::Node {
             let poi = points::pois(f, out, self.importance.as_ref());

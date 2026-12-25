@@ -19,6 +19,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
    - With `--land-cover`, a `land_cover` layer adds satellite land cover at z0–10.
    - With `--timezones`, a `timezones` layer adds one polygon per IANA time zone, for looking up the time zone of a place.
    - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
+   - With `--indoor`, four more layers at z15 hold the interiors of buildings, floor by floor: rooms, walls, indoor paths, doors and shops.
 
 ## Compared to Planetiler
 
@@ -27,7 +28,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | | rustile | Planetiler |
 |---|---|---|
 | Language, runtime | Rust, one static binary | Java, JVM |
-| Schemas | Shortbread v1.0 (plus 4 extra layers, and 11 street layers with `--streets`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
+| Schemas | Shortbread v1.0 (plus 4 extra layers, 11 street layers with `--streets` and 4 indoor layers with `--indoor`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
@@ -203,8 +204,9 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--mlt-target <TARGET>` | `web` | What the MLT encoding is tuned for: `web` (MapLibre GL JS), `native` (MapLibre Native, tessellated polygons), `min-size` (fewest raw bytes), `diffable` (small binary diffs between builds), `fast` (quickest encoding). Each is an [`mlt-core` encoder profile](https://docs.rs/mlt-core/0.26.0/mlt_core/encoder/enum.Profile.html), where the codecs each one uses are listed. Ignored for MVT. |
 | `--mlt-shared-dict` | off | Allow MLT shared string dictionaries. Needs MapLibre GL JS 6; no smaller on Shortbread. |
 | `--min-zoom <Z>` | `0` | Lowest zoom to write. |
-| `--max-zoom <Z>` | `14`, or `15` with `--streets` | Highest zoom to write. |
+| `--max-zoom <Z>` | `14`, or `15` with `--streets` or `--indoor` | Highest zoom to write. |
 | `--streets` | off | Add detailed street geometry to the Shortbread tiles at z15. Requires a maximum zoom of 15. |
+| `--indoor` | off | Add the [indoor layers](#indoor-layers---indoor) to the Shortbread tiles at z15. Requires a maximum zoom of 15, which about doubles the archive (Romania: 334 to 655 MiB); the indoor layers themselves add 0.3 MiB. |
 | `--no-merge` | off | Do not merge features at low zooms. Use it to compare feature counts with tools that do not merge. |
 
 **Detailed streets**
@@ -294,6 +296,21 @@ Filled from [timezone-boundary-builder](https://github.com/evansiroky/timezone-b
 | `timezones` | polygons | `tzid` | One polygon per IANA time zone at every zoom, such as `Europe/Bucharest`, or `Etc/GMT-2` at sea. |
 
 To find the time zone of a place, query the `timezones` polygon under it, for example with MapLibre's `queryRenderedFeatures` or by decoding the tile. Do it at z10 or higher: like any polygon, a zone smaller than about 1 px is dropped.
+
+### Indoor layers (`--indoor`)
+
+Four layers at z15 only, from OSM's [Simple Indoor Tagging](https://wiki.openstreetmap.org/wiki/Simple_Indoor_Tagging), with a tile extent of 8192 like the street layers. They hold what is tagged with `indoor` (except `indoor=no`) or `level`, plus `highway=corridor`. Few buildings are mapped inside: Romania has about 1,000 areas.
+
+| Layer | Geometry | Columns | Contents |
+|---|---|---|---|
+| `indoor_areas` | polygons | `kind`, `room`, `name`, `ref`, `level` | `kind` is `level` (the outline of a floor, drawn first), `room`, `area`, `corridor` or `wall`. `room` is the OSM value, such as `toilets` or `stairs`. |
+| `indoor_lines` | lines | `kind`, `conveying`, `level` | `kind` is `wall`, `footway`, `corridor`, `steps`, `escalator` or `moving_walkway`. `conveying` is the OSM value: the direction of the last two. |
+| `indoor_points` | points | `kind`, `subkind`, `name`, `name_en`, `name_de`, `ref`, `level` | `kind` is `door`, `entrance`, `elevator`, or the OSM key of a place: `shop`, `amenity`, `office`, `healthcare`, `tourism`, `leisure` or `craft`. `subkind` is its value, such as `books`. |
+| `indoor_labels` | points | `kind`, `room`, `name`, `name_en`, `name_de`, `ref`, `level` | Names and refs of `indoor_areas`, except of those that have a point in `indoor_points`. |
+
+A feature that spans several floors (`level=0;1`, `level=0-3` or `repeat_on`) is repeated on each of them, so one floor is `"filter": ["==", ["get", "level"], 0]`. `level` is a number and can be a fraction, such as 0.5 for a mezzanine. Without a tag it is 0; features whose `level` cannot be read are left out.
+
+The Shortbread layers don't change: indoor paths stay in `streets`, and indoor shops in `pois`, without a floor. The viewer has a floor picker for these layers.
 
 ### Street layers (`--streets`)
 

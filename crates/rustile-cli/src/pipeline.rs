@@ -31,6 +31,8 @@ pub(crate) struct BuildConfig {
     pub(crate) min_zoom: u8,
     pub(crate) max_zoom: u8,
     pub(crate) streets: bool,
+    /// Whether the profile was built with the indoor layers, for the checks and the checkpoint.
+    pub(crate) indoor: bool,
     /// osmdata `water-polygons-split-3857` (directory or `.shp`), for the ocean at high zooms.
     pub(crate) water_polygons: Option<PathBuf>,
     /// osmdata `simplified-water-polygons-split-3857`, for the ocean at low zooms.
@@ -139,7 +141,7 @@ pub(crate) enum NodeLayout {
 const PACKED_NODES_ABOVE: u64 = 10 << 30;
 
 /// Simplification tolerance, buffer and minimum feature size, in tile units
-/// (1 px of a 256 px tile = 16 units at extent 4096).
+/// (1 px of a 256 px tile = 16 units at extent 4096). Layers with a finer grid scale them.
 const PX: f64 = EXTENT as f64 / 256.0;
 pub(crate) const BUFFER: f64 = 4.0 * PX;
 const TOLERANCE: f64 = 0.1 * PX;
@@ -179,6 +181,8 @@ impl<P: Profile> Renderer<'_, P> {
         // Geometry of each kind is built at most once per source feature.
         let mut built: [Option<Option<WorldGeom>>; 3] = [None, None, None];
         for (seq, feature) in collector.drain().enumerate() {
+            let extent = self.profile.layers()[usize::from(feature.layer.0)].extent;
+            let scale = f64::from(extent) / f64::from(EXTENT);
             let slot = match feature.kind {
                 GeomKind::Point => 0,
                 GeomKind::Line => 1,
@@ -211,14 +215,14 @@ impl<P: Profile> Renderer<'_, P> {
                     feature.min_pixel_size.unwrap_or(MIN_SIZE_PX)
                 };
                 let opts = RenderOptions {
-                    extent: EXTENT,
-                    buffer: BUFFER,
+                    extent,
+                    buffer: BUFFER * scale,
                     tolerance: if at_max {
-                        TOLERANCE_AT_MAX_ZOOM
+                        TOLERANCE_AT_MAX_ZOOM * scale
                     } else {
-                        TOLERANCE
+                        TOLERANCE * scale
                     },
-                    min_size: min_size_px * PX,
+                    min_size: min_size_px * PX * scale,
                 };
                 render(geom, z, &opts, |tile, geom| {
                     out.add(
@@ -715,6 +719,7 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
                 "false"
             }
         ),
+        format!("indoor {}", config.indoor),
         format!("zooms {} {}", config.min_zoom, config.max_zoom),
         format!("bounds {:?}", config.bounds),
     ];
@@ -794,6 +799,12 @@ pub(crate) fn validate(config: &BuildConfig) -> Result<()> {
     }
     if config.streets && config.max_zoom != streets::ZOOM {
         problems.push(format!("--streets requires --max-zoom {}", streets::ZOOM));
+    }
+    if config.indoor && config.max_zoom != rustile_shortbread::INDOOR_ZOOM {
+        problems.push(format!(
+            "--indoor requires --max-zoom {}",
+            rustile_shortbread::INDOOR_ZOOM
+        ));
     }
     if config.min_zoom > config.max_zoom {
         problems.push(format!(
@@ -1034,6 +1045,7 @@ mod tests {
             min_zoom: 0,
             max_zoom: 14,
             streets: false,
+            indoor: false,
             water_polygons: None,
             simplified_water_polygons: None,
             bounds: None,
@@ -1075,6 +1087,55 @@ mod tests {
         assert_eq!(layers[0], layers[1]);
         assert!(layers[0]["streets"] > 100); // merged at every zoom
         assert!(layers[0]["buildings"] > 1000);
+    }
+
+    #[test]
+    fn monaco_indoor_extends_only_z15_in_both_formats() {
+        let osm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
+        if !osm.exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustile-indoor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = BuildConfig {
+            osm,
+            min_zoom: 14,
+            max_zoom: 15,
+            ..test_config(dir.join("base.pmtiles"))
+        };
+        build(&Shortbread::default(), &config).unwrap();
+        let base = crate::inspect::inspect(&config.output).unwrap().layers;
+        config.indoor = true;
+        let profile = Shortbread {
+            indoor: true,
+            ..Shortbread::default()
+        };
+        let mut counts = Vec::new();
+        for (name, format) in [
+            ("mlt.pmtiles", TileFormat::Mlt(MltTarget::Web)),
+            ("mvt.mbtiles", TileFormat::Mvt),
+        ] {
+            config.output = dir.join(name);
+            config.format = format;
+            build(&profile, &config).unwrap();
+            crate::inspect::for_each_tile(&config.output, |coord, _, _, layers| {
+                for layer in layers.iter().filter(|l| l.name().starts_with("indoor_")) {
+                    assert_eq!((coord.z, layer.extent().get()), (15, 8192));
+                }
+                Ok(())
+            })
+            .unwrap();
+            let mut layers = crate::inspect::inspect(&config.output).unwrap().layers;
+            counts.push(layers.clone());
+            assert!(layers["indoor_lines"] > 50 && layers["indoor_points"] > 50);
+            layers.retain(|name, _| !name.starts_with("indoor_"));
+            assert_eq!(layers, base);
+        }
+        assert_eq!(counts[0], counts[1]);
+        config.max_zoom = 14;
+        let problems = validate(&config).unwrap_err().to_string();
+        assert!(problems.contains("--indoor"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
