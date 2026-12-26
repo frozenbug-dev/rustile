@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -52,13 +52,13 @@ jobs:
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
       - name: Cache the Romania extract
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: data/in/romania.osm.pbf
           key: romania-osm-${{ steps.week.outputs.week }}
 
       - name: Cache the water polygons
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             data/in/water-polygons-split-3857
@@ -123,7 +123,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bench-romania
           path: |
