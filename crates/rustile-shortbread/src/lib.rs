@@ -7,7 +7,7 @@
 //! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
 //! A fourth, `timezones`, holds
 //! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
-//! when they are given (see [`TIMEZONES`]). Four more hold the interiors of buildings, when asked
+//! when they are given (see [`TIMEZONES`]). Five more hold the interiors of buildings, when asked
 //! for (see [`Shortbread::indoor`]).
 
 use rustile_core::{
@@ -24,6 +24,7 @@ mod points;
 mod tables;
 
 pub use importance::Importance;
+pub use indoor::{INTERIOR_LAYERS, InteriorLayer, building_id, indoor_building, is_building};
 
 /// Declares a layer module with its id, column ids and schema. Layers start at z0 on the usual grid
 /// unless a minimum zoom and an extent follow the columns.
@@ -211,17 +212,20 @@ layer!(land_cover, 28, "land_cover", [KIND = "kind": Str]);
 // Not in Shortbread: time zone polygons, for looking up a place's time zone (`--timezones`).
 layer!(timezones, 29, "timezones", [TZID = "tzid": Str]);
 // Not in Shortbread: interiors, only with [`Shortbread::indoor`] (see [`indoor`]).
+// `building` is the [`building_id`] around the feature, which the pipeline adds.
 layer!(indoor_areas, 30, "indoor_areas", [
     KIND = "kind": Str,
     ROOM = "room": Str,
     NAME = "name": Str,
     REF = "ref": Str,
     LEVEL = "level": F64,
+    BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 layer!(indoor_lines, 31, "indoor_lines", [
     KIND = "kind": Str,
     CONVEYING = "conveying": Str,
     LEVEL = "level": F64,
+    BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 layer!(indoor_points, 32, "indoor_points", [
     KIND = "kind": Str,
@@ -231,6 +235,7 @@ layer!(indoor_points, 32, "indoor_points", [
     NAME_DE = "name_de": Str,
     REF = "ref": Str,
     LEVEL = "level": F64,
+    BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 layer!(indoor_labels, 33, "indoor_labels", [
     KIND = "kind": Str,
@@ -240,6 +245,15 @@ layer!(indoor_labels, 33, "indoor_labels", [
     NAME_DE = "name_de": Str,
     REF = "ref": Str,
     LEVEL = "level": F64,
+    BUILDING = "building": F64,
+], INDOOR_ZOOM, INDOOR_EXTENT);
+// The buildings with an interior, filled by the pipeline (see [`indoor_building`]).
+layer!(indoor_buildings, 34, "indoor_buildings", [
+    BUILDING = "building": F64,
+    NAME = "name": Str,
+    NAME_EN = "name_en": Str,
+    NAME_DE = "name_de": Str,
+    LEVELS = "levels": Str,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 
 /// The only zoom of the indoor layers.
@@ -249,7 +263,7 @@ pub const INDOOR_ZOOM: u8 = 15;
 const INDOOR_EXTENT: u32 = 2 * rustile_core::EXTENT;
 
 /// How many layers at the end of [`LAYERS`] are only there with [`Shortbread::indoor`].
-const INDOOR_LAYERS: usize = 4;
+const INDOOR_LAYERS: usize = 5;
 
 /// The highest zoom of `land_cover`: from the next one, OSM fills all but the smallest `land`
 /// kinds.
@@ -290,6 +304,7 @@ const LAYERS: &[LayerSchema] = &[
     indoor_lines::SCHEMA,
     indoor_points::SCHEMA,
     indoor_labels::SCHEMA,
+    indoor_buildings::SCHEMA,
 ];
 
 /// The source name of timezone-boundary-builder's time zone polygons, one shape per IANA zone with
@@ -305,7 +320,8 @@ pub struct Shortbread {
     /// Ranks places and POIs that have a `wikidata` tag. Without it only the area of a POI does.
     pub importance: Option<Importance>,
     /// Adds the interiors of buildings at [`INDOOR_ZOOM`]: `indoor_areas`, `indoor_lines`,
-    /// `indoor_points` and `indoor_labels`, and `level` in `pois`.
+    /// `indoor_points`, `indoor_labels` and `indoor_buildings`, and `level` in `pois`. The
+    /// profile leaves out `building` and `indoor_buildings`, which take more than one element.
     pub indoor: bool,
 }
 

@@ -4,7 +4,7 @@ use rustile_core::{ElementKind, FeatureCollector, SourceFeature};
 
 use crate::{
     area_sort_key, boundary_label_zoom, boundary_labels as bl, bridges, buildings, dam_polygons,
-    is_bridge, is_tunnel, land, names, pier_polygons, sites, street_polygons as sp,
+    is_bridge, is_building, is_tunnel, land, names, pier_polygons, sites, street_polygons as sp,
     streets_polygons_labels as spl, tables, water_polygons as wp, water_polygons_labels as wpl,
     zoom_for_area,
 };
@@ -126,7 +126,7 @@ pub(crate) fn street_polygons(f: &SourceFeature<'_>, out: &mut FeatureCollector)
 }
 
 pub(crate) fn buildings(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
-    if f.has("building") && !f.is("building", "no") {
+    if is_building(f) {
         out.polygon(buildings::ID)
             .min_zoom(14)
             .attr(buildings::DUMMY, 1);

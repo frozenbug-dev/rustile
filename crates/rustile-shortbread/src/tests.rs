@@ -32,7 +32,12 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 34);
+    assert_eq!(LAYERS.len(), 35);
+    for l in INTERIOR_LAYERS {
+        let columns = LAYERS[usize::from(l.layer.0)].columns;
+        assert_eq!(columns[usize::from(l.level.0)].name, "level");
+        assert_eq!(columns[usize::from(l.building.0)].name, "building");
+    }
     // The indoor layers are only declared when asked for.
     assert_eq!(Shortbread::default().layers().len(), 30);
     assert_eq!(LAYERS[usize::from(indoor_areas::ID.0)].name, "indoor_areas");
@@ -624,6 +629,41 @@ fn indoor_layers_by_tags() {
     check(Node, false, &[("entrance", "main")], &[]);
     check(Way, false, &[("highway", "footway")], &[]);
     check(Way, false, &[("highway", "service"), ("level", "-1")], &[]);
+}
+
+#[test]
+fn indoor_buildings_carry_their_id_and_floors() {
+    let tags = [("building", "yes")];
+    let way = SourceFeature::new(ElementKind::Way, 7, &tags, true);
+    let relation = SourceFeature::new(ElementKind::Relation, 7, &tags, true);
+    assert_eq!((building_id(&way), building_id(&relation)), (14.0, 15.0));
+    assert!(is_building(&way) && is_building(&relation));
+    assert!(!is_building(&SourceFeature {
+        closed: false,
+        ..way
+    }));
+    let tags = [("building", "no")];
+    assert!(!is_building(&SourceFeature::new(
+        ElementKind::Way,
+        7,
+        &tags,
+        true
+    )));
+
+    let mut out = FeatureCollector::new(15);
+    let names = [Some("Mall"), None, None];
+    indoor_building(14.0, names, &[-1.0, 0.0, 0.5], 100.0, &mut out);
+    let f = out.drain().next().unwrap();
+    assert_eq!((f.layer, f.min_zoom), (indoor_buildings::ID, 15));
+    let attrs: Vec<_> = f.attrs.into_iter().map(|a| (a.col, a.value)).collect();
+    assert_eq!(
+        attrs,
+        [
+            (indoor_buildings::BUILDING, Value::F64(14.0)),
+            (indoor_buildings::NAME, Value::from("Mall")),
+            (indoor_buildings::LEVELS, Value::from("-1;0;0.5")),
+        ]
+    );
 }
 
 #[test]

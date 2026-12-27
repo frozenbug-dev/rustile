@@ -18,6 +18,7 @@ use rustile_osm::NodeStoreKind;
 use rustile_sort::{Backend, FeatureStore, Part, Tile, Writer};
 use tracing::info;
 
+use crate::indoor::{Interiors, Pieces};
 use crate::progress::{Unit, report};
 use crate::{land_cover, streets};
 
@@ -167,9 +168,16 @@ pub(crate) struct Renderer<'p, P> {
     pub(crate) profile: &'p P,
     min_zoom: u8,
     max_zoom: u8,
+    /// Takes the features of the indoor layers instead of the writer.
+    interiors: Option<&'p Interiors>,
 }
 
-impl<P: Profile> Renderer<'_, P> {
+impl<'p, P: Profile> Renderer<'p, P> {
+    /// This renderer, but holding back the indoor layers in `interiors`.
+    pub(crate) fn holding(&self, interiors: Option<&'p Interiors>) -> Self {
+        Self { interiors, ..*self }
+    }
+
     pub(crate) fn process(
         &self,
         source: &SourceFeature<'_>,
@@ -178,6 +186,19 @@ impl<P: Profile> Renderer<'_, P> {
     ) {
         let mut collector = FeatureCollector::new(self.max_zoom);
         self.profile.process(source, &mut collector);
+        self.render(&mut collector, source.source_key(), geometry, out);
+    }
+
+    /// Renders the features emitted for one element, whose [`SourceFeature::source_key`] is
+    /// `source`.
+    pub(crate) fn render(
+        &self,
+        collector: &mut FeatureCollector,
+        source: u64,
+        geometry: &dyn Geometry,
+        out: &mut Writer<'_>,
+    ) {
+        let mut pieces: Option<Pieces> = None;
         // Geometry of each kind is built at most once per source feature.
         let mut built: [Option<Option<WorldGeom>>; 3] = [None, None, None];
         for (seq, feature) in collector.drain().enumerate() {
@@ -191,8 +212,9 @@ impl<P: Profile> Renderer<'_, P> {
             let Some(geom) = built[slot].get_or_insert_with(|| geometry.build(feature.kind)) else {
                 continue;
             };
-            let source_key = (source.source_key() << 8) | (seq as u64 & 0xff);
+            let source_key = (source << 8) | (seq as u64 & 0xff);
             let mut attrs: Option<(usize, Attrs)> = None;
+            let level = self.interiors.and_then(|_| Interiors::holds(feature.layer));
             for z in feature.min_zoom.max(self.min_zoom)..=feature.max_zoom.min(self.max_zoom) {
                 let count = feature.attrs.iter().filter(|a| a.min_zoom <= z).count();
                 let z_attrs = match &attrs {
@@ -224,19 +246,31 @@ impl<P: Profile> Renderer<'_, P> {
                     },
                     min_size: min_size_px * PX * scale,
                 };
+                let mut held = level.map(|level| {
+                    let pieces = pieces.get_or_insert_default();
+                    pieces.add_level(&z_attrs, level);
+                    pieces
+                });
                 render(geom, z, &opts, |tile, geom| {
-                    out.add(
-                        rustile_sort::pack_key(tile.tile_id(), feature.layer.0, feature.sort_key),
-                        source_key,
-                        &RenderedFeature {
-                            tile,
-                            layer: feature.layer,
-                            geom,
-                            attrs: z_attrs.clone(),
-                        },
-                    );
+                    let key =
+                        rustile_sort::pack_key(tile.tile_id(), feature.layer.0, feature.sort_key);
+                    let piece = RenderedFeature {
+                        tile,
+                        layer: feature.layer,
+                        geom,
+                        attrs: z_attrs.clone(),
+                    };
+                    match &mut held {
+                        Some(pieces) => pieces.add(key, source_key, &piece),
+                        None => out.add(key, source_key, &piece),
+                    }
                 });
             }
+        }
+        if let (Some(interiors), Some(pieces)) = (self.interiors, pieces)
+            && !pieces.is_empty()
+        {
+            interiors.add(source, geometry, pieces);
         }
     }
 }
@@ -463,6 +497,7 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
         profile,
         min_zoom: config.min_zoom,
         max_zoom,
+        interiors: None,
     };
 
     let work = work_dir(config);
@@ -632,6 +667,10 @@ fn read_sources<P: Profile>(
     } else {
         None
     };
+    let interiors = config
+        .indoor
+        .then(|| Interiors::create(&work.join("indoor")))
+        .transpose()?;
     let node_bounds = crate::osm_source::read(
         &config.osm,
         renderer,
@@ -639,6 +678,7 @@ fn read_sources<P: Profile>(
         &node_store,
         &work.join("osm"),
         streets,
+        interiors,
     )?;
     let bounds = config
         .bounds
@@ -982,7 +1022,10 @@ fn encode_tile(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::path::Path;
+
+    use rustile_mlt::mlt_core::PropValue;
 
     #[test]
     fn checkpoint_meta_round_trips() {
@@ -1118,13 +1161,29 @@ mod tests {
             config.output = dir.join(name);
             config.format = format;
             build(&profile, &config).unwrap();
+            let mut buildings: [BTreeSet<String>; 2] = Default::default();
             crate::inspect::for_each_tile(&config.output, |coord, _, _, layers| {
                 for layer in layers.iter().filter(|l| l.name().starts_with("indoor_")) {
                     assert_eq!((coord.z, layer.extent().get()), (15, 8192));
+                    let names = layer.property_names();
+                    // Left out of a tile in which nothing has a building.
+                    let Some(column) = names.iter().position(|n| n == "building") else {
+                        continue;
+                    };
+                    let outlines = usize::from(layer.name() == "indoor_buildings");
+                    for f in layer.features() {
+                        let id = &f.properties()[column];
+                        if !matches!(id, PropValue::F64(None)) {
+                            buildings[outlines].insert(format!("{id:?}"));
+                        }
+                    }
                 }
                 Ok(())
             })
             .unwrap();
+            // Every building that a feature names has an outline, and no other does.
+            assert!(!buildings[0].is_empty());
+            assert_eq!(buildings[0], buildings[1]);
             let mut layers = crate::inspect::inspect(&config.output).unwrap().layers;
             counts.push(layers.clone());
             assert!(layers["indoor_lines"] > 50 && layers["indoor_points"] > 50);
