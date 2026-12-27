@@ -4,11 +4,11 @@
 //! Every feature is emitted once per floor, with that floor as its numeric `level`: a map then
 //! shows one floor with a plain equality filter instead of parsing `0;1` or `0-3` itself.
 
-use rustile_core::{ElementKind, FeatureCollector, SourceFeature};
+use rustile_core::{ColId, ElementKind, FeatureCollector, LayerId, SourceFeature};
 
 use crate::{
-    area_sort_key, indoor_areas as ia, indoor_labels as il, indoor_lines as ln,
-    indoor_points as ip, names,
+    area_sort_key, indoor_areas as ia, indoor_buildings as ib, indoor_labels as il,
+    indoor_lines as ln, indoor_points as ip, names,
 };
 
 /// Most floors one element is repeated on. A source key has 8 bits for the features of an
@@ -28,6 +28,80 @@ const PLACES: [&str; 7] = [
     "leisure",
     "craft",
 ];
+
+/// A layer of the profile whose features are inside of a building, with the columns that the
+/// pipeline needs to find out which.
+#[derive(Debug, Clone, Copy)]
+pub struct InteriorLayer {
+    pub layer: LayerId,
+    pub level: ColId,
+    /// Never set by the profile: see [`building_id`].
+    pub building: ColId,
+}
+
+/// The layers whose features the pipeline matches to buildings.
+pub const INTERIOR_LAYERS: [InteriorLayer; 4] = [
+    InteriorLayer {
+        layer: ia::ID,
+        level: ia::LEVEL,
+        building: ia::BUILDING,
+    },
+    InteriorLayer {
+        layer: ln::ID,
+        level: ln::LEVEL,
+        building: ln::BUILDING,
+    },
+    InteriorLayer {
+        layer: ip::ID,
+        level: ip::LEVEL,
+        building: ip::BUILDING,
+    },
+    InteriorLayer {
+        layer: il::ID,
+        level: il::LEVEL,
+        building: il::BUILDING,
+    },
+];
+
+/// Whether an element is in the `buildings` layer.
+#[must_use]
+pub fn is_building(f: &SourceFeature<'_>) -> bool {
+    f.closed
+        && !f.is("area", "no")
+        && !f.is("type", "boundary")
+        && f.has("building")
+        && !f.is("building", "no")
+}
+
+/// The number of a building in the `building` columns: twice the id of a way, twice the id of a
+/// relation plus one, as in libosmium, because a way and a relation can have the same id.
+///
+/// A float, exact up to 2^53: `MapLibre` GL JS decodes 64-bit integers of MLT tiles to `BigInt`,
+/// which no filter finds equal to a number, and the ids of ways do not fit 32 bits for long.
+#[must_use]
+pub fn building_id(f: &SourceFeature<'_>) -> f64 {
+    (2 * f.id + i64::from(f.kind == ElementKind::Relation)) as f64
+}
+
+/// Emits a building that has something in the indoor layers, on the floors `levels` (ascending).
+/// `names` are its `name`, `name:en` and `name:de`; `area` is in square Web Mercator metres.
+pub fn indoor_building(
+    id: f64,
+    names: [Option<&str>; 3],
+    levels: &[f64],
+    area: f64,
+    out: &mut FeatureCollector,
+) {
+    let levels: Vec<String> = levels.iter().map(f64::to_string).collect();
+    out.polygon(ib::ID)
+        .min_zoom(ib::SCHEMA.min_zoom)
+        .sort_key(area_sort_key(area))
+        .attr(ib::BUILDING, id)
+        .attr_opt(ib::NAME, names[0])
+        .attr_opt(ib::NAME_EN, names[1])
+        .attr_opt(ib::NAME_DE, names[2])
+        .attr(ib::LEVELS, levels.join(";"));
+}
 
 /// An element is indoors when it has an `indoor` or `level` tag.
 fn is_indoor(f: &SourceFeature<'_>) -> bool {

@@ -12,7 +12,7 @@ rustile is a vector tile generator written in Rust, in the same family as Planet
 2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
 3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, four more at z15 hold the interiors of buildings, floor by floor.
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, five more at z15 hold the interiors of buildings, floor by floor.
 
 rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 
@@ -76,7 +76,7 @@ The bridge and tunnel viewer for the street layers lives in `viewer/structures` 
 - **Profile.** The code that decides, per OSM element, which features to emit into which layers with which attributes (the `Profile` trait). The Shortbread profile is the only one.
 - **Source feature.** One input element as the profile sees it: tags, kind, parent relations and geometry built on demand.
 - **Node store.** Where node coordinates are kept so ways can look them up: sorted, dense or packed (see Knowledge).
-- **Pass.** One read through the PBF. A build makes three: nodes and relations, ways, then area relations.
+- **Pass.** One read through the PBF. A build makes three: nodes and relations, ways, then area relations (`--indoor` adds a fourth, for buildings).
 - **World coordinates.** Web Mercator normalised to 0..1 in both axes, y pointing south. Geometry is in world coordinates until it is cut into tiles.
 - **Render.** Turning world geometry into tile pieces for one zoom: simplify, clip with the buffer, quantize.
 - **Simplify.** Removing points that don't change the shape at that zoom (within a **tolerance**).
@@ -210,7 +210,7 @@ rustile/
 - `importance.rs`: how important a POI or place is, from Wikipedia or its area.
 - `tables.rs`: tag tables from the Shortbread spec.
 - `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers. (The `timezones` shapes are handled in `lib.rs`, like the ocean.)
-- `indoor.rs`: `--indoor`: the four `indoor_*` layers, and how `level` values are read.
+- `indoor.rs`: `--indoor`: the five `indoor_*` layers, and how `level` values are read.
 - `tests.rs`: profile behaviour per tag combination.
 
 ### `rustile-streets`: lane-level streets
@@ -242,6 +242,7 @@ All geometry here is in metres around a local frame, with positive offsets to th
 - `pipeline.rs`: the build pipeline: read → profile → render → sort → encode → write, the `Renderer`, the render constants, checkpoint and resume, and the build fingerprint.
 - `osm_source.rs`: the three OSM passes feeding the pipeline.
 - `streets.rs`: the `--streets` stage: collects ways and nodes, straightens centre lines, splits per tile, emits the eleven street layers.
+- `indoor.rs`: `--indoor`: holds the indoor features back until pass 4 knows which building each is in.
 - `land_cover.rs`: `--land-cover`: copies the polygons of the VersaTiles land cover archive into the `land_cover` layer, tile by tile.
 - `merge.rs`: low-zoom merging at encode time (`Profile::merge`).
 - `inspect.rs`: decodes every tile and prints statistics.
@@ -442,6 +443,10 @@ Things learned the hard way. Check here before redoing an experiment.
 - A missing `level` counts as 0, but an unreadable one (`mansarda`) drops the feature.
 - `level` alone makes an element indoor, since most shops and stairs in malls and stations lack `indoor`. Doors, entrances and elevators with neither tag are left out: no floor to put them on.
 - The indoor layers are declared last and only with the flag, so the tiles of other builds stay byte-identical.
+- **The building is found by location, in a pass of its own** (`rustile-cli/src/indoor.rs`): every indoor element is known only after passes 2 and 3. The rendered pieces wait in a file, and pass 4 reads the ways again. One node lookup rules out most buildings, so it takes 0.6 s on Romania (9.3 s in all on an Apple M5).
+  - A point on the outline is inside: entrances are nodes of it. The largest building wins, because a tower on top of a mall is often mapped inside of the mall.
+  - 14% of the indoor elements of Romania are in no building: footpaths, steps, platforms, benches.
+- `building` is an F64 column, like `level`. MapLibre GL JS 6.19 decodes I64 columns of MLT to `BigInt`, which never equals a number in a filter.
 - `level` in `pois` marks what `indoor_points` repeats, so that a style can skip it. `pois` cannot replace `indoor_points`: it has one feature for all floors, and lacks about 30% of the indoor places of Romania (`shop=cosmetics`, `electronics`, `perfumery`), which Shortbread doesn't list.
 
 **Land cover** (`--land-cover`):

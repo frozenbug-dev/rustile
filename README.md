@@ -299,18 +299,21 @@ To find the time zone of a place, query the `timezones` polygon under it, for ex
 
 ### Indoor layers (`--indoor`)
 
-Four layers at z15 only, from OSM's [Simple Indoor Tagging](https://wiki.openstreetmap.org/wiki/Simple_Indoor_Tagging), with a tile extent of 8192 like the street layers. They hold what is tagged with `indoor` (except `indoor=no`) or `level`, plus `highway=corridor`. Few buildings are mapped inside: Romania has about 1,000 areas.
+Five layers at z15 only, from OSM's [Simple Indoor Tagging](https://wiki.openstreetmap.org/wiki/Simple_Indoor_Tagging), with a tile extent of 8192 like the street layers. They hold what is tagged with `indoor` (except `indoor=no`) or `level`, plus `highway=corridor`. Few buildings are mapped inside: Romania has about 1,000 areas.
 
 | Layer | Geometry | Columns | Contents |
 |---|---|---|---|
-| `indoor_areas` | polygons | `kind`, `room`, `name`, `ref`, `level` | `kind` is `level` (the outline of a floor, drawn first), `room`, `area`, `corridor` or `wall`. `room` is the OSM value, such as `toilets` or `stairs`. |
-| `indoor_lines` | lines | `kind`, `conveying`, `level` | `kind` is `wall`, `footway`, `corridor`, `steps`, `escalator` or `moving_walkway`. `conveying` is the OSM value: the direction of the last two. |
-| `indoor_points` | points | `kind`, `subkind`, `name`, `name_en`, `name_de`, `ref`, `level` | `kind` is `door`, `entrance`, `elevator`, or the OSM key of a place: `shop`, `amenity`, `office`, `healthcare`, `tourism`, `leisure` or `craft`. `subkind` is its value, such as `books`. |
-| `indoor_labels` | points | `kind`, `room`, `name`, `name_en`, `name_de`, `ref`, `level` | Names and refs of `indoor_areas`, except of those that have a point in `indoor_points`. |
+| `indoor_areas` | polygons | `kind`, `room`, `name`, `ref`, `level`, `building` | `kind` is `level` (the outline of a floor, drawn first), `room`, `area`, `corridor` or `wall`. `room` is the OSM value, such as `toilets` or `stairs`. |
+| `indoor_lines` | lines | `kind`, `conveying`, `level`, `building` | `kind` is `wall`, `footway`, `corridor`, `steps`, `escalator` or `moving_walkway`. `conveying` is the OSM value: the direction of the last two. |
+| `indoor_points` | points | `kind`, `subkind`, `name`, `name_en`, `name_de`, `ref`, `level`, `building` | `kind` is `door`, `entrance`, `elevator`, or the OSM key of a place: `shop`, `amenity`, `office`, `healthcare`, `tourism`, `leisure` or `craft`. `subkind` is its value, such as `books`. |
+| `indoor_labels` | points | `kind`, `room`, `name`, `name_en`, `name_de`, `ref`, `level`, `building` | Names and refs of `indoor_areas`, except of those that have a point in `indoor_points`. |
+| `indoor_buildings` | polygons | `building`, `name`, `name_en`, `name_de`, `levels` | The outline of every building that a feature of the other layers is in. `levels` are the floors those features are on, ascending, such as `-1;0;1`. |
+
+`building` says which building a feature is in, so that a map can switch the floor of one building and leave its neighbours alone: `"filter": ["all", ["==", ["get", "building"], 39714195], ["==", ["get", "level"], 1]]`. It is the same number in `indoor_buildings`: twice the OSM id of a way, or twice the id of a relation plus one. OSM does not link rooms to buildings, so rustile matches them by location. Of buildings inside of each other, the largest counts. About one feature in seven in Romania is in no building (steps, footpaths, platforms) and has no `building`; keep showing those by `level` alone.
 
 A feature that spans several floors (`level=0;1`, `level=0-3` or `repeat_on`) is repeated on each of them, so one floor is `"filter": ["==", ["get", "level"], 0]`. `level` is a number and can be a fraction, such as 0.5 for a mezzanine. Without a tag it is 0; features whose `level` cannot be read are left out.
 
-The Shortbread layers keep everything they have without the flag: indoor paths stay in `streets`, and indoor shops in `pois`. At z15, a feature in `pois` that `indoor_points` repeats has a `level` too: the lowest of its floors. Where a map draws `indoor_points`, `"filter": ["!", ["has", "level"]]` on `pois` leaves out the duplicates. Not every indoor shop is in `pois`, which only has the Shortbread values. The viewer has a floor picker for these layers.
+The Shortbread layers keep everything they have without the flag: indoor paths stay in `streets`, and indoor shops in `pois`. At z15, a feature in `pois` that `indoor_points` repeats has a `level` too: the lowest of its floors. Where a map draws `indoor_points`, `"filter": ["!", ["has", "level"]]` on `pois` leaves out the duplicates. Not every indoor shop is in `pois`, which only has the Shortbread values. The viewer has a floor picker for these layers: click a building, or move it to the middle of the map.
 
 ### Street layers (`--streets`)
 

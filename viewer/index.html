@@ -16,13 +16,13 @@
     #info, #zoom { margin-top: 4px; color: #555; }
     #zoom { font-variant-numeric: tabular-nums; }
     #floors {
-      position: absolute; top: 110px; right: 10px; z-index: 1; display: flex;
-      flex-direction: column; background: #fff; border-radius: 4px; box-shadow: 0 0 0 2px #0002;
+      position: absolute; top: 110px; right: 10px; z-index: 1; max-width: 120px; background: #fff; border-radius: 4px; box-shadow: 0 0 0 2px #0002;
       max-height: calc(100% - 160px); overflow: auto;
     }
     #floors[hidden] { display: none; }
+    #floors div:first-child { padding: 6px; font-weight: 600; border-bottom: 1px solid #ddd; }
     #floors button {
-      font: inherit; min-width: 29px; padding: 6px 4px; border: 0; background: none; cursor: pointer;
+      font: inherit; display: block; width: 100%; min-width: 29px; padding: 6px 4px; border: 0; background: none; cursor: pointer;
     }
     #floors button[aria-pressed=true] { background: #2b5d8a; color: #fff; }
   </style>
@@ -33,7 +33,7 @@
   <div id="info"></div>
   <div id="zoom"></div>
 </div>
-<div id="floors" role="group" aria-label="Floor" hidden></div>
+<div id="floors" role="group" aria-label="Floor" hidden><div></div><div></div></div>
 <div id="map"></div>
 <script type="module">
   import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.mjs';
@@ -52,8 +52,11 @@
     14, ['+', extra, ['match', ['get', 'kind'], ['motorway', 'trunk', 'primary'], 8,
       ['secondary', 'tertiary'], 6, ['footway', 'path', 'steps', 'cycleway'], 1.2, 4]]];
 
-  // The layers of `--indoor`, drawn above the buildings for one floor at a time.
-  const onFloor = (level) => ['==', ['get', 'level'], level];
+  // The layers of `--indoor`, drawn above the buildings for one floor at a time. Every building has
+  // its own floor in `floors` (by `building` id); what is in no building shares the floor `outside`.
+  const onFloor = (floors, outside) => ['==', ['get', 'level'],
+    ['case', ['has', 'building'],
+      floors.size ? ['match', ['get', 'building'], ...[...floors].flat(), 0] : 0, outside]];
   const indoorLayers = [
     { id: 'indoor-areas', type: 'fill', source: 'sb', 'source-layer': 'indoor_areas',
       paint: { 'fill-color': ['match', ['get', 'kind'], 'level', '#f7f4ef', 'corridor', '#ffffff',
@@ -76,43 +79,75 @@
         paint: { 'text-color': '#4a3b2c', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })),
   ];
 
-  /** Offers the floors of the interiors in view, and shows one of them (the ground floor first). */
+  /**
+   * Offers the floors of one building, and shows the one picked (the ground floor first). That is
+   * the building last clicked, or the one in the middle of the map once it moves. Without a
+   * building there, the floors are those of the interiors in view that are in none.
+   */
   function floorPicker(map) {
     const box = document.getElementById('floors');
-    let current = 0;
+    const [title, buttons] = box.children;
+    const floors = new Map();
+    let outside = 0;
+    let building = null; // properties of the feature in `indoor_buildings`
     let shown = '';
+
     const show = (level) => {
-      current = level;
-      for (const { id } of indoorLayers) map.setFilter(id, onFloor(level));
-      for (const b of box.children) b.setAttribute('aria-pressed', b.value === String(level));
+      if (building) floors.set(building.building, level); else outside = level;
+      for (const { id } of indoorLayers) map.setFilter(id, onFloor(floors, outside));
+      for (const b of buttons.children) b.setAttribute('aria-pressed', b.value === String(level));
     };
-    const update = () => {
+    const outsideLevels = () => {
       const levels = new Set();
-      if (map.getZoom() >= 15) {
-        const view = map.getBounds();
-        for (const layer of ['indoor_areas', 'indoor_lines', 'indoor_points']) {
-          for (const f of map.querySourceFeatures('sb', { sourceLayer: layer })) {
-            const inView = f.geometry.coordinates.flat(Infinity)
-              .some((lon, i, c) => i % 2 === 0 && view.contains([lon, c[i + 1]]));
-            if (inView) levels.add(f.properties.level);
-          }
+      const view = map.getBounds();
+      for (const sourceLayer of ['indoor_areas', 'indoor_lines', 'indoor_points']) {
+        const found = map.querySourceFeatures('sb', { sourceLayer, filter: ['!', ['has', 'building']] });
+        for (const f of found) {
+          const inView = f.geometry.coordinates.flat(Infinity)
+            .some((lon, i, c) => i % 2 === 0 && view.contains([lon, c[i + 1]]));
+          if (inView) levels.add(f.properties.level);
         }
       }
-      box.hidden = levels.size === 0;
+      if (levels.size) levels.add(outside); // stay on the chosen floor while panning
+      return [...levels];
+    };
+    const update = () => {
+      const levels = map.getZoom() < 15 ? []
+        : building ? building.levels.split(';').map(Number) : outsideLevels();
+      box.hidden = levels.length === 0;
       if (box.hidden) return;
-      levels.add(current); // stay on the chosen floor while panning
-      const sorted = [...levels].sort((a, b) => b - a);
-      if (sorted.join() === shown) return;
-      shown = sorted.join();
-      box.replaceChildren(...sorted.map((level) => {
+      levels.sort((a, b) => b - a);
+      const key = `${building?.building} ${levels}`;
+      if (key === shown) return;
+      shown = key;
+      title.textContent = building ? building.name ?? 'Building' : 'Outside';
+      buttons.replaceChildren(...levels.map((level) => {
         const b = document.createElement('button');
         b.value = b.textContent = level;
         b.onclick = () => show(level);
         return b;
       }));
-      show(current);
+      map.setFilter('indoor-building', ['==', ['get', 'building'], building?.building ?? -1]);
+      // A building without a floor 0 starts on the closest one.
+      const ground = levels.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+      show(building ? floors.get(building.building) ?? ground : outside);
     };
-    map.on('idle', update);
+    const at = (point) => map.queryRenderedFeatures(point, { layers: ['indoor-buildings'] })[0]?.properties;
+    let moved = true;
+    map.on('move', () => { moved = true; });
+    map.on('click', (e) => {
+      const clicked = at(e.point);
+      if (!clicked) return;
+      building = clicked;
+      moved = false;
+      update();
+    });
+    // Idle: the tiles of the new view are there.
+    map.on('idle', () => {
+      if (moved) building = at(map.project(map.getCenter())) ?? null;
+      moved = false;
+      update();
+    });
   }
 
   function style(source, encoding, indoor) {
@@ -156,7 +191,16 @@
           paint: { 'line-color': lineColor, 'line-width': lineWidth() } },
         { id: 'ferries', type: 'line', source: 'sb', 'source-layer': 'ferries',
           paint: { 'line-color': '#6a8fd6', 'line-width': 1, 'line-dasharray': [4, 3] } },
-        ...(indoor ? indoorLayers.map((l) => ({ ...l, filter: onFloor(0) })) : []),
+        ...(indoor ? [
+          // Invisible, to find the building under a point.
+          { id: 'indoor-buildings', type: 'fill', source: 'sb', 'source-layer': 'indoor_buildings',
+            paint: { 'fill-opacity': 0 } },
+          ...indoorLayers.map((l) => ({ ...l, filter: onFloor(new Map(), 0) })),
+          // The outline of the building whose floors are offered.
+          { id: 'indoor-building', type: 'line', source: 'sb', 'source-layer': 'indoor_buildings',
+            filter: ['==', ['get', 'building'], -1],
+            paint: { 'line-color': '#2b5d8a', 'line-width': 2 } },
+        ] : []),
         { id: 'aerialways', type: 'line', source: 'sb', 'source-layer': 'aerialways',
           paint: { 'line-color': '#555', 'line-width': 1 } },
         { id: 'boundaries', type: 'line', source: 'sb', 'source-layer': 'boundaries',

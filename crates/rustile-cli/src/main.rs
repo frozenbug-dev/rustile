@@ -1,6 +1,7 @@
 //! `rustile`: an MLT-first vector tile generator.
 
 mod diff;
+mod indoor;
 mod inspect;
 mod land_cover;
 mod merge;
