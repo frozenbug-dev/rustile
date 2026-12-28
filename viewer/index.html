@@ -12,7 +12,8 @@
       position: absolute; top: 10px; left: 10px; z-index: 1; padding: 8px 10px;
       background: #fffe; border-radius: 6px; box-shadow: 0 1px 4px #0003;
     }
-    #panel select { font: inherit; }
+    #panel label { display: grid; grid-template-columns: 66px 1fr; align-items: center; margin-bottom: 4px; }
+    #panel select { font: inherit; min-width: 0; max-width: min(200px, 100vw - 160px); }
     #info, #zoom { margin-top: 4px; color: #555; }
     #zoom { font-variant-numeric: tabular-nums; }
     #floors {
@@ -29,7 +30,9 @@
 </head>
 <body>
 <div id="panel">
-  <label>Source <select id="source"></select></label>
+  <label>Basemap <select id="source"></select></label>
+  <label>Streets <select id="streets"></select></label>
+  <label>Indoor <select id="indoor"></select></label>
   <div id="info"></div>
   <div id="zoom"></div>
 </div>
@@ -37,6 +40,8 @@
 <div id="map"></div>
 <script type="module">
   import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.mjs';
+
+  import { classify, selection, configureStyle } from './sources.js';
 
   // Martin (compose.yaml) serves every archive in data/out/ as a source named after the file.
   const MARTIN = `${location.protocol}//${location.hostname}:3000`;
@@ -84,7 +89,7 @@
    * the building last clicked, or the one in the middle of the map once it moves. Without a
    * building there, the floors are those of the interiors in view that are in none.
    */
-  function floorPicker(map) {
+  function floorPicker(map, source) {
     const box = document.getElementById('floors');
     const [title, buttons] = box.children;
     const floors = new Map();
@@ -101,7 +106,7 @@
       const levels = new Set();
       const view = map.getBounds();
       for (const sourceLayer of ['indoor_areas', 'indoor_lines', 'indoor_points']) {
-        const found = map.querySourceFeatures('sb', { sourceLayer, filter: ['!', ['has', 'building']] });
+        const found = map.querySourceFeatures(source, { sourceLayer, filter: ['!', ['has', 'building']] });
         for (const f of found) {
           const inView = f.geometry.coordinates.flat(Infinity)
             .some((lon, i, c) => i % 2 === 0 && view.contains([lon, c[i + 1]]));
@@ -154,10 +159,10 @@
     'intermediate', '#d8433b', 'advanced', '#2a3342', ['expert', 'freeride', 'extreme'], '#e07b1a',
     '#7d5bc4'];
 
-  function style(source, encoding, indoor) {
+  function style() {
     return {
       version: 8,
-      sources: { sb: { type: 'vector', url: `${MARTIN}/${source}`, encoding } },
+      sources: {},
       glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
       layers: [
         { id: 'bg', type: 'background', paint: { 'background-color': '#f2efe9' } },
@@ -202,16 +207,6 @@
           paint: { 'line-color': lineColor, 'line-width': lineWidth() } },
         { id: 'ferries', type: 'line', source: 'sb', 'source-layer': 'ferries',
           paint: { 'line-color': '#6a8fd6', 'line-width': 1, 'line-dasharray': [4, 3] } },
-        ...(indoor ? [
-          // Invisible, to find the building under a point.
-          { id: 'indoor-buildings', type: 'fill', source: 'sb', 'source-layer': 'indoor_buildings',
-            paint: { 'fill-opacity': 0 } },
-          ...indoorLayers.map((l) => ({ ...l, filter: onFloor(new Map(), 0) })),
-          // The outline of the building whose floors are offered.
-          { id: 'indoor-building', type: 'line', source: 'sb', 'source-layer': 'indoor_buildings',
-            filter: ['==', ['get', 'building'], -1],
-            paint: { 'line-color': '#2b5d8a', 'line-width': 2 } },
-        ] : []),
         { id: 'pistes', type: 'line', source: 'sb', 'source-layer': 'piste_lines',
           paint: { 'line-color': pisteColor, 'line-width': 2 } },
         { id: 'aerialways', type: 'line', source: 'sb', 'source-layer': 'aerialways',
@@ -224,6 +219,14 @@
         { id: 'pois', type: 'circle', source: 'sb', 'source-layer': 'pois',
           paint: { 'circle-radius': 3, 'circle-color': '#734a08', 'circle-stroke-color': '#fff',
                    'circle-stroke-width': 1 } },
+        // Hit area for the floor picker, also used to cover basemap POIs in split builds.
+        { id: 'indoor-buildings', type: 'fill', source: 'sb', 'source-layer': 'indoor_buildings',
+          paint: { 'fill-opacity': 0 } },
+        ...indoorLayers.map((l) => ({ ...l, filter: onFloor(new Map(), 0) })),
+        // The outline of the building whose floors are offered.
+        { id: 'indoor-building', type: 'line', source: 'sb', 'source-layer': 'indoor_buildings',
+          filter: ['==', ['get', 'building'], -1],
+          paint: { 'line-color': '#2b5d8a', 'line-width': 2 } },
         { id: 'places', type: 'circle', source: 'sb', 'source-layer': 'place_labels',
           paint: { 'circle-radius': 2, 'circle-color': '#333' } },
         { id: 'street-labels', type: 'symbol', source: 'sb', 'source-layer': 'street_labels',
@@ -261,16 +264,49 @@
     };
   }
 
-  const select = document.getElementById('source');
   const info = document.getElementById('info');
   let map;
 
-  async function load(id, entry) {
-    const encoding = entry.content_type === 'application/vnd.maplibre-tile' ? 'mlt' : 'mvt';
-    info.textContent = `${encoding.toUpperCase()} · ${entry.content_type}`;
-    const tj = await (await fetch(`${MARTIN}/${id}`)).json();
-    const indoor = tj.vector_layers?.some((l) => l.id === 'indoor_areas') ?? false;
-    const s = style(id, encoding, indoor);
+  async function json(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw Error(`${url}: ${response.statusText}`);
+    return response.json();
+  }
+
+  async function load() {
+    const catalog = (await json(`${MARTIN}/catalog`)).tiles;
+    const archives = (await Promise.all(Object.entries(catalog).map(async ([id, entry]) => {
+      try {
+        return classify(id, entry, await json(`${MARTIN}/${encodeURIComponent(id)}`));
+      } catch (error) {
+        console.warn(error);
+      }
+    }))).filter(Boolean);
+    const selected = selection(archives, params);
+    const { base, indoor, streets } = selected;
+    const tj = base.metadata;
+    for (const kind of ['base', 'streets', 'indoor']) {
+      const key = kind === 'base' ? 'source' : kind;
+      const select = document.getElementById(key);
+      if (kind !== 'base') select.add(new Option('Off', ''));
+      for (const a of archives.filter(a => a[kind])) select.add(new Option(a.id, a.id));
+      select.value = selected[kind]?.id ?? '';
+      select.disabled = select.options.length < 2;
+      select.onchange = () => {
+        if (kind === 'base') {
+          params.delete('streets');
+          params.delete('indoor');
+        } else {
+          params.set('source', base.id);
+        }
+        params.set(key, select.value);
+        location.search = params.toString();
+      };
+    }
+    const streetStyle = streets && await json('./streets.json');
+    const s = configureStyle(style(), selected, streetStyle, MARTIN);
+    info.textContent = Object.entries(s.sources).map(([name, src]) =>
+      `${name === 'sb' ? 'Base' : name} ${src.encoding.toUpperCase()}`).join(' · ');
     map = new maplibregl.Map({
       container: 'map', style: s, hash: true,
       // MSAA: smooths the edges of the z15 street polygons and thin lane markings.
@@ -280,11 +316,11 @@
     window.viewerMap = map; // for scripts (bench/screenshots/shoot.sh) that wait for the tiles
     map.addControl(new maplibregl.NavigationControl());
     map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
-    if (indoor) floorPicker(map);
+    if (indoor) floorPicker(map, indoor === base ? 'sb' : 'indoor');
     const zoom = document.getElementById('zoom');
     const showZoom = () => {
       const z = map.getZoom();
-      zoom.textContent = `Zoom ${z.toFixed(2)} · tiles z${Math.min(tj.maxzoom ?? 14, Math.floor(z))}`;
+      zoom.textContent = `Zoom ${z.toFixed(2)} · base z${Math.min(tj.maxzoom ?? 14, Math.floor(z))}`;
     };
     map.on('zoom', showZoom);
     showZoom();
@@ -295,15 +331,7 @@
     });
   }
 
-  (async () => {
-    const catalog = (await (await fetch(`${MARTIN}/catalog`)).json()).tiles;
-    for (const id of Object.keys(catalog)) select.add(new Option(id, id));
-    const initial = params.get('source') ?? Object.keys(catalog)[0];
-    select.value = initial;
-    // Full reload: swapping the style in place can keep tiles of the previous source.
-    select.onchange = () => { location.search = `?source=${encodeURIComponent(select.value)}`; };
-    await load(initial, catalog[initial]);
-  })();
+  load().catch(error => { info.textContent = error.message; });
 </script>
 </body>
 </html>

@@ -86,6 +86,59 @@ fn road_and_residential_minimum_zooms() {
 }
 
 #[test]
+fn construction_is_distinct_from_open_and_proposed_roads() {
+    for (future, zoom) in [
+        (Some("motorway_link"), 9),
+        (Some("primary"), 9),
+        (Some("secondary"), 12),
+        (Some("residential"), 13),
+        (None, 13),
+    ] {
+        let mut tags = vec![("highway", "construction")];
+        if let Some(kind) = future {
+            tags.push(("construction", kind));
+        }
+        let fs = run(ElementKind::Way, false, &tags);
+        let road = &fs[0];
+        assert_eq!((road.layer, road.min_zoom), (streets::ID, zoom));
+        let attributes = attrs(road, zoom);
+        assert!(attributes.contains(&(streets::KIND, Value::from("construction"))));
+        assert_eq!(
+            attributes
+                .into_iter()
+                .find(|(col, _)| *col == streets::CONSTRUCTION)
+                .map(|(_, v)| v),
+            future.map(Value::from)
+        );
+        assert!(
+            attrs(road, 14)
+                .contains(&(streets::LINK, Value::Bool(future == Some("motorway_link"))))
+        );
+    }
+    for tags in [
+        [("highway", "proposed"), ("proposed", "primary")],
+        [("highway", "construction"), ("area", "yes")],
+    ] {
+        assert!(
+            run(ElementKind::Way, true, &tags)
+                .iter()
+                .all(|f| f.layer != streets::ID)
+        );
+    }
+    let open = run(
+        ElementKind::Way,
+        false,
+        &[("highway", "primary"), ("construction", "minor")],
+    );
+    assert!(attrs(&open[0], 14).contains(&(streets::KIND, Value::from("primary"))));
+    assert!(
+        !attrs(&open[0], 14)
+            .iter()
+            .any(|(col, _)| *col == streets::CONSTRUCTION)
+    );
+}
+
+#[test]
 fn motorway_link_is_street_with_link() {
     let fs = run(
         ElementKind::Way,
@@ -691,6 +744,24 @@ fn indoor_buildings_carry_their_id_and_floors() {
             (indoor_buildings::LEVELS, Value::from("-1;0;0.5")),
         ]
     );
+}
+
+#[test]
+fn standalone_skips_basemap_pois_even_when_they_have_a_floor() {
+    let tags = [("shop", "books"), ("name", "B"), ("level", "2")];
+    let shop = SourceFeature::new(ElementKind::Node, 1, &tags, false);
+    for indoor in [false, true] {
+        let profile = Shortbread {
+            indoor,
+            standalone: true,
+            ..Shortbread::default()
+        };
+        let mut out = FeatureCollector::new(15);
+        profile.process(&shop, &mut out);
+        let layers: Vec<_> = out.drain().map(|f| f.layer).collect();
+        assert_eq!(layers.contains(&indoor_points::ID), indoor);
+        assert!(layers.iter().all(|&id| id >= indoor_areas::ID));
+    }
 }
 
 #[test]

@@ -234,6 +234,15 @@ mod tests {
     }
 
     #[test]
+    fn standalone_archives_open_at_their_only_zoom() {
+        let mut archive = info(true);
+        assert_eq!(archive.center_zoom(), 12);
+        archive.min_zoom = 15;
+        archive.max_zoom = 15;
+        assert_eq!(archive.center_zoom(), 15);
+    }
+
+    #[test]
     fn writes_and_deduplicates() {
         let path = dir("dedup").join("t.mbtiles");
         let mut sink = MbTilesSink::create(&path, &info(true)).unwrap();

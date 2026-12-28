@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use pipeline::Layers;
 use rustile_mlt::{MltTarget, TileFormat};
 use rustile_shortbread::{Importance, Shortbread};
 use rustile_sort::Backend;
@@ -55,6 +56,10 @@ enum Command {
     clippy::struct_excessive_bools,
     reason = "independent command line switches"
 )]
+#[command(group = clap::ArgGroup::new("standalone").conflicts_with_all([
+    "streets", "indoor", "water_polygons", "simplified_water_polygons",
+    "natural_earth", "land_cover", "timezones", "importance",
+]))]
 struct BuildArgs {
     /// Input OSM PBF file.
     #[arg(long)]
@@ -71,9 +76,10 @@ struct BuildArgs {
     /// Allow MLT shared string dictionaries (needs `MapLibre GL JS` 6; no smaller on Shortbread).
     #[arg(long)]
     mlt_shared_dict: bool,
-    #[arg(long, default_value_t = 0)]
-    min_zoom: u8,
-    /// Highest zoom (14 by default, 15 with --streets or --indoor).
+    /// Lowest zoom (0 by default, 15 for standalone layers).
+    #[arg(long)]
+    min_zoom: Option<u8>,
+    /// Highest zoom (14 by default, 15 for street or indoor builds).
     #[arg(long)]
     max_zoom: Option<u8>,
     /// Add detailed street polygons, paths and lane markings at zoom 15.
@@ -83,6 +89,12 @@ struct BuildArgs {
     /// paths, doors and shops.
     #[arg(long)]
     indoor: bool,
+    /// Write only the eleven detailed street layers at zoom 15.
+    #[arg(long, group = "standalone")]
+    streets_only: bool,
+    /// Write only the five indoor layers at zoom 15.
+    #[arg(long, group = "standalone")]
+    indoor_only: bool,
     /// osmdata `water-polygons-split-3857` (directory or .shp): the ocean at z10+.
     #[arg(long)]
     water_polygons: Option<PathBuf>,
@@ -256,6 +268,8 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         max_zoom,
         streets,
         indoor,
+        streets_only,
+        indoor_only,
         water_polygons,
         simplified_water_polygons,
         bounds,
@@ -270,6 +284,20 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         importance,
         no_merge,
     } = args;
+    let layers = if streets_only {
+        Layers::StreetsOnly
+    } else if indoor_only {
+        Layers::IndoorOnly
+    } else {
+        Layers::Basemap { streets, indoor }
+    };
+    let default_max_zoom = if layers.streets() {
+        streets::ZOOM
+    } else if layers.indoor() {
+        rustile_shortbread::INDOOR_ZOOM
+    } else {
+        14
+    };
     progress::set_interval(progress);
     let sort_budget = sort_budget.map_or_else(
         || {
@@ -286,16 +314,13 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
         output,
         format: tile_format(format, mlt_target),
         mlt_shared_dict,
-        min_zoom,
-        max_zoom: max_zoom.unwrap_or(if streets {
-            streets::ZOOM
-        } else if indoor {
-            rustile_shortbread::INDOOR_ZOOM
+        layers,
+        min_zoom: min_zoom.unwrap_or(if layers.standalone() {
+            default_max_zoom
         } else {
-            14
+            0
         }),
-        streets,
-        indoor,
+        max_zoom: max_zoom.unwrap_or(default_max_zoom),
         water_polygons,
         simplified_water_polygons,
         bounds,
@@ -325,7 +350,8 @@ fn build(args: BuildArgs) -> anyhow::Result<()> {
     let profile = Shortbread {
         natural_earth: config.natural_earth.is_some(),
         importance: importance.transpose()?,
-        indoor: config.indoor,
+        indoor: layers.indoor(),
+        standalone: layers.standalone(),
     };
     if no_merge {
         pipeline::build(&pipeline::NoMerge(profile), &config)
@@ -363,6 +389,33 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::default_sort_budget;
+
+    #[test]
+    fn standalone_flags_select_one_extension_without_basemap_inputs() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| {
+            super::Cli::try_parse_from(
+                [
+                    "rustile",
+                    "build",
+                    "--osm",
+                    "map.osm.pbf",
+                    "-o",
+                    "map.pmtiles",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        assert!(parse(&["--streets", "--indoor"]).is_ok());
+        for flag in ["--streets-only", "--indoor-only"] {
+            assert!(parse(&[flag]).is_ok());
+            for other in ["--streets", "--indoor", "--streets-only", "--indoor-only"] {
+                assert!(parse(&[flag, other]).is_err());
+            }
+            assert!(parse(&[flag, "--land-cover", "cover.pmtiles"]).is_err());
+        }
+    }
 
     #[test]
     fn sort_budget_follows_input_within_memory() {

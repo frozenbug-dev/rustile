@@ -19,7 +19,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
    - With `--land-cover`, a `land_cover` layer adds satellite land cover at z0–10.
    - With `--timezones`, a `timezones` layer adds one polygon per IANA time zone, for looking up the time zone of a place.
    - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
-   - With `--indoor`, four more layers at z15 hold the interiors of buildings, floor by floor: rooms, walls, indoor paths, doors and shops.
+   - With `--indoor`, five more layers at z15 hold the interiors of buildings, floor by floor: rooms, walls, indoor paths, doors and shops.
 
 ## Compared to Planetiler
 
@@ -28,7 +28,7 @@ Planetiler is the mature, planet-proven tool this project learns from. rustile i
 | | rustile | Planetiler |
 |---|---|---|
 | Language, runtime | Rust, one static binary | Java, JVM |
-| Schemas | Shortbread v1.0 (plus 4 extra layers, 11 street layers with `--streets` and 4 indoor layers with `--indoor`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
+| Schemas | Shortbread v1.0 (plus 4 extra layers, 11 street layers with `--streets` and 5 indoor layers with `--indoor`) | OpenMapTiles, Shortbread and others via YAML or Java profiles |
 | Custom profiles | A Rust trait, compiled in | YAML or Java, no recompile for YAML |
 | Tile formats | MLT (default), MVT | MVT (default), MLT (from 0.10+) |
 | Archives | PMTiles, MBTiles | PMTiles, MBTiles, files, and more |
@@ -203,11 +203,27 @@ rustile build --osm <PBF> -o <ARCHIVE> [options]
 | `--format <mlt\|mvt>` | `mlt` | Tile format. MLT is stored as is (it compresses internally); MVT is gzipped. |
 | `--mlt-target <TARGET>` | `web` | What the MLT encoding is tuned for: `web` (MapLibre GL JS), `native` (MapLibre Native, tessellated polygons), `min-size` (fewest raw bytes), `diffable` (small binary diffs between builds), `fast` (quickest encoding). Each is an [`mlt-core` encoder profile](https://docs.rs/mlt-core/0.26.0/mlt_core/encoder/enum.Profile.html), where the codecs each one uses are listed. Ignored for MVT. |
 | `--mlt-shared-dict` | off | Allow MLT shared string dictionaries. Needs MapLibre GL JS 6; no smaller on Shortbread. |
-| `--min-zoom <Z>` | `0` | Lowest zoom to write. |
-| `--max-zoom <Z>` | `14`, or `15` with `--streets` or `--indoor` | Highest zoom to write. |
+| `--min-zoom <Z>` | `0`, or `15` for standalone layers | Lowest zoom to write. |
+| `--max-zoom <Z>` | `14`, or `15` for street or indoor builds | Highest zoom to write. |
 | `--streets` | off | Add detailed street geometry to the Shortbread tiles at z15. Requires a maximum zoom of 15. |
 | `--indoor` | off | Add the [indoor layers](#indoor-layers---indoor) to the Shortbread tiles at z15. Requires a maximum zoom of 15, which about doubles the archive (Romania: 334 to 655 MiB); the indoor layers themselves add 0.3 MiB. |
+| `--streets-only` | off | Write only the eleven detailed street layers at z15. |
+| `--indoor-only` | off | Write only the five indoor layers at z15, including building outlines. |
 | `--no-merge` | off | Do not merge features at low zooms. Use it to compare feature counts with tools that do not merge. |
+
+**Separate archives**
+
+To rebuild and serve each set of layers independently, use the same OSM extract for three builds. See the [server rebuild guide](docs/server-rebuild.md) for deployment and construction road styling.
+
+```sh
+rustile build --osm data/in/romania.osm.pbf -o data/out/romania.pmtiles
+rustile build --osm data/in/romania.osm.pbf --streets-only -o data/out/romania-streets-only.pmtiles
+rustile build --osm data/in/romania.osm.pbf --indoor-only -o data/out/romania-indoor-only.pmtiles
+```
+
+Both standalone modes skip basemap generation and write only z15. They support MLT and MVT in either archive format. Use one standalone flag per build and pass any additional data sources to the basemap build.
+
+In MapLibre, add each archive as a separate vector source. The basemap defaults to z0–14 and overzooms above z14. Point the [street layers](#street-layers---streets) and [indoor layers](#indoor-layers---indoor) at their respective sources. Keep road names (`street_labels`) on the basemap. A separate basemap lacks the `pois.level` attribute added by `--indoor`, so styles that show indoor shops may also show their basemap POIs.
 
 **Detailed streets**
 
@@ -217,7 +233,7 @@ rustile build --osm data/in/romania.osm.pbf --streets -o data/out/streets.mbtile
 
 The same archive contains the usual Shortbread layers and eleven additional layers at zoom 15, described under [Street layers](#street-layers---streets). The extension supports MLT and MVT in either archive format. Add `--min-zoom 15` to build just the detailed zoom.
 
-The [Martin style](viewer/streets.json) draws only the extra layers, from a source named `streets`. [viewer/colorful-streets.json](viewer/colorful-streets.json) is a complete map: [VersaTiles colorful](https://github.com/versatiles-org/versatiles-style) for the Shortbread layers, with the detailed streets taking over from z16 (rebuild it with [viewer/colorful-streets.py](viewer/colorful-streets.py) after changing `streets.json`). Its fonts and icons load from tiles.versatiles.org. To render the example above from the repository root, run the following command and open [Basarab in Bucharest](http://127.0.0.1:3000/style/streets/static/26.06914,44.45043,18.05/800x550.png).
+The [Martin style](viewer/streets.json) draws the extra layers and street names from a combined source named `streets`. [viewer/colorful-streets.json](viewer/colorful-streets.json) is a complete map: [VersaTiles colorful](https://github.com/versatiles-org/versatiles-style) for the Shortbread layers, with the detailed streets taking over from z16 (rebuild it with [viewer/colorful-streets.py](viewer/colorful-streets.py) after changing `streets.json`). Its fonts and icons load from tiles.versatiles.org. To render the example above from the repository root, run the following command and open [Basarab in Bucharest](http://127.0.0.1:3000/style/streets/static/26.06914,44.45043,18.05/800x550.png).
 
 ```sh
 docker run --rm -p 127.0.0.1:3000:3000 -v "$PWD/data/out:/data:ro" -v "$PWD/viewer:/styles:ro" \
@@ -271,6 +287,8 @@ Build with `--no-merge` when the reference does not merge features (Planetiler's
 The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
 Roads appear earlier than in Shortbread. Motorways start at z4, trunk roads at z5, primary roads at z6, secondary roads at z7 and tertiary roads at z8. Residential areas start at z8, residential and unclassified roads at z11, and living streets at z12. Road labels keep their usual zooms. Custom styles need to allow these lower zooms to show the extra detail.
+
+The `streets` layer includes OSM ways tagged `highway=construction` as `kind=construction`. The optional `construction` column carries the intended road class, including any `_link` suffix. Motorway, trunk and primary works start at z9, secondary and tertiary at z12, and other or unspecified classes at z13. The viewer draws orange dashes even at lane-level zooms. These ways have no detailed lanes. Proposed roads are omitted, and open roads with a `construction` tag keep their normal style. Rebuild the basemap to pick up this change.
 
 Beyond the Shortbread values, `pois` also carries `leisure` = `park`, `garden` (named ones), `nature_reserve`, `playground` and `dog_park`, and `tourism` = `museum`, `gallery`, `aquarium` and `attraction`. Named national parks and protected areas (`protect_class` 1 to 5) are `nature_reserve` too. Named parks and reserves start once they are about 64 px wide, from z8 at the earliest.
 
@@ -393,7 +411,9 @@ mise run build:romania       # Romania as MLT PMTiles in data/out/
 mise run serve               # Martin on :3000 and the viewer on :8080
 ```
 
-`mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick an archive from the list, or open `http://localhost:8080/?source=romania`.
+`mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick a basemap from the list, or open [Romania](http://localhost:8080/?source=romania). The viewer automatically loads matching standalone archives named `romania-streets-only` and `romania-indoor-only`. Combined archives still work. Use the Streets and Indoor menus to choose different sources or turn either off. Changing the basemap resets both menus to their defaults.
+
+To share a specific combination, use [a URL with all three source names](http://localhost:8080/?source=romania&streets=romania-streets-only&indoor=romania-indoor-only#18/44.45043/26.06914). An empty parameter such as `&indoor=` turns that overlay off. Detailed streets replace road lines at z16. Labels stay on the basemap. The floor picker works from z15. At z16 and above, the viewer covers basemap POI dots inside buildings with mapped interiors so only points for the selected floor show there.
 
 | Task | What it does |
 |---|---|

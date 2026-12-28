@@ -121,6 +121,7 @@ layer!(streets, 15, "streets", [
     SERVICE = "service": Str,
     BICYCLE = "bicycle": Str,
     HORSE = "horse": Str,
+    CONSTRUCTION = "construction": Str,
 ]);
 layer!(street_labels, 16, "street_labels", [
     KIND = "kind": Str,
@@ -285,6 +286,9 @@ const INDOOR_EXTENT: u32 = 2 * rustile_core::EXTENT;
 /// How many layers at the end of [`LAYERS`] are only there with [`Shortbread::indoor`].
 const INDOOR_LAYERS: usize = 5;
 
+/// The layer IDs below this count belong to the basemap.
+pub const BASE_LAYERS: usize = LAYERS.len() - INDOOR_LAYERS;
+
 /// The highest zoom of `land_cover`: from the next one, OSM fills all but the smallest `land`
 /// kinds.
 pub const LAND_COVER_MAX_ZOOM: u8 = 10;
@@ -349,6 +353,8 @@ pub struct Shortbread {
     /// `indoor_points`, `indoor_labels` and `indoor_buildings`, and `level` in `pois`. The
     /// profile leaves out `building` and `indoor_buildings`, which take more than one element.
     pub indoor: bool,
+    /// Skip the basemap in standalone builds. Street geometry comes from the CLI street stage.
+    pub standalone: bool,
 }
 
 impl Shortbread {
@@ -371,7 +377,7 @@ impl Profile for Shortbread {
         if self.indoor {
             LAYERS
         } else {
-            &LAYERS[..LAYERS.len() - INDOOR_LAYERS]
+            &LAYERS[..BASE_LAYERS]
         }
     }
 
@@ -424,6 +430,9 @@ impl Profile for Shortbread {
     }
 
     fn process(&self, f: &SourceFeature<'_>, out: &mut FeatureCollector) {
+        if self.standalone && (!self.indoor || f.source != "osm") {
+            return;
+        }
         if natural_earth::process(f, out) {
             return;
         }
@@ -451,15 +460,18 @@ impl Profile for Shortbread {
         let is_area = f.closed && !f.is("area", "no");
         let is_boundary_relation = f.kind == ElementKind::Relation && f.is("type", "boundary");
 
+        if self.indoor && !is_boundary_relation {
+            indoor::indoor(f, is_area, out);
+        }
+        if self.standalone {
+            return;
+        }
         if is_boundary_relation {
             areas::boundary_labels(f, out, self.world_from());
             if tables::is_reserve(|k| f.tag(k)) {
                 points::pois(f, out, self.importance.as_ref(), false);
             }
             return;
-        }
-        if self.indoor {
-            indoor::indoor(f, is_area, out);
         }
         sports::pistes(f, is_area, out);
         sports::golf(f, is_area, out);

@@ -36,7 +36,7 @@ pub struct ArchiveInfo<'a> {
 impl ArchiveInfo<'_> {
     /// The zoom to open the map at.
     fn center_zoom(&self) -> u8 {
-        self.max_zoom.min(12)
+        12.clamp(self.min_zoom, self.max_zoom)
     }
 
     /// The `format` metadata value.
