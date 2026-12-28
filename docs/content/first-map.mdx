@@ -1,0 +1,167 @@
+---
+title: Build your first map
+description: Turn an OpenStreetMap extract into vector tiles and explore them in MapLibre.
+---
+
+import { Step, Steps } from "fumadocs-ui/components/steps"
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+In this tutorial, you’ll build a map of Monaco from OpenStreetMap data and explore it in your browser. Then you’ll use the same steps to map a region of your choice.
+
+Run the commands from the folder where you created `data/in` and `data/out` during [setup](/setup).
+
+<Steps>
+<Step>
+
+## Download the Monaco extract
+
+Download a small OpenStreetMap extract from Geofabrik.
+
+```sh
+curl -fL https://download.geofabrik.de/europe/monaco-latest.osm.pbf \
+  -o data/in/monaco.osm.pbf
+```
+
+</Step>
+<Step>
+
+## Build the tile archive
+
+Both methods write a basemap to `data/out/monaco.pmtiles`. By default, rustile generates zoom levels 0–14 and stores [MLT tiles in a PMTiles archive](/formats).
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf -o data/out/monaco.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf -o out/monaco.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+The basemap includes roads, buildings, inland water and settlements where they appear in the extract. To add ocean polygons and low-zoom world features, use [external data](/external-data).
+
+</Step>
+<Step>
+
+## View the map
+
+If you cloned the repository during [setup](/setup), run this command from its root to start Martin and the bundled viewer. Otherwise, you can skip to [Use your own data](#use-your-own-data).
+
+```sh
+docker compose up -d
+```
+
+Open [Monaco in the viewer](http://localhost:8080/?source=monaco#15/43.737/7.421). Zoom in to see streets and buildings. The sea is empty in this build because it uses only the OpenStreetMap extract.
+
+</Step>
+<Step>
+
+## Find a feature
+
+Click a road and check the browser console for its layer and properties. A single tile can contain dozens of layers. For example, a road has separate geometry for its centerline, name and individual lanes.
+
+| I want to draw | Start here |
+| --- | --- |
+| Roads and names | [Transport](/layers/transport) |
+| Sidewalks, arrows and crossings | [Detailed streets](/layers/streets) |
+| Rooms on a selected floor | [Indoor maps](/layers/indoor) |
+| Any other feature | [All 52 layers](/layers) |
+
+</Step>
+<Step>
+
+## Use your own data
+
+Download a regional `.osm.pbf` from [Geofabrik](https://download.geofabrik.de/). Save it as `data/in/region.osm.pbf`, then build and check your archive.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/region.osm.pbf -o data/out/region.pmtiles
+rustile inspect data/out/region.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/region.osm.pbf -o out/region.pmtiles
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest inspect out/region.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+If you’re running the viewer, select `region`. To integrate the tiles into another application, follow [Serve and style a map](/maplibre).
+
+</Step>
+</Steps>
+
+## Choose a zoom range
+
+Use `--min-zoom` and `--max-zoom` to limit the levels rustile generates. For a city map that only appears when you zoom in, try `--min-zoom 12 --max-zoom 14`. The [formats guide](/formats#build-an-mvt-archive) shows the full command.
+
+The maximum supported zoom is 15. Clients can zoom closer by enlarging the last available tiles. See [separate archives](/formats#three-independent-files) for lane and floor details.
+
+## Adjust build settings
+
+Use a fast local disk for temporary files. Leave room for the archive, the input and sorted runs. Create a scratch directory with `mkdir -p data/tmp` before running this example.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf \
+  --tmp-dir data/tmp --sort-budget 512 --progress 15 -o data/out/monaco.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf \
+  --tmp-dir tmp --sort-budget 512 --progress 15 -o out/monaco.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+- `--sort-budget` sets the spill sort budget in MiB. Other allocations, including the node store, also consume memory.
+- `--nodes auto` selects sorted nodes for extracts and packed nodes above 10 GB. Packed nodes require IDs in sorted order.
+- `--bounds west,south,east,north` overrides the input bounds. Use decimal degrees. For an efficient regional build, start with a regional PBF.
+- `--progress` sets the logging interval in seconds. Zero disables periodic updates.
+
+For global coverage, see [Build the planet](/planet) for disk space, memory and recovery instructions.
+
+For encoder targets, alternative stores and comparison options, see the built-in help.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --help
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --help
+```
+
+</Tab>
+</RuntimeTabs>

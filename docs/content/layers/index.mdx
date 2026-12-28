@@ -1,0 +1,97 @@
+---
+title: Layer directory
+description: Find the geometry, fields and MapLibre example for each of the 52 vector tile layers.
+---
+
+The basemap has 26 Shortbread layers and 10 extensions. Detailed streets add 11 layers and indoor maps add five. An archive can advertise a layer even when no feature in the current tile matches it.
+
+Each example is a MapLibre style layer. Use it in the `layers` array of [the example map](/maplibre). The source IDs are `base`, `streets` and `indoor`. For a combined archive, change all three to `base`. A zoom such as z12+ means eligible from zoom 12 through the build maximum. At z15 only, zooming closer reuses the same tile.
+
+Property samples are illustrative subsets. Fields can be absent, especially names, translated names and optional tags. JSON strings stay quoted even when they look numeric. The source schema uses integers, floating-point numbers, booleans and strings.
+
+## Land and buildings
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`land`](/layers/land#land) | Polygon | z7+ |
+| [`sites`](/layers/land#sites) | Polygon | z14+ |
+| [`buildings`](/layers/land#buildings) | Polygon | z14+ |
+| [`land_cover`](/layers/land#land_cover) | Polygon | z0–10 |
+
+## Water and coastlines
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`ocean`](/layers/water#ocean) | Polygon | z0+ |
+| [`bathymetry`](/layers/water#bathymetry) | Polygon | z0–8 |
+| [`water_polygons`](/layers/water#water_polygons) | Polygon | z0+ |
+| [`water_polygons_labels`](/layers/water#water_polygons_labels) | Point | z4+ |
+| [`water_lines`](/layers/water#water_lines) | Line | z9+ |
+| [`water_lines_labels`](/layers/water#water_lines_labels) | Line | z12+ |
+| [`dam_lines`](/layers/water#dam_lines) | Line | z12+ |
+| [`dam_polygons`](/layers/water#dam_polygons) | Polygon | z12+ |
+| [`pier_lines`](/layers/water#pier_lines) | Line | z12+ |
+| [`pier_polygons`](/layers/water#pier_polygons) | Polygon | z12+ |
+
+## Places and boundaries
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`boundaries`](/layers/places#boundaries) | Line | z0+ |
+| [`boundary_labels`](/layers/places#boundary_labels) | Point | z2+ |
+| [`place_labels`](/layers/places#place_labels) | Point | z4+ |
+| [`physical_labels`](/layers/places#physical_labels) | Point | z0–14 |
+| [`pois`](/layers/places#pois) | Point | z8+ |
+| [`addresses`](/layers/places#addresses) | Point | z14+ |
+| [`timezones`](/layers/places#timezones) | Polygon | z0+ |
+
+## Transport
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`streets`](/layers/transport#streets) | Line | z4+ |
+| [`street_labels`](/layers/transport#street_labels) | Line | z10+ |
+| [`street_labels_points`](/layers/transport#street_labels_points) | Point | z12+ |
+| [`street_polygons`](/layers/transport#street_polygons) | Polygon | z11+ |
+| [`streets_polygons_labels`](/layers/transport#streets_polygons_labels) | Point | z14+ |
+| [`bridges`](/layers/transport#bridges) | Polygon | z12+ |
+| [`aerialways`](/layers/transport#aerialways) | Line | z12+ |
+| [`ferries`](/layers/transport#ferries) | Line | z10+ |
+| [`public_transport`](/layers/transport#public_transport) | Point | z11+ |
+
+## Skiing and golf
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`piste_areas`](/layers/sports#piste_areas) | Polygon | z12+ |
+| [`piste_lines`](/layers/sports#piste_lines) | Line | z12+ |
+| [`golf_areas`](/layers/sports#golf_areas) | Polygon | z14+ |
+| [`golf_holes`](/layers/sports#golf_holes) | Line | z14+ |
+| [`golf_pins`](/layers/sports#golf_pins) | Point | z14+ |
+| [`golf_labels`](/layers/sports#golf_labels) | Point | z14+ |
+
+## Detailed streets
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`pedestrian_areas`](/layers/streets#pedestrian_areas) | Polygon | z15 |
+| [`bridge_areas`](/layers/streets#bridge_areas) | Polygon | z15 |
+| [`street_surfaces`](/layers/streets#street_surfaces) | Polygon | z15 |
+| [`intersections`](/layers/streets#intersections) | Polygon | z15 |
+| [`street_parts`](/layers/streets#street_parts) | Polygon | z15 |
+| [`lane_markings`](/layers/streets#lane_markings) | Line and polygon | z15 |
+| [`structure_edges`](/layers/streets#structure_edges) | Line | z15 |
+| [`lane_arrows`](/layers/streets#lane_arrows) | Point | z15 |
+| [`signals`](/layers/streets#signals) | Point | z15 |
+| [`bridge_profiles`](/layers/streets#bridge_profiles) | Point | z15 |
+| [`tunnel_portals`](/layers/streets#tunnel_portals) | Point | z15 |
+
+## Indoor maps
+
+| Layer | Geometry | Zoom |
+| --- | --- | --- |
+| [`indoor_areas`](/layers/indoor#indoor_areas) | Polygon | z15 |
+| [`indoor_lines`](/layers/indoor#indoor_lines) | Line | z15 |
+| [`indoor_points`](/layers/indoor#indoor_points) | Point | z15 |
+| [`indoor_labels`](/layers/indoor#indoor_labels) | Point | z15 |
+| [`indoor_buildings`](/layers/indoor#indoor_buildings) | Polygon | z15 |

@@ -1,0 +1,207 @@
+---
+title: Places and boundaries
+description: "Label settlements, mark addresses and look up administrative or time zone information."
+---
+
+See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## boundaries
+
+**Line · z0+**
+
+Country borders use level 2. State borders use level 4 from z7. Natural Earth can supply country lines through z5. Use `maritime` to hide offshore segments and `disputed` to vary the stroke.
+
+**Fields**
+
+`admin_level` integer · `maritime` boolean · `disputed` boolean
+
+**Example properties**
+
+```json
+{"admin_level": 2, "maritime": false, "disputed": false}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "boundaries",
+  "type": "line",
+  "source": "base",
+  "source-layer": "boundaries",
+  "paint": {"line-color": "#865789", "line-width": 2}
+}
+```
+
+## boundary_labels
+
+**Point · z2+**
+
+Country and state label points. Larger regions appear first. The projected `way_area` in square Web Mercator meters helps prioritize regions of the same administrative level.
+
+**Fields**
+
+`admin_level` integer · `way_area` float · `name` string · `name_en` string · `name_de` string
+
+**Example properties**
+
+```json
+{"admin_level": 2, "name": "România", "name_en": "Romania"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "boundary-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "boundary_labels",
+  "layout": {"text-field": ["coalesce", ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## place_labels
+
+**Point · z4+**
+
+Capitals start at z4, cities at z6, towns at z7 and smaller settlements at z10. Population can be a class default. With `--importance`, a higher score on the 0–100 scale indicates greater prominence.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string · `population` integer · `importance` integer
+
+**Example properties**
+
+```json
+{"kind": "suburb", "name": "Alexandru cel Bun", "population": 1000}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "place-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "place_labels",
+  "layout": {"text-field": ["coalesce", ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## physical_labels
+
+**Point · z0–14**
+
+Natural Earth names for oceans, continents, ranges, islands and other regions. Each feature has its own zoom interval. Use smaller `rank` values first for labels that compete for space.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string · `rank` integer
+
+**Example properties**
+
+```json
+{"kind": "continent", "name": "Europe", "rank": 1}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "physical-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "physical_labels",
+  "layout": {"text-field": ["coalesce", ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## pois
+
+**Point · z8+**
+
+Points of interest use category keys such as `amenity`, `shop` or `tourism`. Most appear at z14. Large parks can appear from z8 and prominent places from z10. In combined indoor builds, `level` identifies repeated indoor places at z15.
+
+**Fields**
+
+`amenity` string · `leisure` string · `tourism` string · `shop` string · `man_made` string · `historic` string · `emergency` string · `highway` string · `office` string · `name` string · `name_en` string · `name_de` string · `housename` string · `housenumber` string · `cuisine` string · `sport` string · `vending` string · `information` string · `tower:type` string · `religion` string · `denomination` string · `recycling:glass_bottles` boolean · `recycling:paper` boolean · `recycling:clothes` boolean · `recycling:scrap_metal` boolean · `atm` boolean · `importance` integer · `level` float
+
+**Example properties**
+
+```json
+{"amenity": "university", "name": "Universitatea Alexandru Ioan Cuza din Iași", "importance": 52}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "pois",
+  "type": "circle",
+  "source": "base",
+  "source-layer": "pois",
+  "filter": ["==", ["get", "amenity"], "university"],
+  "paint": {"circle-color": "#b25136", "circle-radius": 4}
+}
+```
+
+## addresses
+
+**Point · z14+**
+
+House numbers and house names. Keep numbers as strings because they can include letters. Addresses attached to POIs may be stored on the POI instead.
+
+**Fields**
+
+`housename` string · `housenumber` string
+
+**Example properties**
+
+```json
+{"housenumber": "11"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "addresses",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "addresses",
+  "layout": {"text-field": ["coalesce", ["get", "housenumber"], ["get", "housename"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## timezones
+
+**Polygon · z0+**
+
+IANA zone polygons from `--timezones`. Query the polygon under a click at z10 or higher to reduce the chance of missing a small zone. Pass the identifier to `Intl.DateTimeFormat` as its `timeZone` option.
+
+**Fields**
+
+`tzid` string
+
+**Example properties**
+
+```json
+{"tzid": "Europe/Bucharest"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "timezones",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "timezones",
+  "paint": {"fill-color": "#9986cc", "fill-opacity": 0.55}
+}
+```

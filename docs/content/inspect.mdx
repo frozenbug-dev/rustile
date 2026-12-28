@@ -1,0 +1,75 @@
+---
+title: Inspect and compare
+description: Check the contents of an archive and diagnose missing features.
+---
+
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+## Inspect a local archive
+
+After [building separate archives](/formats#three-independent-files), check the street file.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile inspect data/out/monaco-streets-only.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest inspect out/monaco-streets-only.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+This decodes every tile. Check the zoom rows, then the feature count for each layer and the largest tiles. A standalone street archive should have only z15. A count measures tile features, so a road crossing multiple tiles contributes more than once. For MLT, use the gzip column to estimate transfer size.
+
+## Compare encodings
+
+Start with the [Monaco archive](/first-map), which uses MLT. Build an MVT copy from the same extract and compare them at z14.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf --format mvt -o data/out/monaco-mvt.pmtiles
+rustile diff data/out/monaco.pmtiles data/out/monaco-mvt.pmtiles --zoom 14
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf --format mvt -o out/monaco-mvt.pmtiles
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest diff out/monaco.pmtiles out/monaco-mvt.pmtiles --zoom 14
+```
+
+</Tab>
+</RuntimeTabs>
+
+The report compares layer presence, zoom ranges, geometry types, fields and values. The zoom option selects the detailed comparison. Small differences can be omitted from this summary. For comparison with a generator that leaves features separate, build with `--no-merge` on the rustile side.
+
+## Check the live source
+
+```sh
+curl -fsS http://localhost:3000/catalog
+curl -fsS http://localhost:3000/monaco-streets-only
+```
+
+Look for the expected source name, encoding and zoom range. The TileJSON `vector_layers` list describes the schema. A particular tile can lack a declared layer.
+
+| Symptom | Check |
+| --- | --- |
+| Empty ocean | Supply both water datasets. An OSM extract alone does not fill the sea. |
+| No lanes | Check for `street_surfaces` in the selected source. Zoom to 16 in the bundled viewer. |
+| No floor buttons | Zoom to at least 15 and click a building with mapped interiors. Only a subset of buildings have floor data. |
+| Missing road names | Point `street_labels` at the basemap. |
+| Tiles fail to decode | Match the client's encoding to Martin's content type. Use Martin 2.1.0 or newer for MLT in MBTiles. |
+| Unexpectedly large combined archive | Adding z15 includes a second scale of basemap geometry. Use [separate files](/formats#three-independent-files) when you need only the extra layers. |

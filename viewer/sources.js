@@ -3,6 +3,7 @@ export function classify(id, entry, metadata) {
   const layers = new Set(metadata.vector_layers?.map(layer => layer.id));
   return {
     id, metadata, layers,
+    buildings3d: layers.has('buildings'),
     encoding: entry.content_type === 'application/vnd.maplibre-tile' ? 'mlt' : 'mvt',
     streets: layers.has('street_surfaces'),
     indoor: layers.has('indoor_areas'),
@@ -50,8 +51,36 @@ function constructionLayers() {
   ];
 }
 
-export function configureStyle(style, selected, streetStyle, server) {
+function buildings3d(visible) {
+  const base = ['coalesce', ['get', 'min_height'],
+    ['*', 3, ['coalesce', ['get', 'min_level'], 0]]];
+  // Without a level count, draw one storey above the base, even for raised buildings.
+  const top = ['case', ['has', 'levels'], ['*', 3, ['get', 'levels']], ['+', base, 3]];
+  const height = ['coalesce', ['get', 'height'],
+    ['+', top, ['coalesce', ['get', 'roof_height'], 0]]];
+  return {
+    id: 'buildings-3d', type: 'fill-extrusion', source: 'sb', 'source-layer': 'buildings',
+    minzoom: 14,
+    layout: {
+      visibility: visible ? 'visible' : 'none',
+      'fill-extrusion-rounded-corner-distance': 0.8,
+    },
+    paint: {
+      'fill-extrusion-color': '#d9cbbd',
+      'fill-extrusion-opacity': 0.9,
+      'fill-extrusion-height': height,
+      'fill-extrusion-base': ['min', base, height],
+      // Shade the bottom three metres without darkening the entire facade twice.
+      'fill-extrusion-vertical-gradient': false,
+      'fill-extrusion-ambient-occlusion-wall-intensity': 0.35,
+      'fill-extrusion-ambient-occlusion-wall-radius': 3,
+    },
+  };
+}
+
+export function configureStyle(style, selected, streetStyle, server, show3d = false) {
   const { base, streets, indoor } = selected;
+  show3d = show3d && base.buildings3d;
   const add = (name, archive) => {
     style.sources[name] = {
       type: 'vector', url: server + '/' + encodeURIComponent(archive.id), encoding: archive.encoding,
@@ -67,6 +96,7 @@ export function configureStyle(style, selected, streetStyle, server) {
     if (layer['source-layer']?.startsWith('indoor_')) {
       if (!indoor) continue;
       if (indoor !== base) layer.source = 'indoor';
+      if (show3d) layer.layout = { ...layer.layout, visibility: 'none' };
       // Split basemaps lack pois.level. Cover their dots inside mapped interiors
       // once the floor-specific points appear, including shops on other floors.
       if (layer.id === 'indoor-buildings' && indoor !== base) {
@@ -75,7 +105,9 @@ export function configureStyle(style, selected, streetStyle, server) {
     } else if (layer.source === 'sb' && base.layers.size && !base.layers.has(layer['source-layer'])) {
       continue;
     }
-    if (layer.id === 'pois' && indoor === base) layer.filter = ['!', ['has', 'level']];
+    // A square footprint would protrude under rounded walls and elevated buildings.
+    if (show3d && layer.id === 'buildings') layer.layout = { ...layer.layout, visibility: 'none' };
+    if (layer.id === 'pois' && indoor === base && !show3d) layer.filter = ['!', ['has', 'level']];
     if (['street-casing', 'streets'].includes(layer.id)) {
       const open = ['!=', ['get', 'kind'], 'construction'];
       layer.filter = layer.filter ? ['all', open, layer.filter] : open;
@@ -101,6 +133,13 @@ export function configureStyle(style, selected, streetStyle, server) {
       }
     }
     if (layer.id === 'streets') layers.push(...constructionLayers());
+  }
+  if (base.buildings3d) {
+    // Lane arrows and signals are symbols too. Keep the entire street stack below
+    // extrusions, with only the basemap's markers and text drawn above them.
+    const markers = layers.findIndex(l => l.source === 'sb' && !l.id.startsWith('detail-')
+      && (l.type === 'symbol' || l.type === 'circle'));
+    layers.splice(markers < 0 ? layers.length : markers, 0, buildings3d(show3d));
   }
   style.layers = layers;
   return style;

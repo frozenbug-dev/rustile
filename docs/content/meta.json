@@ -1,0 +1,19 @@
+{
+  "pages": [
+    "index",
+    "---Getting started---",
+    "setup",
+    "---Building tiles---",
+    "first-map",
+    "formats",
+    "external-data",
+    "planet",
+    "---Using tiles---",
+    "maplibre",
+    "inspect",
+    "---Layers---",
+    "...layers",
+    "---Development---",
+    "contributing"
+  ]
+}

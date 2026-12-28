@@ -1,0 +1,61 @@
+---
+title: Set up rustile
+description: Run the Docker image or build and install the command-line tool from source.
+---
+
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+Choose Docker for a prebuilt image or CLI for a native executable. Both methods write the same files on your machine.
+
+## Prepare a workspace
+
+You only need to clone the repository to build the CLI or test your map in the bundled viewer.
+
+```sh
+git clone https://github.com/frozenbug-dev/rustile.git
+cd rustile
+```
+
+Create the data directories in your working folder.
+
+```sh
+mkdir -p data/in data/out
+```
+
+## Install and verify
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+Install [stable Rust with Cargo](https://rustup.rs/) and your platform’s C build tools. From the repository root, build a release binary and install it into Cargo’s bin directory.
+
+```sh
+cargo install --locked --path crates/rustile-cli
+export PATH="$HOME/.cargo/bin:$PATH"
+rustile --version
+```
+
+The export takes effect in this terminal. If Cargo’s bin directory isn't already on your `PATH`, add the same export line to `~/.zshrc` or `~/.bashrc` so new terminals also find `rustile`. If you set `CARGO_HOME`, use its `bin` directory instead.
+
+To update, pull the latest source and rerun the install command.
+
+</Tab>
+<Tab value="Docker">
+
+Start Docker and pull the Linux image for amd64 or arm64. The image includes rustile, so you can skip installing Rust.
+
+```sh
+docker pull quay.io/frozenbug/rustile:latest
+docker run --rm quay.io/frozenbug/rustile:latest --version
+```
+
+The examples mount `$PWD/data` at `/data`, the container’s working directory. A path like `in/monaco.osm.pbf` inside Docker means `data/in/monaco.osm.pbf` on your machine. The `--user` option keeps output files owned by your account on Linux.
+
+Run the pull command again to update.
+
+</Tab>
+</RuntimeTabs>
+
+## Build your first archive
+
+[Build a map of Monaco](/first-map) to verify your installation. The optional viewer uses Docker Compose with either method. You can build and inspect archives with the native CLI alone.

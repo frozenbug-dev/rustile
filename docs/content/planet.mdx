@@ -1,0 +1,103 @@
+---
+title: Build the planet
+description: Plan disk and memory usage, build a global basemap and resume an interrupted build.
+---
+
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+Use the OpenStreetMap planet file to build a single worldwide basemap. Try the [Monaco build](/first-map) first to check your setup before downloading the planet.
+
+## Plan disk and memory
+
+The [December 2026 benchmark](https://github.com/frozenbug-dev/rustile/blob/master/docs/planet/README.md) took 21 minutes on a 16-core machine with 64 GB of RAM and NVMe storage. It used the following space for a z0–14 MLT build with ocean polygons and Natural Earth.
+
+| Files | Disk usage |
+| --- | --- |
+| Planet PBF | 96 GB |
+| Temporary node data and sorted runs | 250 GB |
+| Final PMTiles archive | 70 GB |
+
+Plan for at least 330 GB of free space **after** downloading the PBF, plus room for growth, extra datasets and any previous archive you keep. Use a fast local SSD for `data/tmp`. If you use Docker, check the memory available to the container and the free space on the drive hosting `data/`.
+
+## Download the inputs
+
+From your [workspace](/setup), download the planet snapshot and create the scratch directory.
+
+```sh
+mkdir -p data/tmp
+curl -fL https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf \
+  -o data/in/planet.osm.pbf
+```
+
+Follow the [external data download instructions](/external-data#download-optional-datasets) for both ocean polygon sets, Natural Earth, time zones, importance scores and global land cover. You can reuse these files from a regional build if they cover the whole world.
+
+## Build the global archive
+
+Set the paths at the top of your example. CLI paths are relative to your workspace. Docker paths are relative to the container’s working directory, `/data`, which maps to `$PWD/data` on your machine.
+
+These commands include every optional external dataset. The benchmark omitted time zones, importance scores and land cover, so allow extra time and disk space for this build. The default `--nodes auto` selects the packed node store for the planet. The 1024 MiB sort budget controls sorting only. The node store and other stages also use memory.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+osm="data/in/planet.osm.pbf"
+simplified_water="data/in/simplified-water-polygons-split-3857"
+water="data/in/water-polygons-split-3857"
+natural_earth="data/in/natural-earth"
+timezones="data/in/timezones"
+importance="data/in/wikimedia-importance.csv.gz"
+land_cover="data/in/land-cover.pmtiles"
+scratch="data/tmp"
+output="data/out/planet.pmtiles"
+
+rustile build --osm "$osm" \
+  --simplified-water-polygons "$simplified_water" \
+  --water-polygons "$water" \
+  --natural-earth "$natural_earth" \
+  --timezones "$timezones" \
+  --importance "$importance" \
+  --land-cover "$land_cover" \
+  --tmp-dir "$scratch" --sort-budget 1024 -o "$output"
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+data_dir="$PWD/data"
+osm="in/planet.osm.pbf"
+simplified_water="in/simplified-water-polygons-split-3857"
+water="in/water-polygons-split-3857"
+natural_earth="in/natural-earth"
+timezones="in/timezones"
+importance="in/wikimedia-importance.csv.gz"
+land_cover="in/land-cover.pmtiles"
+scratch="tmp"
+output="out/planet.pmtiles"
+
+docker run --rm --user "$(id -u):$(id -g)" -v "$data_dir:/data" \
+  quay.io/frozenbug/rustile:latest build --osm "$osm" \
+  --simplified-water-polygons "$simplified_water" \
+  --water-polygons "$water" \
+  --natural-earth "$natural_earth" \
+  --timezones "$timezones" \
+  --importance "$importance" \
+  --land-cover "$land_cover" \
+  --tmp-dir "$scratch" --sort-budget 1024 -o "$output"
+```
+
+</Tab>
+</RuntimeTabs>
+
+If you skip a dataset, remove its flag and path from the command.
+
+## Resume a failed build
+
+The default spill store can checkpoint rendered data after a long read. If encoding fails after the checkpoint, rerun with the same binary, inputs, paths and flags. The final archive replaces the previous file only after writing succeeds.
+
+Keep the scratch directory and original PBF in place until the build succeeds. If the build stopped before writing a checkpoint, rustile repeats the read stage.
+
+## View the result
+
+With the [bundled viewer](/maplibre#start-martin-and-the-viewer) running, open [the planet basemap](http://localhost:8080/?source=planet). Check the global coastline at low zoom, then zoom into a city to see individual streets and buildings.

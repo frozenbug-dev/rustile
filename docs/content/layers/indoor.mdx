@@ -1,0 +1,153 @@
+---
+title: Indoor maps
+description: "Each interior feature is repeated on its mapped floors at z15. Numeric levels can be negative or fractional."
+---
+
+Use `--indoor-only` for a standalone archive or `--indoor` for a combined map. Each snippet uses the floor in its sample. When you combine them, [apply the same floor filter](/maplibre#switch-floors-in-an-indoor-map) to areas, lines, points and labels.
+
+See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## indoor_areas
+
+**Polygon · z15**
+
+Floor outlines draw before rooms, open areas, corridors and walls. A room can have a more specific `room` value such as toilets or stairs.
+
+**Fields**
+
+`kind` string · `room` string · `name` string · `ref` string · `level` float · `building` float
+
+**Example properties**
+
+```json
+{"kind": "level", "level": 1, "building": 39714195}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "indoor-areas",
+  "type": "fill",
+  "source": "indoor",
+  "source-layer": "indoor_areas",
+  "filter": ["==", ["get", "level"], 1],
+  "paint": {"fill-color": "#f6dfb4", "fill-opacity": 0.55}
+}
+```
+
+## indoor_lines
+
+**Line · z15**
+
+Walls and paths, including corridors, steps, escalators and moving walkways. The optional `conveying` field gives movement relative to the way direction.
+
+**Fields**
+
+`kind` string · `conveying` string · `level` float · `building` float
+
+**Example properties**
+
+```json
+{"kind": "footway", "level": 2.9, "building": 39714195}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "indoor-lines",
+  "type": "line",
+  "source": "indoor",
+  "source-layer": "indoor_lines",
+  "filter": ["==", ["get", "level"], 2.9],
+  "paint": {"line-color": "#976d52", "line-width": 2}
+}
+```
+
+## indoor_points
+
+**Point · z15**
+
+Doors, entrances, elevators and places. A shop uses `kind=shop` and its OSM value in `subkind`. Missing building IDs indicate features outside a matched footprint.
+
+**Fields**
+
+`kind` string · `subkind` string · `name` string · `name_en` string · `name_de` string · `ref` string · `level` float · `building` float
+
+**Example properties**
+
+```json
+{"kind": "amenity", "subkind": "dentist", "name": "dentID", "level": 0, "building": 422399582}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "indoor-points",
+  "type": "circle",
+  "source": "indoor",
+  "source-layer": "indoor_points",
+  "filter": ["==", ["get", "level"], 0],
+  "paint": {"circle-color": "#b34c37", "circle-radius": 4}
+}
+```
+
+## indoor_labels
+
+**Point · z15**
+
+Names or references for indoor areas. If a space already has an indoor point, use that point for its label.
+
+**Fields**
+
+`kind` string · `room` string · `name` string · `name_en` string · `name_de` string · `ref` string · `level` float · `building` float
+
+**Example properties**
+
+```json
+{"kind": "room", "name": "D4", "level": 2, "building": 39714195}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "indoor-labels",
+  "type": "symbol",
+  "source": "indoor",
+  "source-layer": "indoor_labels",
+  "filter": ["==", ["get", "level"], 2],
+  "layout": {"text-field": ["coalesce", ["get", "name"], ["get", "ref"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## indoor_buildings
+
+**Polygon · z15**
+
+Outlines for buildings containing mapped interiors. Split the ascending `levels` string on semicolons and convert the entries to numbers. Use the numeric `building` ID to filter the other four layers.
+
+**Fields**
+
+`building` float · `name` string · `name_en` string · `name_de` string · `levels` string
+
+**Example properties**
+
+```json
+{"building": 39714195, "levels": "0;0.5;1;1.5;2;2.5;2.6;2.8;2.9;3"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "indoor-buildings",
+  "type": "fill",
+  "source": "indoor",
+  "source-layer": "indoor_buildings",
+  "paint": {"fill-color": "#d6b895", "fill-opacity": 0.55}
+}
+```

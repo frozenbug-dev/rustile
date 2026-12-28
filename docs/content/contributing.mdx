@@ -1,0 +1,59 @@
+---
+title: Contributing to rustile
+description: Set up the development toolchain, test changes on Monaco and edit the documentation.
+---
+
+Use [mise](https://mise.jdx.dev/) when working on rustile itself. To generate tiles with Docker or an installed CLI, follow [Set up rustile](/setup).
+
+## Set up the toolchain
+
+Install Git, mise, curl and unzip. From a fresh checkout, review the project’s `mise.toml` before trusting it. Then install the Rust toolchain, Taplo and cargo-deny.
+
+```sh
+git clone https://github.com/frozenbug-dev/rustile.git
+cd rustile
+mise trust
+mise install
+```
+
+## Test a change on Monaco
+
+Build both MLT and MVT archives from the same small extract. The build task compiles your checkout, so you can test local changes without reinstalling the CLI.
+
+```sh
+mise run build:monaco
+mise run serve
+```
+
+The second task requires Docker Compose. Open [Monaco](http://localhost:8080/?source=monaco#15/43.737/7.421) and check the same location before and after your change. For wider coverage, use `mise run build:romania`. Its downloads also require wget.
+
+## Before opening a pull request
+
+Add a regression test next to the affected code. Download Monaco before running the checks so the end-to-end comparison of MLT and MVT runs even if you skipped the map build.
+
+```sh
+mise run data:monaco
+mise run fmt
+mise run check
+```
+
+The checks cover formatting, Clippy, dependency policy and workspace tests. For performance changes, measure time and peak memory on the same Romania extract and compare the resulting PMTiles files with `cmp`. See the [repository guide](https://github.com/frozenbug-dev/rustile/blob/master/AGENTS.md) for the build pipeline and test conventions.
+
+## Edit the documentation
+
+Use Node.js 24 or newer. From the repository root, start the docs site.
+
+```sh
+cd docs
+npm ci
+npm run dev
+```
+
+Open [the local site](http://localhost:4321/). Edit pages in `content/` and update `content/meta.json` for navigation. If you change a layer, update its fields, sample values and MapLibre example together.
+
+Run these commands from `docs/` to check the examples against the Rust schema and build the site.
+
+```sh
+npm run check
+npm run build
+```

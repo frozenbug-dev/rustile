@@ -1,0 +1,131 @@
+---
+title: Serve and style a map
+description: Connect Martin to MapLibre, add style layers and switch indoor floors.
+---
+
+## Start Martin and the viewer
+
+After [building the archives](/formats#three-independent-files), run `docker compose up -d` from the repository root. Martin serves files from `data/out/` on port 3000. The viewer on port 8080 pairs matching filenames and can switch either overlay off.
+
+Open [Monaco](http://localhost:8080/?source=monaco#16/43.737/7.421). The viewer uses the file stem as the source name. To choose another combination, set `source`, `streets` and `indoor` in the URL. An empty `&streets=` disables detailed streets.
+
+## Connect your application
+
+The following example assumes the three Monaco archives, MapLibre GL JS 6.23.1 and its CSS, and a container such as `<div id="map" style="height: 500px"></div>`. Use your Martin host in place of localhost when serving remotely.
+
+```js
+import { Map } from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
+
+const source = id => ({
+  type: 'vector',
+  url: 'http://localhost:3000/' + id,
+  encoding: 'mlt',
+  attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>'
+})
+
+const map = new Map({
+  container: 'map',
+  center: [7.421, 43.737],
+  zoom: 18,
+  style: {
+    version: 8,
+    glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+    sources: {
+      base: source('monaco'),
+      streets: source('monaco-streets-only'),
+      indoor: source('monaco-indoor-only')
+    },
+    layers: [
+      { id: 'paper', type: 'background', paint: { 'background-color': '#f7f4ed' } },
+      { id: 'footprints', source: 'base', 'source-layer': 'buildings',
+        type: 'fill', paint: { 'fill-color': '#d6d0c8' } },
+      { id: 'roads', source: 'base', 'source-layer': 'streets',
+        type: 'line', maxzoom: 16, filter: ['!=', ['get', 'kind'], 'construction'],
+        paint: { 'line-color': '#9b9590', 'line-width': 2 } },
+      { id: 'asphalt', source: 'streets', 'source-layer': 'street_surfaces',
+        type: 'fill', minzoom: 16, paint: { 'fill-color': '#9b9590' } },
+      { id: 'indoor-paths', source: 'indoor', 'source-layer': 'indoor_lines',
+        type: 'line', filter: ['==', ['get', 'level'], 0],
+        paint: { 'line-color': '#916a42', 'line-width': 2 } }
+    ]
+  }
+})
+```
+
+For MVT, use `encoding: 'mvt'` for that source. Each `source` selects an archive. Each `source-layer` selects a collection within its tiles. The style layer's `id` must be unique. Copy JSON objects from the [layer directory](/layers) into the array above. For example, add the [construction line](/layers/transport#streets) after the asphalt to keep it visible at high zoom.
+
+## Show buildings in 3D
+
+In the bundled viewer, select **3D buildings** or [open Monaco in 3D](http://localhost:8080/?source=monaco&3d=1#17/43.737/7.421/0/55). Zoom to 14 or closer. The viewer estimates 3 meters per level plus the mapped roof height when total height is missing. Buildings with neither height nor levels get one 3-meter storey above their base. Switch off 3D to restore the indoor layers and floor picker. Older basemaps with only footprints use this fallback until rebuilt.
+
+In your own map, hide the flat footprints in 3D and add the [building extrusion layer](/layers/land#buildings) after all street surfaces, markings and arrows, but before labels. Set `pitch: 55` alongside `zoom` in the map options. Hide extrusions when exploring indoor floors so the roof does not obscure the rooms.
+
+## Switch floors in an indoor map
+
+Rooms, paths and labels on different floors can overlap on the map. A floor selector lets someone click a building and choose which level to explore. For example, selecting level 2 shows the paths on that floor while nearby buildings still show level 0.
+
+### Find the available floors
+
+The [indoor_buildings](/layers/indoor#indoor_buildings) layer contains outlines of buildings with mapped interiors. Each outline has a numeric `building` ID and a `levels` string such as `-1;0;0.5;1`. Use these values for the selector so it includes basements and intermediate floors. The basemap’s `buildings.levels` is a storey count.
+
+### Connect a floor selector
+
+Place this menu next to the map container. It stays hidden until the user clicks a building with indoor data.
+
+```html
+<select id="floor" aria-label="Building floor" hidden></select>
+```
+
+Add the following code after [creating the map](#connect-your-application). The transparent fill makes building outlines clickable without covering the map. At zoom 15 or higher, click a building and choose a floor from the menu.
+
+```js
+const menu = document.getElementById('floor')
+
+map.on('load', () => {
+  map.addLayer({
+    id: 'indoor-buildings',
+    type: 'fill',
+    source: 'indoor',
+    'source-layer': 'indoor_buildings',
+    paint: { 'fill-opacity': 0 }
+  })
+
+  map.on('click', 'indoor-buildings', event => {
+    const { building, levels } = event.features[0].properties
+    const floors = levels.split(';').map(Number)
+    const initial = floors.reduce((a, b) => Math.abs(a) <= Math.abs(b) ? a : b)
+
+    menu.replaceChildren(...floors.map(n => new Option(String(n), String(n))))
+    menu.value = String(initial)
+    menu.hidden = false
+
+    function showFloor() {
+      const floor = Number(menu.value)
+      const visibleLevel = ['case', ['==', ['get', 'building'], building], floor, 0]
+      map.setFilter('indoor-paths', ['==', ['get', 'level'], visibleLevel])
+    }
+
+    menu.onchange = showFloor
+    showFloor()
+  })
+})
+```
+
+The menu starts at level 0 or the closest mapped floor. The filter compares each path’s numeric `level` with the selected floor for that building and with 0 everywhere else. Apply the same filter to any [indoor rooms, points and labels](/layers/indoor) you add so they switch together.
+
+### Avoid duplicate points of interest
+
+A combined indoor build exposes `level` on repeated basemap POIs at z15. Filter those POIs with `["!", ["has", "level"]]` when you draw indoor points. A separate basemap lacks that field. The bundled viewer covers the base dots inside mapped interiors from z16.
+
+## Inspect a click
+
+```js
+map.on('click', event => {
+  for (const feature of map.queryRenderedFeatures(event.point)) {
+    console.log(feature.source, feature.sourceLayer, feature.properties)
+  }
+})
+```
+
+This returns visible style features. To inspect a loaded source independently of style filters, use `map.querySourceFeatures('streets', { sourceLayer: 'street_parts' })`. Features can repeat at tile edges.

@@ -125,11 +125,51 @@ pub(crate) fn street_polygons(f: &SourceFeature<'_>, out: &mut FeatureCollector)
     }
 }
 
+/// Keep fractional levels. An absent or unusable measurement must remain distinct from zero.
+fn nonnegative(value: &str) -> Option<f64> {
+    let n = value.trim().parse::<f64>().ok()?;
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+/// OSM defaults to metres but also accepts feet and feet with inches.
+fn metres(value: &str) -> Option<f64> {
+    let value = value.trim();
+    if let Some(feet) = value.strip_suffix("ft") {
+        return Some(nonnegative(feet)? * 0.3048);
+    }
+    if let Some((feet, rest)) = value.split_once('\'') {
+        let inches = match rest.trim() {
+            "" => 0.0,
+            s => nonnegative(s.strip_suffix('"')?).filter(|n| *n < 12.0)?,
+        };
+        return Some(nonnegative(feet)? * 0.3048 + inches * 0.0254);
+    }
+    nonnegative(value.strip_suffix('m').unwrap_or(value))
+}
+
 pub(crate) fn buildings(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
     if is_building(f) {
         out.polygon(buildings::ID)
             .min_zoom(14)
-            .attr(buildings::DUMMY, 1);
+            .attr(buildings::DUMMY, 1)
+            .attr_opt(buildings::HEIGHT, f.tag("height").and_then(metres))
+            .attr_opt(buildings::MIN_HEIGHT, f.tag("min_height").and_then(metres))
+            .attr_opt(
+                buildings::LEVELS,
+                f.tag("building:levels").and_then(nonnegative),
+            )
+            .attr_opt(
+                buildings::MIN_LEVEL,
+                f.tag("building:min_level").and_then(nonnegative),
+            )
+            .attr_opt(
+                buildings::ROOF_HEIGHT,
+                f.tag("roof:height").and_then(metres),
+            )
+            .attr_opt(
+                buildings::ROOF_SHAPE,
+                f.tag("roof:shape").map(str::trim).filter(|s| !s.is_empty()),
+            );
     }
 }
 

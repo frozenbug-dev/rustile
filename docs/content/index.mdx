@@ -1,0 +1,33 @@
+---
+title: Welcome to rustile
+description: Build and host your own vector maps from OpenStreetMap data.
+---
+
+rustile is a command-line tool written in Rust. It turns OpenStreetMap data for a city, a country or the whole planet into a **vector tile archive** that you can serve to a map application.
+
+A vector tile holds the shapes and properties of features in one small part of the map. A road, for example, can have a line for its path, a name and a road class. Your application uses those properties to draw the road. You can change its color, hide its label or highlight construction work without rebuilding the tiles.
+
+![Roads, buildings and water in Sydney Harbour at zoom 15](../planet/screenshots/12-sydney-harbour-z15.png)
+
+Sydney Harbour at z15, drawn from the [planet build](https://github.com/frozenbug-dev/rustile/blob/master/docs/planet/README.md). © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
+## How the map reaches your screen
+
+1. **Build.** Give rustile an OpenStreetMap extract (`.osm.pbf`). It groups features into layers, selects the detail needed at each zoom and writes the tiles to a PMTiles or MBTiles file.
+2. **Serve.** A tile server such as Martin reads the archive and sends the tiles needed for the current view.
+3. **Draw.** A map library such as MapLibre applies your style to those layers as you pan and zoom.
+
+Once the build finishes, you can serve the archive without keeping rustile running.
+
+## Choose the detail you need
+
+The basemap follows the [Shortbread 1.0 schema](https://shortbread-tiles.org/schema/1.0/) and adds layers for features such as ski runs, golf courses and time zones. Two optional sets of layers let you go further.
+
+- [Detailed streets](/layers/streets) show individual lanes, sidewalks, crossings and turn arrows.
+- [Indoor maps](/layers/indoor) let you show rooms, doors and paths one floor at a time.
+
+You can [build one archive or separate files](/formats#separate-or-combined-archives) so each application loads only the detail it uses.
+
+## Get started
+
+[Set up rustile](/setup) with Docker or Cargo, then [build your first map](/first-map) with a small extract of Monaco. If you already have tiles, [connect them to MapLibre](/maplibre) or [browse all 52 layers](/layers) for sample values and styling examples.
