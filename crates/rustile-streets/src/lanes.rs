@@ -31,13 +31,13 @@ const SPLIT_NODE: i64 = 1 << 62;
 
 impl CrossSection {
     /// The one direction traffic takes on a carriageway, or none on a two-way road.
-    fn oneway(&self) -> Option<Direction> {
+    pub(super) fn oneway(&self) -> Option<Direction> {
         let mut directions = self.parts.iter().filter_map(|p| p.kind.traffic());
         let first = directions.next().filter(|&d| d != Direction::Both)?;
         directions.all(|d| d == first).then_some(first)
     }
 
-    fn lanes(&self, direction: Direction) -> usize {
+    pub(super) fn lanes(&self, direction: Direction) -> usize {
         self.parts
             .iter()
             .filter(|p| p.kind.traffic() == Some(direction))
@@ -123,6 +123,15 @@ impl CrossSection {
             || (self.class == RoadClass::Fast && !self.placed && self.parts.len() > 2)
     }
 
+    /// A private entrance can split a turn pocket on the map while being
+    /// absent from the routing graph. A merge lane may end at the entrance.
+    pub fn continues_turn_pocket(&self, other: &Self) -> bool {
+        self.oneway().is_some()
+            && self.turns == other.turns
+            && !self.turns.iter().flatten().any(|t| t.contains("merge_to_"))
+            && same_pocket(self, other, false)
+    }
+
     /// Move the road sideways by a shift from [`pocket_shifts`].
     pub fn shift(&mut self, metres: f64) {
         self.line_offset += metres;
@@ -147,6 +156,120 @@ fn straight(a: f64, b: f64) -> bool {
 /// One arm of a node for [`pocket_shifts`]: an id to report, its line and cross-section,
 /// and which end (0 or 1) is at the node.
 pub type PocketArm<'a> = (i64, &'a [WorldPoint], &'a CrossSection, usize);
+
+/// A change of way id inside a turn pocket does not end the pocket. Compare in
+/// travel order, including widths in metres, even if the second way was drawn backwards.
+fn same_pocket(a: &CrossSection, b: &CrossSection, reversed: bool) -> bool {
+    let pockets = a.pockets();
+    let mut next = b.pockets();
+    if reversed {
+        next.reverse();
+    }
+    if !pockets.iter().any(|p| p.0 > 0) || pockets != next || a.class != b.class {
+        return false;
+    }
+    let first = a
+        .parts
+        .iter()
+        .filter(|p| p.kind.travel())
+        .map(|p| (p.kind.traffic(), p.width));
+    let second = b
+        .parts
+        .iter()
+        .filter(|p| p.kind.travel())
+        .map(|p| (p.kind.traffic(), p.width));
+    if reversed {
+        first.eq(second.rev().map(|(d, w)| (d.map(Direction::reverse), w)))
+    } else {
+        first.eq(second)
+    }
+}
+
+/// Evidence from both ends of a turn pocket, gathered in any junction order.
+/// Only ways with a shift, a veto or a matching neighbour need to be kept.
+#[derive(Debug, Default)]
+pub struct PocketShifts {
+    offsets: BTreeMap<i64, f64>,
+    links: BTreeMap<i64, Vec<(i64, f64)>>,
+}
+
+impl PocketShifts {
+    pub fn observe(&mut self, arms: &[PocketArm<'_>]) {
+        if let &[(a, first, left, i), (b, second, right, j)] = arms
+            && a != b
+            && same_pocket(left, right, i == j)
+            && straight(bearing(first, i), bearing(second, j))
+        {
+            let sign = if i == j { -1. } else { 1. };
+            self.links.entry(a).or_default().push((b, sign));
+            self.links.entry(b).or_default().push((a, sign));
+            return;
+        }
+        for (way, shift) in pocket_shifts(arms) {
+            let kept = self.offsets.entry(way).or_insert(shift);
+            if *kept != 0. && (shift == 0. || (shift.abs(), shift) > (kept.abs(), *kept)) {
+                *kept = shift;
+            }
+        }
+    }
+
+    /// Resolve each connected group once. An incompatible end pins the whole group.
+    pub fn resolve(mut self) -> BTreeMap<i64, f64> {
+        while let Some(&first) = self.links.keys().next() {
+            let mut group = BTreeMap::<i64, f64>::new();
+            let mut stack = vec![(first, 1_f64)];
+            let mut offset: Option<f64> = None;
+            while let Some((way, sign)) = stack.pop() {
+                if let Some(&known) = group.get(&way) {
+                    if known.is_sign_negative() != sign.is_sign_negative() {
+                        offset = Some(0.);
+                    }
+                    continue;
+                }
+                group.insert(way, sign);
+                if let Some(&shift) = self.offsets.get(&way) {
+                    let value = sign * shift;
+                    offset = Some(if offset.is_some_and(|s| !s.total_cmp(&value).is_eq()) {
+                        0.
+                    } else {
+                        value
+                    });
+                }
+                if let Some(neighbors) = self.links.remove(&way) {
+                    stack.extend(neighbors.into_iter().map(|(id, dir)| (id, sign * dir)));
+                }
+            }
+            for (way, sign) in group {
+                self.offsets.insert(way, sign * offset.unwrap_or_default());
+            }
+        }
+        self.offsets.retain(|_, v| *v != 0.);
+        self.offsets
+    }
+}
+
+/// A wider one-way road fed by two whole carriageways already has all its lanes.
+/// Turn arrows at its other end do not mean those lanes open beside the first road.
+/// A single lane that joins from a side street does open beside the through lanes.
+fn supplied_by_merge(arms: &[PocketArm<'_>], i: usize, angle: f64) -> bool {
+    let (_, _, section, end) = arms[i];
+    let incoming = |j: usize| {
+        let (_, line, other, at) = arms[j];
+        let dir = other.oneway()?;
+        ((at == 1) == (dir == Direction::Forward)
+            && other.class == RoadClass::Other
+            && straight(angle, bearing(line, at)))
+        .then(|| other.lanes(dir))
+    };
+    arms.len() == 3
+        && section.class == RoadClass::Other
+        && section.oneway().is_some_and(|dir| {
+            (end == 0) == (dir == Direction::Forward)
+                && incoming((i + 1) % 3)
+                    .zip(incoming((i + 2) % 3))
+                    .is_some_and(|(a, b)| a.min(b) > 1 && a + b == section.lanes(dir))
+        })
+}
 
 /// How far to move roads with turn pockets so the lanes that carry on line up at this
 /// node, as `(id, metres to add to the line offset)`. Zero means that the road must stay:
@@ -188,7 +311,7 @@ pub fn pocket_shifts(arms: &[PocketArm<'_>]) -> Vec<(i64, f64)> {
             .iter()
             .filter_map(|p| p.kind.traffic())
             .all(|d| ahead(d) == section.lanes(d));
-        if same {
+        if same || supplied_by_merge(arms, i, angle) {
             result.push((id, 0.));
             continue;
         }

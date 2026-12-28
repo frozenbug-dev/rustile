@@ -72,6 +72,8 @@ struct End {
     curb: [f64; 2],
     /// The same extents past the far end.
     beyond: ([f64; 2], [f64; 2]),
+    // Travel lanes arriving at and leaving this node, regardless of way orientation.
+    traffic: [usize; 2],
     marked: bool,
     class: RoadClass,
     /// Left and right offsets of each travel lane, from left to right.
@@ -132,7 +134,7 @@ pub(super) fn stretch(line: &[[f64; 2]], from: f64, to: f64) -> Ring {
 }
 
 impl End {
-    fn new(index: usize, arm: Arm<'_>, frame: &Frame) -> Option<Self> {
+    fn new(index: usize, arm: Arm<'_>, frame: &Frame, angle: Option<f64>) -> Option<Self> {
         let mut line: Ring = arm.line.iter().map(|&p| frame.local(p)).collect();
         let mut parts = arm.section.parts.clone();
         let width = parts.iter().map(|p| p.width).sum::<f64>();
@@ -144,7 +146,10 @@ impl End {
         }
         line.dedup_by(|a, b| distance(*a, *b) < 1e-6);
         let length = line_length(&line);
-        if length < 0.05 || parts.is_empty() || distance(line[0], [0., 0.]) > 0.01 {
+        if length < 0.05
+            || parts.is_empty()
+            || (angle.is_none() && distance(line[0], [0., 0.]) > 0.01)
+        {
             return None;
         }
         let p = sample(&line, 5_f64.min(length / 2.)).0;
@@ -152,7 +157,11 @@ impl End {
         let mut markings = Vec::new();
         let mut strips = Vec::new();
         let mut lanes = Vec::new();
+        let mut traffic = [0; 2];
         for (i, part) in parts.iter().enumerate() {
+            if let Some(d) = part.kind.traffic().filter(|d| *d != crate::Direction::Both) {
+                traffic[usize::from((d == crate::Direction::Forward) == arm.at_start)] += 1;
+            }
             let right = left - part.width;
             if part.kind.travel() {
                 lanes.push([left, right]);
@@ -187,12 +196,13 @@ impl End {
             index,
             axis,
             length,
-            angle: p[1].atan2(p[0]),
+            angle: angle.unwrap_or_else(|| p[1].atan2(p[0])),
             trim: 0.,
             limit: length * 0.45,
             outer,
             curb,
             beyond,
+            traffic,
             marked: arm.section.marked,
             class: arm.section.class,
             lanes,
@@ -270,7 +280,7 @@ fn opposite(a: &End, b: &End) -> bool {
 
 /// A cubic between two points, leaving against `u` and arriving along `v`. The handles
 /// are fractions of the distance.
-fn bezier(
+pub(super) fn bezier(
     (p, u): ([f64; 2], [f64; 2]),
     (q, v): ([f64; 2], [f64; 2]),
     first: f64,
@@ -447,6 +457,28 @@ fn center(lines: &[(MarkingKind, f64)]) -> Option<isize> {
     centers.next().is_none().then_some(i as isize)
 }
 
+/// If both sides widen by unequal amounts, neither curb anchors the through
+/// lanes. Match their dividers in local metres before comparing curb shifts.
+/// The two arms face opposite ways, so their offsets have opposite signs.
+fn matching_dividers(a: &[(MarkingKind, f64)], b: &[(MarkingKind, f64)]) -> Option<isize> {
+    let (narrow, wide, sign) = if a.len() <= b.len() {
+        (a, b, 1)
+    } else {
+        (b, a, -1)
+    };
+    if narrow.is_empty() || wide.len() < narrow.len() + 2 {
+        return None;
+    }
+    wide.windows(narrow.len())
+        .position(|window| {
+            window
+                .iter()
+                .zip(narrow)
+                .all(|(&(k, x), &(l, y))| k == l && (x + y).abs() < 0.01)
+        })
+        .map(|i| sign * i as isize)
+}
+
 fn width_step(a: &End, b: &End) -> f64 {
     let left = (a.curb[0] - b.curb[1]).abs();
     let right = (a.curb[1] - b.curb[0]).abs();
@@ -488,9 +520,30 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     };
     // Look across both ends from the same side of the road.
     b.markings.reverse();
-    let diff = b.markings.len() as isize - a.markings.len() as isize;
-    let shift = if let (Some(i), Some(j)) = (center(&a.markings), center(&b.markings)) {
+    // Side strips can end where a driving lane opens. Never pair a
+    // parking or cycle edge with the new lane divider.
+    let first = &mut std::mem::take(&mut a.markings);
+    let second = &mut std::mem::take(&mut b.markings);
+    for kind in [MarkingKind::Parking, MarkingKind::Cycle] {
+        for side in [false, true] {
+            let edge = |lines: &[(MarkingKind, f64)], reverse: bool| {
+                lines
+                    .iter()
+                    .find(|&&(k, x)| k == kind && (x > 0.) == (side != reverse))
+                    .map(|l| l.1)
+            };
+            if let (Some(x), Some(y)) = (edge(first, false), edge(second, true)) {
+                result.markings.push((kind, frame.line(&curve(a, x, b, y))));
+            }
+        }
+        first.retain(|l| l.0 != kind);
+        second.retain(|l| l.0 != kind);
+    }
+    let diff = second.len() as isize - first.len() as isize;
+    let shift = if let (Some(i), Some(j)) = (center(first), center(second)) {
         j - i
+    } else if let Some(aligned) = matching_dividers(first, second) {
+        aligned
     } else if (left - right).abs() < 0.2 {
         diff / 2
     } else if left < right {
@@ -498,8 +551,8 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     } else {
         diff
     };
-    for (i, &(kind, x)) in a.markings.iter().enumerate() {
-        if let Some(&(_, y)) = i.checked_add_signed(shift).and_then(|j| b.markings.get(j)) {
+    for (i, &(kind, x)) in first.iter().enumerate() {
+        if let Some(&(_, y)) = i.checked_add_signed(shift).and_then(|j| second.get(j)) {
             result.markings.push((kind, frame.line(&curve(a, x, b, y))));
         }
     }
@@ -609,23 +662,42 @@ fn cut_corners(ends: &mut [End], corners: [&Corners; 2]) {
 /// carriageway. On closely spaced junctions the corner curves can cross and
 /// leave separate pieces of asphalt, in which case the roads keep their ends.
 pub fn junction(arms: &[Arm<'_>]) -> Option<Junction> {
-    let structure = crate::Structure::shared(arms.iter().map(|arm| &arm.section.structure));
-    let mut result = build_junction(arms, structure.kind == crate::StructureKind::Bridge)?;
-    result.structure = structure;
-    Some(result)
+    at_split(arms, None, None).map(|(junction, _)| junction)
 }
 
-fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
+pub(super) fn at_split(
+    arms: &[Arm<'_>],
+    split: Option<&crate::divided::Split>,
+    groups: Option<&crate::connectivity::Groups>,
+) -> Option<(Junction, Option<[usize; 2]>)> {
+    let structure = crate::Structure::shared(arms.iter().map(|arm| &arm.section.structure));
+    let (mut result, median) = build_junction(
+        arms,
+        structure.kind == crate::StructureKind::Bridge,
+        split,
+        groups,
+    )?;
+    result.structure = structure;
+    Some((result, median))
+}
+
+fn build_junction(
+    arms: &[Arm<'_>],
+    bridge: bool,
+    split: Option<&crate::divided::Split>,
+    groups: Option<&crate::connectivity::Groups>,
+) -> Option<(Junction, Option<[usize; 2]>)> {
     let first = arms.first()?;
-    let frame = Frame::new(*if first.at_start {
+    let origin = *if first.at_start {
         first.line.first()
     } else {
         first.line.last()
-    }?);
+    }?;
+    let frame = Frame::new(split.map_or(origin, |s| s.origin));
     let mut ends = arms
         .iter()
         .enumerate()
-        .map(|(i, &arm)| End::new(i, arm, &frame))
+        .map(|(i, &arm)| End::new(i, arm, &frame, split.map(|s| s.angles[i])))
         .collect::<Option<Vec<_>>>()?;
     if ends.len() < 2 {
         return None;
@@ -640,11 +712,21 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
                     frame.line(&curve(a, -a.outer[1], b, b.outer[0])),
                 ];
             }
-            return Some(j);
+            return Some((j, None));
         }
     }
     ends.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+    // At a median the two inner edges already meet. Keep the join on the
+    // parallel stretch, or its cubic pulls both sets of lanes back together.
+    if let Some(split) = split {
+        for end in &mut ends {
+            end.limit = end.limit.min(split.straight - 0.01);
+        }
+    }
     let corners = |ends: &[End], outer| -> Corners {
+        if split.is_some() {
+            return vec![None; ends.len()];
+        }
         (0..ends.len())
             .map(|i| corner(&ends[i], &ends[(i + 1) % ends.len()], outer))
             .collect()
@@ -658,12 +740,36 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
         corners(&ends, true)
     };
     cut_corners(&mut ends, [&curbs, &outers]);
+    let mut median = None;
     let mut result = if ends.len() >= 3
         && let Some(single) = ends
             .iter()
             .position(|a| ends.iter().all(|b| a.index == b.index || opposite(a, b)))
     {
-        fork(&mut ends, single, &frame, bridge, [&curbs, &outers])?
+        let mut j = fork(
+            &mut ends,
+            single,
+            &frame,
+            bridge,
+            [&curbs, &outers],
+            groups,
+            split.map_or(&[][..], |s| &s.seam),
+        )?;
+        if ends.len() == 3 {
+            let out = &ends[(single + 1) % 3];
+            let back = &ends[(single + 2) % 3];
+            if let Some(lines) = median_lines(&ends[single], out, back) {
+                j.markings
+                    .retain(|(kind, _)| !matches!(kind, MarkingKind::Lane | MarkingKind::Center));
+                j.markings.extend(
+                    lines
+                        .into_iter()
+                        .map(|(kind, line)| (kind, frame.line(&line))),
+                );
+                median = Some([out.index, back.index]);
+            }
+        }
+        j
     } else {
         intersection(&ends, &frame, bridge, [&curbs, &outers])?
     };
@@ -677,7 +783,7 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
     // Forks can change the trims, and their lane counts need not match for
     // a cycle or bus lane to have one clear continuation across the split.
     connect_strips(&ends, &curbs, arms, &frame, &mut result);
-    Some(result)
+    Some((result, median))
 }
 
 fn intersection(
@@ -726,8 +832,18 @@ fn main_road(ends: &[End]) -> Vec<(MarkingKind, Ring)> {
     if ends.len() < 3 || !opposite(a, b) {
         return Vec::new();
     }
+    // A cross street can be unmarked on both sides. Leave its
+    // carriageway open for turns across the marked road.
+    let cross = ends.iter().any(|c| {
+        !c.marked
+            && !c.lanes.is_empty()
+            && ends
+                .iter()
+                .any(|d| !d.marked && !d.lanes.is_empty() && opposite(c, d))
+    });
     pair_markings(&a.markings, &b.markings)
         .into_iter()
+        .filter(|&(kind, ..)| !cross || kind != MarkingKind::Lane)
         .map(|(kind, x, y)| (kind, follow(a, Edge::At(x), b, Edge::At(y))))
         .collect()
 }
@@ -960,7 +1076,7 @@ struct Share {
 /// Give each branch the lanes it continues, from left to right. When the counts do not add
 /// up, the widest and straightest branch is the main road and the others leave or join at
 /// its side.
-fn shares(a: &End, branches: &[&End]) -> Vec<Share> {
+fn shares(a: &End, branches: &[&End], groups: Option<&crate::connectivity::Groups>) -> Vec<Share> {
     let total = a.lanes.len();
     let counts = branches
         .iter()
@@ -973,12 +1089,28 @@ fn shares(a: &End, branches: &[&End]) -> Vec<Share> {
         })
         .unwrap_or(0);
     let exact = counts.iter().sum::<usize>() == total;
+    // A lane can feed either branch. Keep the two outside curbs and reject
+    // assignments with gaps or overlapping interior dividers.
+    let groups = groups.filter(|g| {
+        g.fan.is_none()
+            && g.trunk == a.index
+            && g.starts[branches[0].index] == 0
+            && g.starts[branches[branches.len() - 1].index] + counts[counts.len() - 1] == total
+            && branches.windows(2).all(|pair| {
+                let [b, c] = [pair[0], pair[1]];
+                let end = g.starts[b.index] + b.lanes.len();
+                let next = g.starts[c.index];
+                next == end || (!exact && next + 1 == end)
+            })
+    });
     let mut next = 0;
     counts
         .iter()
         .enumerate()
         .map(|(i, &n)| {
-            let first = if exact {
+            let first = if let Some(g) = groups {
+                g.starts[branches[i].index]
+            } else if exact {
                 next
             } else if i < main || (i == main && main == 0) {
                 0
@@ -1008,6 +1140,41 @@ fn shares(a: &End, branches: &[&End]) -> Vec<Share> {
         .collect()
 }
 
+/// A mapped carriageway can fan out from a shared node before running
+/// parallel to the trunk. End the curve on that parallel stretch so the
+/// diagonal at the node cannot pull the lanes back towards the median.
+fn median_cut(axis: &[[f64; 2]], trunk: f64, cut: f64, limit: f64) -> f64 {
+    let alignment = |s| {
+        let (_, d) = sample(axis, s);
+        -(trunk.cos() * d[0] + trunk.sin() * d[1])
+    };
+    if alignment(cut) >= 12_f64.to_radians().cos() {
+        return cut;
+    }
+    (1..=20)
+        .map(f64::from)
+        .take_while(|&s| s <= limit)
+        .find(|&s| s > cut && alignment(s) >= 6_f64.to_radians().cos())
+        .unwrap_or(cut)
+}
+
+fn widen_median(ends: &mut [End], single: usize, order: &[usize], taper: f64) {
+    let trunk = &ends[single];
+    if let [out, back] = *order
+        && !trunk.traffic.contains(&0)
+        && ends[out].traffic[0] == 0
+        && ends[back].traffic[1] == 0
+        && ends[out].traffic[1] > trunk.traffic[0]
+        && ends[back].traffic[0] > trunk.traffic[1]
+    {
+        let angle = trunk.angle;
+        for i in [out, back] {
+            let e = &mut ends[i];
+            e.trim = median_cut(&e.axis, angle, e.trim.max(taper).min(e.limit), e.limit);
+        }
+    }
+}
+
 /// A split or merge has no inside corner between its branches. Join each branch to the
 /// lanes it continues, and close the wedge between neighbours up to the nose.
 fn fork(
@@ -1016,12 +1183,14 @@ fn fork(
     frame: &Frame,
     bridge: bool,
     [curbs, outers]: [&Corners; 2],
+    groups: Option<&crate::connectivity::Groups>,
+    seam: &[[f64; 2]],
 ) -> Option<Junction> {
     let count = ends.len();
     let order = (1..count).map(|i| (single + i) % count).collect::<Vec<_>>();
     let shares = {
         let branches = order.iter().map(|&i| &ends[i]).collect::<Vec<_>>();
-        shares(&ends[single], &branches)
+        shares(&ends[single], &branches, groups)
     };
     // Taper over the distance each branch has to move sideways or change its width.
     let mut taper = 0_f64;
@@ -1035,6 +1204,7 @@ fn fork(
         let rate = if a.class == RoadClass::Fast { 8. } else { 4. };
         taper = taper.max((step * rate + half * bend.tan() + 0.01).min(20.));
     }
+    widen_median(ends, single, &order, taper);
     let mut trims = vec![0.; count];
     for e in &mut *ends {
         e.trim = e.trim.max(taper.min(e.limit));
@@ -1111,12 +1281,143 @@ fn fork(
         },
         carriageway: world(frame, carriageway),
         sidewalk: world(frame, sidewalk),
-        markings: fork_markings(a, ends, &order, &shares)
+        markings: groups
+            .and_then(|g| merge_markings(a, ends, &order, g))
+            .unwrap_or_else(|| fork_markings(a, ends, &order, &shares, seam))
             .into_iter()
             .map(|(kind, line)| (kind, frame.line(&line)))
             .collect(),
         ..Junction::default()
     })
+}
+
+/// A wider carriageway can overlap the opposite share of the asphalt at a
+/// median. Its dividers must still come from its own direction of travel.
+fn median_lines(a: &End, out: &End, back: &End) -> Option<Vec<(MarkingKind, Ring)>> {
+    if a.traffic.contains(&0)
+        || a.traffic.iter().sum::<usize>() != a.lanes.len()
+        || out.traffic != [0, out.lanes.len()]
+        || back.traffic != [back.lanes.len(), 0]
+        || out.lanes.is_empty()
+        || back.lanes.is_empty()
+        || a.traffic == [out.lanes.len(), back.lanes.len()]
+    {
+        return None;
+    }
+    let center = a.markings.iter().position(|m| m.0 == MarkingKind::Center)?;
+    let mut lines = Vec::new();
+    let divider = a.markings[center].1;
+    for (branch, own, other, left, right) in [
+        (out, &a.markings[..center], back, divider, -a.curb[1]),
+        (back, &a.markings[center + 1..], out, a.curb[0], divider),
+    ] {
+        let pairs = pair_markings(own, &branch.markings);
+        if pairs.is_empty() {
+            continue;
+        }
+        // The curb curves can overlap on a shallow fork. Stop the divider
+        // before it runs across the opposing carriageway.
+        let mask = between(
+            curve(a, left, other, -other.curb[1]),
+            curve(a, right, other, other.curb[0]),
+        );
+        for (kind, x, y) in pairs {
+            if kind != MarkingKind::Lane {
+                continue;
+            }
+            let line = curve(a, x, branch, y);
+            let start = line[0];
+            let rule = ClipRule {
+                invert: true,
+                boundary_included: false,
+            };
+            if let Some(piece) = line
+                .clip_by(&mask, FillRule::NonZero, rule)
+                .into_iter()
+                .find(|p| distance(p[0], start).min(distance(p[p.len() - 1], start)) < 0.01)
+            {
+                lines.push((kind, piece));
+            }
+        }
+    }
+    Some(lines)
+}
+
+/// Keep the pieces attached to the roads. A shared divider starts
+/// inside the other branch, where rounding can leave a stray sliver.
+fn clip_fork_divider(
+    result: &mut Vec<(MarkingKind, Ring)>,
+    kind: MarkingKind,
+    line: &Ring,
+    mask: &[Polygon],
+    shared: bool,
+) {
+    let rule = ClipRule {
+        invert: true,
+        boundary_included: false,
+    };
+    let (start, end) = (line[0], line[line.len() - 1]);
+    let pieces = line.clip_by(&mask, FillRule::NonZero, rule);
+    for piece in pieces {
+        let touches = |q| distance(piece[0], q).min(distance(piece[piece.len() - 1], q)) < 0.01;
+        if touches(end) || (!shared && touches(start)) {
+            result.push((kind, piece));
+        }
+    }
+}
+
+/// A branch continuing into the middle lanes of a wider road keeps
+/// its dividers. Where the other approach fans out across those lanes,
+/// stop its dividers at the edge of the continuing traffic.
+fn merge_markings(
+    a: &End,
+    ends: &[End],
+    order: &[usize],
+    g: &crate::connectivity::Groups,
+) -> Option<Vec<(MarkingKind, Ring)>> {
+    let fan = g.fan?;
+    if g.trunk != a.index || order.len() != 2 {
+        return None;
+    }
+    let (b, c) = if ends[order[0]].index == fan {
+        (&ends[order[1]], &ends[order[0]])
+    } else {
+        (&ends[order[0]], &ends[order[1]])
+    };
+    let start = g.starts[b.index];
+    let end = start + b.lanes.len();
+    if start == 0 || end >= a.lanes.len() || b.lanes.len() < 2 || c.lanes.len() + 1 != a.lanes.len()
+    {
+        return None;
+    }
+    let (l, r) = (a.lanes[start][0], a.lanes[end - 1][1]);
+    let own = a
+        .markings
+        .iter()
+        .copied()
+        .filter(|m| m.1 < l - 0.1 && m.1 > r + 0.1)
+        .collect::<Vec<_>>();
+    let mut result = pair_markings(&own, &b.markings)
+        .into_iter()
+        .map(|(k, x, y)| (k, curve(a, x, b, y)))
+        .collect::<Vec<_>>();
+    if result.is_empty() {
+        return None;
+    }
+    let mask = between(curve(a, l, b, -b.curb[1]), curve(a, r, b, b.curb[0]));
+    let others = a
+        .markings
+        .iter()
+        .copied()
+        .filter(|m| m.1 >= l - 0.1 || m.1 <= r + 0.1)
+        .collect::<Vec<_>>();
+    for (kind, x, y) in pair_markings(&others, &c.markings) {
+        if kind != MarkingKind::Lane {
+            return None;
+        }
+        clip_fork_divider(&mut result, kind, &curve(a, x, c, y), &mask, true);
+    }
+    Some(result)
 }
 
 /// Lane lines through a fork: each branch's own, and the ones between branches.
@@ -1125,7 +1426,10 @@ fn fork_markings(
     ends: &[End],
     order: &[usize],
     shares: &[Share],
+    seam: &[[f64; 2]],
 ) -> Vec<(MarkingKind, Ring)> {
+    let one_way =
+        (0..2).any(|d| a.traffic[d] == 0 && order.iter().all(|&i| ends[i].traffic[1 - d] == 0));
     let mut result = Vec::new();
     for (&i, share) in order.iter().zip(shares) {
         let b = &ends[i];
@@ -1137,10 +1441,97 @@ fn fork_markings(
             .filter(|m| m.1 < l - 0.1 && m.1 > r + 0.1)
             .collect::<Vec<_>>();
         for (kind, x, y) in pair_markings(&own, &b.markings) {
-            result.push((kind, curve(a, x, b, y)));
+            // A short branch can end at a driveway before it clears a
+            // disappearing middle lane. A divider ending in that gap would
+            // sweep across the through lane and back again.
+            if kind == MarkingKind::Lane && b.trim >= b.limit && shares.len() == 2 {
+                let p = b.endpoint(y).0;
+                let offset = a.angle.cos() * p[1] - a.angle.sin() * p[0];
+                if offset < shares[0].range[1] && offset > shares[1].range[0] {
+                    continue;
+                }
+            }
+            let line = curve(a, x, b, y);
+            // At a bend one approach can be trimmed well past the
+            // taper. A shortcut across its lanes is not a divider.
+            if kind == MarkingKind::Lane && one_way && b.trim > 20. && b.trim > 3. * a.trim {
+                let lane = follow(a, Edge::At(x), b, Edge::At(y));
+                if line.iter().any(|&p| project(&lane, p).0 > 1.) {
+                    continue;
+                }
+            }
+            if !matches!(kind, MarkingKind::Lane | MarkingKind::Center) {
+                result.push((kind, line));
+                continue;
+            }
+            let mut mask = Vec::new();
+            let mut shared = false;
+            for (&j, other) in order.iter().zip(shares) {
+                if i == j {
+                    continue;
+                }
+                let [left, right] = other.range;
+                let c = &ends[j];
+                // A shared centre line on a two-way fork must not split
+                // into two lines through the same patch of travel lanes.
+                // At a one-way fork even an outside divider can swing
+                // across the other branch when the branches share a lane.
+                // At a two-way fork an incoming branch on the left
+                // crosses the opposing half of the road before merging.
+                if !a.traffic.contains(&0)
+                    && !b.traffic.contains(&0)
+                    && c.traffic.contains(&0)
+                    && other.outside[0] != other.outside[1]
+                    && ((other.outside[0] && c.traffic[1] == 0)
+                        || (other.outside[1] && c.traffic[0] == 0))
+                {
+                    mask.extend(between(
+                        curve(a, a.curb[0], c, -c.curb[1]),
+                        curve(a, -a.curb[1], c, c.curb[0]),
+                    ));
+                }
+                let adjacent = (l - right).abs() < 0.1 || (r - left).abs() < 0.1;
+                let overlap = shares.len() == 2 && l > right && r < left;
+                if x < left - 0.1 && x > right + 0.1 {
+                    shared = true;
+                } else if !(one_way && adjacent || overlap && kind == MarkingKind::Lane) {
+                    continue;
+                }
+                // A short branch can end its taper before the other
+                // divider clears it. Include the approach up to the
+                // far cut, following its actual bend.
+                if (overlap || b.trim > c.length) && kind == MarkingKind::Lane {
+                    let end = b.trim.max(c.trim).min(line_length(&c.axis));
+                    mask.extend(between(
+                        c.edge(Edge::Curb(0), 0., end),
+                        c.edge(Edge::Curb(1), 0., end),
+                    ));
+                }
+                mask.extend(between(
+                    curve(a, left, c, -c.curb[1]),
+                    curve(a, right, c, c.curb[0]),
+                ));
+            }
+            if mask.is_empty() {
+                result.push((kind, line));
+            } else {
+                clip_fork_divider(&mut result, kind, &line, &mask, shared);
+            }
         }
     }
-    // The line between two branches runs up to the point where they part.
+    branch_dividers(&mut result, a, ends, order, shares, seam);
+    result
+}
+
+/// The line between two branches runs up to the point where they part.
+fn branch_dividers(
+    result: &mut Vec<(MarkingKind, Ring)>,
+    a: &End,
+    ends: &[End],
+    order: &[usize],
+    shares: &[Share],
+    seam: &[[f64; 2]],
+) {
     for (pair, share) in order.windows(2).zip(shares.windows(2)) {
         let (b, c) = (&ends[pair[0]], &ends[pair[1]]);
         let left = curve(a, share[0].range[1], b, b.width(false)[0]);
@@ -1157,6 +1548,13 @@ fn fork_markings(
             continue;
         };
         let mut line = vec![a.endpoint(x).0];
+        // Branch trims can differ when a driveway cuts just one of the ways.
+        // Their shared edge already follows the divider from the trunk node.
+        if !seam.is_empty() {
+            line.extend_from_slice(seam);
+            result.push((kind, line));
+            continue;
+        }
         line.extend(
             left.iter()
                 .zip(&right)
@@ -1168,7 +1566,6 @@ fn fork_markings(
             result.push((kind, line));
         }
     }
-    result
 }
 
 /// Drop points and slivers below a centimetre. They only come from rounding, and offsetting

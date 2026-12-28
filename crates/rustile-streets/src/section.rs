@@ -371,6 +371,19 @@ impl<'a> Tags<'a> {
                     turns.len()
                 }
             })
+        } else if total == Some(2)
+            && center == 0
+            && matches!(self.get("oneway"), Some("no" | "false" | "0"))
+            && self.get("turn:lanes:forward").is_none()
+            && self.get("turn:lanes:backward").is_none()
+            && matches!(
+                (self.count("lanes:forward"), self.count("lanes:backward")),
+                (Some(2), None) | (None, Some(2))
+            )
+        {
+            // A two-lane road explicitly open both ways needs a lane in
+            // each direction, even if one count repeats the total.
+            1
         } else if let Some(n) = explicit(d) {
             n
         } else if let Some(n) = total {

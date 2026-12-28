@@ -223,7 +223,9 @@ All geometry here is in metres around a local frame, with positive offsets to th
   - `offset.rs`: parallel lines and flat-ended strips at an offset from the centre line.
 - **Network and junctions**
   - `network.rs`: joins road segments by OSM node id into a network (a crossing at another level never makes a junction).
+  - `divided.rs` aligns the axes of adjoining carriageways at a median or a short merge followed by a split.
   - `junction.rs`: trims road ends at a junction and joins them with smooth corners; carries strips (bike lanes, bus lanes) through.
+  - `connectivity.rs` reads direct lane connections at one-way forks.
   - `lanes.rs`: lanes that come and go: which side a turn pocket opens on, and entry and exit lanes at motorway slip roads.
 - **Paint and details**
   - `markings.rs`: lane lines, parking bays, lane arrows, stop bars.
@@ -313,6 +315,7 @@ mise run fix       # apply clippy's fixes, then format
 - **Unit tests** live next to the code (`#[cfg(test)]`), plus `tests.rs` modules in `rustile-shortbread` (profile behaviour per tag combination), `rustile-streets` (street geometry) and `rustile-osm`.
 - **End-to-end:** `pipeline.rs` `monaco_mlt_and_mvt_agree` builds Monaco as MLT and MVT and checks that both decode to the same features. It **silently passes when `data/in/monaco.osm.pbf` is missing**, so run `mise run data:monaco` once locally. CI downloads it.
 - **Byte identity:** build Romania (`mise run data:romania data:water`) before and after the change, then `cmp` the two `.pmtiles` files. Compare PMTiles, not MBTiles: SQLite files differ in layout even when the tiles are the same.
+- **Street geometry across a country:** the fixtures only hold the places somebody reported. After changing `rustile-streets`, build Romania as MVT before and after and compare the changed z15 tiles: features per layer and kind (a crossing that vanished shows up here), overlap between the surfaces of roads on one level, and the asphalt and lane lines on both sides of each tile edge. Then look at the largest differences.
 - **Look at it:** `mise run build:monaco` or `build:romania`, then `mise run serve`, and open <http://localhost:8080/?source=…>. Street layers are best checked in rustroute's viewer or `viewer/structures`.
 - **Statistics:** `rustile inspect <archive>` gives tiles and bytes per zoom, features and bytes per layer, and the largest tiles.
 - **Against Planetiler:** `mise run bench:romania` builds both, then `mise run diff:romania` compares layer summaries. Use a `--no-merge` build for comparable counts. The `bench.yml` workflow does the same on every push to `master` that touches the code.
@@ -322,6 +325,7 @@ mise run fix       # apply clippy's fixes, then format
 - rustroute's viewer draws routes on top of the street layers, served by a Martin on `:3001` from `data/out/streets.mbtiles`. After rebuilding the street tiles into a new file, swap it in and restart that Martin.
 - `rustile-streets/src/section.rs` and rustroute's `section.rs` must read cross-sections the same way. Change both together and regenerate rustroute's `section-vectors.json` from rustile.
 - `rustile-streets/src/lanes.rs` (which side a turn lane opens on, motorway entry and exit lanes) has a counterpart in rustroute's `lanes/streets.rs`, or routes leave the drawn lanes. Change both together.
+- `divided.rs` (axes moved at medians and short merges) has a counterpart in rustroute's `lanes/divided.rs`, and the lane shares, tapers and trims of `junction.rs` have one in `lanes/joins.rs`. Change those together too.
 - How a lane *looks* (widths, joins, markings) is fixed here; which lane a *route* uses is fixed in rustroute.
 
 ## Detailed notes by area
@@ -394,7 +398,12 @@ Things learned the hard way. Check here before redoing an experiment.
 
 - **Corners look past short segments.** Crossings and tag changes split a side street a few metres from the junction. The corner then continues along the road behind the short piece (`Arm::beyond`), and `clip_sidewalks` removes the sidewalks it covers.
 - **Clean polygons before offsetting them.** Slivers from rounding made i_overlay's `outline` take up to 16 s for a single junction (`clean` in `junction.rs`). Offsetting in and out with miter joins also shoots needles out of small notches, so the result is cut to the original shape.
-- **Turn pockets shift the whole way** (`pocket_shifts`): the lanes that carry on line up with the neighbouring road that lacks the pocket. If the neighbour at either end has the same lane counts, the way stays put, or every lane jumps there. Ways with `placement` are never moved. The shift happens after the cross-section is read, so rustroute repeats it in its own `lanes/streets.rs`.
+- **A turn pocket can span several ways.** `PocketShifts` links matching cross-sections at simple way boundaries and resolves their offsets together, reversing the sign for reversed ways. A same-count neighbour without the pocket pins the group, as does a merge that supplies all its lanes. That merge needs two carriageways of at least two lanes each: a one-lane side street next to a pocket does not supply it. Explicit `placement` takes precedence. Keep rustroute's `lanes/streets.rs` in sync.
+- **A divided road can be wider than the gap between its mapped axes.** `divided.rs` adjusts the branch axes before drawing the network. The original bearings keep the arms in order, and the junction cuts stay on the parallel part so the join curves cannot pinch the lanes again. When looking through a tag change, reuse any axis already fitted at the far end of the median. Otherwise the shape depends on which node id sorts first.
+  - Only driving lanes can run side by side. A branch with a sidewalk, parking or shoulder on its inner edge keeps its mapped axis, or that strip is drawn on the other carriageway.
+  - Anything found by its OSM node on the road has to move along with the axis. Crossings are (`follow` in `network.rs`), and the footway through the node does not count as a road there.
+- **Turn pockets can open on both sides at once.** Unequal widths make the curb shifts a poor guide to which dividers carry on. Match the through dividers by their offsets in metres, reversing the sign because both arms point away from the node.
+- **Connectivity describes movements.** Pass 1 keeps via-node movements for `--streets` outside the member-way index. Lane numbers run left to right in travel order, reversed on the incoming trunk of a split when looking out from the node. On Timișoara way 187679768 two incoming lanes lead to lane 4. Use physical order there and the unambiguous two-plus-three grouping at the exit. A driveway on the three-lane exit splits the way before the carriageways clear each other.
 - **A slip road's node says little about where lanes split.** Mappers lead the link to the motorway's centre line, so the extra lane also runs on past the node until the link is clear of the motorway (`alongside`).
 - **A crossing's direction comes from the paths at its node** only when they run straight through. At a bend, as on a traffic island, the stripes go square across the road.
 
