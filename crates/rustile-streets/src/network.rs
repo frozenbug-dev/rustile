@@ -130,31 +130,13 @@ pub fn render_network_with_connectivity(
     let mut roads = segments
         .iter()
         .zip(contexts)
-        .map(|(s, ctx)| {
-            let arrows = s.section.turns.iter().any(Option::is_some);
-            if crossings.is_empty() || (ctx.signals.is_empty() && !arrows) {
-                return s.section.render(s.line, &ctx);
+        .enumerate()
+        .map(|(i, (s, ctx))| {
+            let mut road = render_road(s, &ctx, &crossings)?;
+            if ctx.arms.iter().all(|&n| n >= 3) {
+                omit_isolated_center(&mut road, segments, &ends, i);
             }
-            let bounds = Bounds::new(s.line, 1e-7);
-            let nearby: Vec<_> = ctx
-                .crossings
-                .iter()
-                .chain(
-                    crossings
-                        .iter()
-                        .filter(|c| c.structure.level() == s.section.structure.level())
-                        .flat_map(|c| &c.lines),
-                )
-                .filter(|line| bounds.meets(line))
-                .cloned()
-                .collect();
-            s.section.render(
-                s.line,
-                &Approaches {
-                    crossings: &nearby,
-                    ..ctx
-                },
-            )
+            Some(road)
         })
         .collect::<Vec<_>>();
     for pair in medians {
@@ -171,6 +153,61 @@ pub fn render_network_with_connectivity(
         crossings,
         junctions,
     }
+}
+
+fn render_road(
+    s: &RoadSegment<'_>,
+    ctx: &Approaches<'_>,
+    crossings: &[Stripes],
+) -> Option<StreetShapes> {
+    let arrows = s.section.turns.iter().any(Option::is_some);
+    if crossings.is_empty() || (ctx.signals.is_empty() && !arrows) {
+        return s.section.render(s.line, ctx);
+    }
+    let bounds = Bounds::new(s.line, 1e-7);
+    let nearby: Vec<_> = ctx
+        .crossings
+        .iter()
+        .chain(
+            crossings
+                .iter()
+                .filter(|c| c.structure.level() == s.section.structure.level())
+                .flat_map(|c| &c.lines),
+        )
+        .filter(|line| bounds.meets(line))
+        .cloned()
+        .collect();
+    s.section.render(
+        s.line,
+        &Approaches {
+            crossings: &nearby,
+            ..*ctx
+        },
+    )
+}
+
+/// The short two-way link across a staggered junction can exist only
+/// for the cross street. When both one-way approaches carry on straight,
+/// leave the crossing clear of a lone centreline shorter than a metre.
+fn omit_isolated_center(
+    road: &mut StreetShapes,
+    segments: &[RoadSegment<'_>],
+    ends: &Ends,
+    i: usize,
+) {
+    road.markings.retain(|(kind, line)| {
+        if *kind != crate::MarkingKind::Center
+            || line_length(line) * Frame::new(line[0]).scale >= 1.
+        {
+            return true;
+        }
+        let forward = |end| {
+            let arm = beyond(segments, ends, i, end)?;
+            let d = arm.section.oneway()?;
+            Some((d == crate::Direction::Forward) == arm.at_start)
+        };
+        !matches!((forward(0), forward(1)), (Some(a), Some(b)) if a != b)
+    });
 }
 
 /// At a narrow median the carriageways can still overlap beyond the

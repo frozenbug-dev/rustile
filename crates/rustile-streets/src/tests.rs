@@ -2821,3 +2821,64 @@ fn short_split_does_not_pull_a_divider_into_a_dropped_middle_lane() {
     assert_eq!(j.markings.len(), 1);
     assert!(j.markings[0].1.iter().all(|&p| frame().local(p)[1] < -1.5));
 }
+
+#[test]
+fn staggered_crossing_omits_only_an_isolated_centerline() {
+    // Mureș is one-way except for the few metres between the two
+    // arms of Ulpia Traiana. Keep both directions for crossing traffic.
+    let one = road(&[("oneway", "yes")]);
+    let two = road(&[("oneway", "no"), ("lanes", "2")]);
+    let side = road(&[("lanes", "1")]);
+    for (length, exit, marked) in [(7.2, &one, false), (7.2, &two, true), (20., &one, true)] {
+        let lines = [
+            frame().line(&[[-80., 0.], [0., 0.]]),
+            frame().line(&[[0., 0.], [length, 0.]]),
+            frame().line(&[[length, 0.], [80., 0.]]),
+            frame().line(&[[0., 0.], [0., -40.]]),
+            frame().line(&[[length, 40.], [length, 0.]]),
+        ];
+        let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+            nodes: [[1, 2], [2, 3], [3, 4], [2, 5], [6, 3]][i],
+            line: &lines[i],
+            section: [&one, &two, exit, &side, &side][i],
+            signals: &[],
+            crossings: &[],
+        });
+        let network = render_network(&segments);
+        let link = network.roads[1].as_ref().unwrap();
+        assert_eq!(link.parts.len(), 2);
+        assert_eq!(
+            link.markings
+                .iter()
+                .any(|(kind, _)| *kind == MarkingKind::Center),
+            marked,
+            "{length} m, trims {:?}",
+            link.trims
+        );
+    }
+}
+
+#[test]
+fn explicit_two_way_road_keeps_a_return_lane_when_one_count_repeats_the_total() {
+    // Jiul at Splaiul Nicolae Titulescu. The unqualified turn arrows
+    // don't say which direction they belong to on a two-way road.
+    for (oneway, extra, expected) in [
+        ("no", ("turn:lanes", "left|right"), [1, 1]),
+        ("no", ("lanes:backward", "0"), [2, 0]),
+        ("yes", ("turn:lanes", "left|right"), [2, 0]),
+        ("no", ("turn:lanes:forward", "left|right"), [2, 0]),
+    ] {
+        let section = CrossSection::read(&[
+            ("highway", "secondary"),
+            ("oneway", oneway),
+            ("lanes", "2"),
+            ("lanes:forward", "2"),
+            extra,
+        ])
+        .unwrap();
+        assert_eq!(
+            [Direction::Forward, Direction::Backward].map(|d| section.lanes(d)),
+            expected
+        );
+    }
+}
