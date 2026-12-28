@@ -1,0 +1,170 @@
+---
+title: External data
+description: Download global datasets and combine them with an OpenStreetMap extract.
+---
+
+import { Accordion, Accordions } from "fumadocs-ui/components/accordion"
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+External datasets add detail and context to your OpenStreetMap basemap. For example, you can add ocean polygons along coastlines, show neighboring countries as you zoom out, or use satellite data to show forests and farmland.
+
+This guide explains what each dataset adds, how to download it and how to include it in a build.
+
+## Choose your data sources
+
+| Dataset | Build option | File or directory inside `data/in/` | Effect |
+| --- | --- | --- | --- |
+| Simplified water | `--simplified-water-polygons` | `simplified-water-polygons-split-3857` | Ocean through z9 |
+| Full water | `--water-polygons` | `water-polygons-split-3857` | Ocean from z10 |
+| Natural Earth | `--natural-earth` | `natural-earth` | World context through z5, physical names and ocean depth |
+| Timezone Boundary Builder | `--timezones` | `timezones` | IANA zone polygons |
+| Nominatim | `--importance` | `wikimedia-importance.csv.gz` | Rank places and POIs using Wikipedia importance |
+| VersaTiles land cover | `--land-cover` | `land-cover.pmtiles` | Satellite cover through z10 |
+
+## Download optional datasets
+
+Each download covers the whole world. You can reuse the same files for any [regional extract](/first-map#use-your-own-data) or the [whole planet](/planet).
+
+For both CLI and Docker, run the download commands on your machine from the workspace root. They save the files under `data/in/`. The build examples assume you saved your OpenStreetMap extract as `data/in/region.osm.pbf`.
+
+<Accordions>
+<Accordion title="Ocean polygons">
+
+Download both sets of water polygons to cover all zoom levels. The full set is about 935 MB before extraction.
+
+```sh
+for name in simplified-water-polygons-split-3857 water-polygons-split-3857; do
+  curl -fL "https://osmdata.openstreetmap.de/download/$name.zip" \
+    -o "data/in/$name.zip" &&
+  unzip -qo "data/in/$name.zip" -d data/in &&
+  rm "data/in/$name.zip" || break
+done
+```
+
+</Accordion>
+<Accordion title="Natural Earth">
+
+Extract the ocean, lakes, boundaries, countries, geographic regions and bathymetry into one directory.
+
+```sh
+dir=data/in/natural-earth
+mkdir -p "$dir"
+for layer in \
+  110m/physical/ne_110m_ocean \
+  50m/physical/ne_50m_ocean \
+  10m/physical/ne_10m_ocean \
+  110m/physical/ne_110m_lakes \
+  50m/physical/ne_50m_lakes \
+  110m/cultural/ne_110m_admin_0_boundary_lines_land \
+  50m/cultural/ne_50m_admin_0_boundary_lines_land \
+  10m/cultural/ne_10m_admin_0_boundary_lines_land \
+  50m/cultural/ne_50m_admin_0_countries \
+  10m/physical/ne_10m_geography_regions_polys \
+  10m/physical/ne_10m_geography_marine_polys \
+  10m/physical/ne_10m_bathymetry_all; do
+  zip="$dir/${layer##*/}.zip"
+  curl -fL "https://naciscdn.org/naturalearth/$layer.zip" -o "$zip" &&
+  unzip -qo "$zip" -d "$dir" &&
+  rm "$zip" || break
+done
+```
+
+</Accordion>
+<Accordion title="Time zones">
+
+Use the shapefile that includes ocean time zones.
+
+```sh
+url=https://github.com/evansiroky/timezone-boundary-builder/releases/latest/download
+curl -fL "$url/timezones-with-oceans.shapefile.zip" -o data/in/timezones.zip &&
+  unzip -qoj data/in/timezones.zip -d data/in/timezones &&
+  rm data/in/timezones.zip
+```
+
+</Accordion>
+<Accordion title="Nominatim importance scores">
+
+Use `wget` for this download. rustile reads the compressed CSV directly.
+
+```sh
+wget -O data/in/wikimedia-importance.csv.gz.part \
+  https://nominatim.org/data/wikimedia-importance.csv.gz &&
+  mv data/in/wikimedia-importance.csv.gz.part data/in/wikimedia-importance.csv.gz
+```
+
+</Accordion>
+<Accordion title="VersaTiles land cover">
+
+Install the [VersaTiles CLI](https://github.com/versatiles-org/versatiles-rs). The following command reads the full global archive (about 4.4 GB) and converts it to a gzip-compressed PMTiles file. Allow extra disk space for the conversion.
+
+```sh
+url=https://download.versatiles.org/landcover-vector/landcover-vector.versatiles
+versatiles convert --compress gzip "$url" data/in/land-cover.pmtiles
+```
+
+Display the source credits from the archive, including © ESA WorldCover project 2021, CC BY 4.0.
+
+</Accordion>
+</Accordions>
+
+## Build with ocean polygons
+
+After extracting both water datasets, pass their directories to rustile.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/region.osm.pbf \
+  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
+  --water-polygons data/in/water-polygons-split-3857 -o data/out/region-ocean.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/region.osm.pbf \
+  --simplified-water-polygons in/simplified-water-polygons-split-3857 \
+  --water-polygons in/water-polygons-split-3857 -o out/region-ocean.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+## Build with all optional sources
+
+After [downloading all five datasets](#download-optional-datasets), run this command from your workspace root. It combines your regional extract with both ocean polygon sets, Natural Earth, time zones, importance scores and land cover. The result is `data/out/region-full.pmtiles`, so your original basemap stays intact.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/region.osm.pbf \
+  --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
+  --water-polygons data/in/water-polygons-split-3857 \
+  --natural-earth data/in/natural-earth \
+  --timezones data/in/timezones \
+  --importance data/in/wikimedia-importance.csv.gz \
+  --land-cover data/in/land-cover.pmtiles \
+  -o data/out/region-full.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/region.osm.pbf \
+  --simplified-water-polygons in/simplified-water-polygons-split-3857 \
+  --water-polygons in/water-polygons-split-3857 \
+  --natural-earth in/natural-earth \
+  --timezones in/timezones \
+  --importance in/wikimedia-importance.csv.gz \
+  --land-cover in/land-cover.pmtiles \
+  -o out/region-full.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>

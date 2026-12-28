@@ -23,7 +23,7 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
 
 ## Documentation
 
-The [Fumadocs site](docs/README.md) includes a first build, server setup, MapLibre examples and a reference for [all 52 layers](docs/content/layers/index.mdx). Run `cd docs && npm ci && npm run dev` with Node.js 24 or newer.
+The [Fumadocs site](docs/README.md) includes [CLI and Docker setup](docs/content/setup.mdx), a first build, server setup, MapLibre examples and a reference for [all 52 layers](docs/content/layers/index.mdx). Run `cd docs && npm ci && npm run dev` with Node.js 24 or newer.
 
 ## Compared to Planetiler
 
@@ -394,7 +394,7 @@ Every layer except `lane_arrows`, `bridge_profiles` and `tunnel_portals` has the
 
 ### Setup
 
-[mise](https://mise.jdx.dev) installs the toolchain (Rust, taplo, cargo-deny) and runs the project's tasks; `mise install` sets it up. The tasks also need `curl` and `unzip` to download data, and Docker to serve tiles and run the benchmark.
+See the [contributing guide](docs/content/contributing.mdx) for the development workflow. [mise](https://mise.jdx.dev) installs the toolchain (Rust, taplo, cargo-deny) and runs the project's tasks; `mise install` sets it up. The tasks also need `curl` and `unzip` to download data, and Docker to serve tiles and run the benchmark.
 
 ```sh
 cargo build --release   # the binary is target/release/rustile

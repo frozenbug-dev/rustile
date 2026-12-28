@@ -1,0 +1,135 @@
+---
+title: Output formats
+description: Choose a tile encoding, an archive format and how to package street and indoor layers.
+---
+
+import { Callout } from "fumadocs-ui/components/callout"
+import { RuntimeTabs, Tab } from "../src/runtime-tabs"
+
+The archive format determines how you store and serve your tiles. The tile encoding determines how your map application reads the features inside each tile.
+
+This guide helps you choose formats that work with your server and map application, then decide whether to package detailed streets and indoor maps with the basemap or in separate files.
+
+## Choose an archive
+
+The output filename sets the archive format. In the [Monaco tutorial](/first-map), `-o data/out/monaco.pmtiles` creates a PMTiles archive.
+
+| Extension | Storage | When to use it |
+| --- | --- | --- |
+| `.pmtiles` | A single file with a tile index | Serve from static storage with HTTP range requests or through Martin. |
+| `.mbtiles` | A SQLite database | Use a tile server or other tools that read MBTiles. |
+
+## Choose a tile encoding
+
+Both archives support both encodings. Set `--format` to match your client.
+
+| Encoding | Option | When to use it |
+| --- | --- | --- |
+| MapLibre Tiles | `--format mlt` (default) | Current MapLibre with an MLT source. Stored uncompressed for Martin. |
+| Mapbox Vector Tiles | `--format mvt` | Clients expecting MVT. Stored with gzip compression. |
+
+<Callout type="info" title="Why rustile defaults to MLT">
+
+MLT is the newer format. It stores geometry and properties in [separate columns](https://maplibre.org/maplibre-tile-spec/specification/), so each can use compression suited to its data. That can mean faster decoding and fewer bytes to download. [MapLibre’s benchmarks](https://maplibre.org/maplibre-tile-spec/benchmarks/) show the biggest gains on large, detailed tiles.
+
+rustile writes **MLT v1**. It does not support MLT v2. Use MVT if your map client cannot read MLT v1.
+
+</Callout>
+
+## Build an MVT archive
+
+Using the [Monaco extract](/first-map#download-the-monaco-extract), build an MBTiles database containing MVT tiles at zooms 12–14.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf \
+  --min-zoom 12 --max-zoom 14 --format mvt -o data/out/monaco-local.mbtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf \
+  --min-zoom 12 --max-zoom 14 --format mvt -o out/monaco-local.mbtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+To keep PMTiles storage instead, change just the output extension to `.pmtiles`. To keep MBTiles and use MLT, remove `--format mvt` and serve with Martin 2.1.0 or newer.
+
+See [Inspect and compare](/inspect#compare-encodings) to compare both encodings or [Serve and style a map](/maplibre) to configure MapLibre.
+
+## Separate or combined archives
+
+Choose separate files if you want to rebuild or load detailed streets and indoor maps independently. Choose one combined file if you want a single source for every layer. Both approaches work with either archive format and tile encoding.
+
+### Three independent files
+
+Use the same [Monaco extract](/first-map#download-the-monaco-extract) for all three commands. If you already built the basemap with the same extract, skip the first command.
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf -o data/out/monaco.pmtiles
+rustile build --osm data/in/monaco.osm.pbf --streets-only -o data/out/monaco-streets-only.pmtiles
+rustile build --osm data/in/monaco.osm.pbf --indoor-only -o data/out/monaco-indoor-only.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf -o out/monaco.pmtiles
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf --streets-only -o out/monaco-streets-only.pmtiles
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf --indoor-only -o out/monaco-indoor-only.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+| File | Tiles | What belongs here |
+| --- | --- | --- |
+| `monaco.pmtiles` | z0–14 | Basemap, street names and roads under construction |
+| `monaco-streets-only.pmtiles` | z15 | [Eleven street layers](/layers/streets) including lanes, markings and structure profiles |
+| `monaco-indoor-only.pmtiles` | z15 | [Five indoor layers](/layers/indoor) including rooms and building outlines |
+
+Both standalone flags set both zoom limits to 15. Use one per build. Pass extra data sources only to the basemap command. With a new OSM snapshot, rebuild related archives together to keep roads and buildings aligned.
+
+### One combined file
+
+<RuntimeTabs>
+<Tab value="CLI">
+
+```sh
+rustile build --osm data/in/monaco.osm.pbf \
+  --streets --indoor -o data/out/monaco-all.pmtiles
+```
+
+</Tab>
+<Tab value="Docker">
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/data:/data" \
+  quay.io/frozenbug/rustile:latest build --osm in/monaco.osm.pbf \
+  --streets --indoor -o out/monaco-all.pmtiles
+```
+
+</Tab>
+</RuntimeTabs>
+
+Either flag also works alone. A combined build raises the maximum zoom to 15 and includes the usual basemap at that zoom. Setting `--min-zoom 15` still includes the basemap. A style can share one source across every layer.
+
+## Update a server
+
+[Update rustile](/setup) on the build host and keep your existing basemap inputs. For construction lines alone, rebuild the basemap and deploy the updated style. For lane changes alone, rerun the standalone street command. Put completed archives in the directory served by Martin and check the [catalog and metadata](/inspect).
+
+The repository also includes a [server rebuild script example](https://github.com/frozenbug-dev/rustile/blob/master/docs/server-rebuild.md) with optional basemap inputs.

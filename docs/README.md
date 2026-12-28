@@ -1,6 +1,6 @@
 # rustile documentation
 
-Read the [introduction](content/index.mdx), [first map guide](content/first-map.mdx), [layer directory](content/layers/index.mdx), [server rebuild instructions](server-rebuild.md) or [planet build results](planet/README.md).
+Read the [introduction](content/index.mdx), [setup guide](content/setup.mdx), [contributing guide](content/contributing.mdx), [first map guide](content/first-map.mdx), [layer directory](content/layers/index.mdx), [server rebuild instructions](server-rebuild.md) or [planet build results](planet/README.md).
 
 The searchable site uses [Fumapress](https://press.fumadocs.dev/docs) on Fumadocs. With Node.js 24 or newer, run these commands from the repository root.
 

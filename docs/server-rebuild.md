@@ -4,28 +4,26 @@
 
 ## Build
 
-Run from the updated repository root with the same OSM extract for all three builds. Change `region` to match your extract. The example uses the standard Romania inputs. Keep your server’s existing basemap options and omit any optional inputs you don’t use.
+[Install the CLI](content/setup.mdx) on the build host. Run from the updated repository root with the same OSM extract for all three builds. Change `region` to match your extract. The example uses the standard Romania inputs. Keep your server’s existing basemap options and omit any optional inputs you don’t use.
 
 ```sh
 set -e
 region=romania
 osm="data/in/$region.osm.pbf"
 mkdir -p data/out
-mise exec -- cargo build --release -p rustile-cli
-rustile=target/release/rustile
 
 # Basemap, z0–14, including roads under construction
-"$rustile" build --osm "$osm" -o "data/out/$region.pmtiles" \
+rustile build --osm "$osm" -o "data/out/$region.pmtiles" \
   --natural-earth data/in/natural-earth \
   --water-polygons data/in/water-polygons-split-3857 \
   --simplified-water-polygons data/in/simplified-water-polygons-split-3857 \
   --timezones data/in/timezones --importance data/in/wikimedia-importance.csv.gz
 
 # Detailed streets, 11 layers at z15
-"$rustile" build --osm "$osm" --streets-only -o "data/out/$region-streets-only.pmtiles"
+rustile build --osm "$osm" --streets-only -o "data/out/$region-streets-only.pmtiles"
 
 # Building interiors and outlines, 5 layers at z15
-"$rustile" build --osm "$osm" --indoor-only -o "data/out/$region-indoor-only.pmtiles"
+rustile build --osm "$osm" --indoor-only -o "data/out/$region-indoor-only.pmtiles"
 ```
 
 Each `-only` flag sets both zoom limits to 15. Use one per command and leave out basemap inputs. The original `--streets` and `--indoor` flags still produce combined archives. MLT is the default. Use `--format mvt` for MVT or change the output suffix to `.mbtiles` for MBTiles.
