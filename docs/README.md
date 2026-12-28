@@ -22,4 +22,16 @@ npm run build
 npm start
 ```
 
-The check reads the Rust layer declarations in the parent checkout, verifies the documented names, types and sample properties, and validates the style snippets with MapLibre. The production build writes the site to `dist/`. Set `DOCS_BASE_URL` to the public site origin before building for absolute sitemap URLs. Leave it unset for local builds.
+The check reads the Rust layer declarations in the parent checkout, verifies the documented names, types and sample properties, and validates the style snippets with MapLibre. The production build writes the site to `dist/`.
+
+## Publish to GitHub Pages
+
+The [documentation workflow](../.github/workflows/docs.yml) checks pull requests and publishes [the site](https://frozenbug-dev.github.io/rustile/) when changes to the docs or workflow reach `master`. To republish, run **Documentation** from the Actions tab with `master` selected. The repository’s Pages source must be **GitHub Actions**.
+
+The workflow uses the Pages URL for links, assets and the sitemap. To reproduce the project site build locally, run this from `docs/`.
+
+```sh
+DOCS_BASE_URL=https://frozenbug-dev.github.io/rustile npm run build
+```
+
+Only `dist/public/` is published. Leave `DOCS_BASE_URL` unset for local development at the site root.
