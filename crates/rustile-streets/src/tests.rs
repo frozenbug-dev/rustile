@@ -2639,3 +2639,30 @@ fn crossings_move_with_a_carriageway_beside_the_median() {
     assert_eq!(widths.len(), 3, "{widths:?}");
     assert!(network.crossings.iter().all(|c| !c.polygons.is_empty()));
 }
+
+#[test]
+fn shared_lanes_do_not_paint_two_dividers_across_a_fork() {
+    for merging in [false, true] {
+        let ring = road(&[("junction", "roundabout"), ("lanes", "2")]);
+        let exit = road(&[("oneway", "yes"), ("lanes", "2")]);
+        let lines = [[-100., 0.], [100., 0.], [100., -70.]].map(|end| {
+            let mut line = frame().line(&[[0., 0.], end]);
+            if merging == (end[0] > 0.) {
+                line.reverse();
+            }
+            line
+        });
+        let arms = [0, 1, 2].map(|i| Arm {
+            line: &lines[i],
+            section: if i == 2 { &exit } else { &ring },
+            at_start: (i != 0) != merging,
+            beyond: None,
+        });
+        let j = junction(&arms).unwrap();
+        assert_eq!(j.markings.len(), 2);
+        for (kind, line) in j.markings {
+            assert_eq!(kind, MarkingKind::Lane);
+            assert!(line.iter().all(|&p| frame().local(p)[0] > 0.));
+        }
+    }
+}

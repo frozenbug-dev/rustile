@@ -1219,7 +1219,40 @@ fn fork_markings(
             .filter(|m| m.1 < l - 0.1 && m.1 > r + 0.1)
             .collect::<Vec<_>>();
         for (kind, x, y) in pair_markings(&own, &b.markings) {
-            result.push((kind, curve(a, x, b, y)));
+            let line = curve(a, x, b, y);
+            // At a roundabout exit or wide split, both branches can inherit
+            // the same divider. Paint it only beyond the shared asphalt.
+            let mut mask = Vec::new();
+            if kind == MarkingKind::Lane {
+                for (&j, other) in order.iter().zip(shares) {
+                    let [left, right] = other.range;
+                    if i != j && x < left - 0.1 && x > right + 0.1 {
+                        let c = &ends[j];
+                        mask.extend(between(
+                            curve(a, left, c, -c.curb[1]),
+                            curve(a, right, c, c.curb[0]),
+                        ));
+                    }
+                }
+            }
+            if mask.is_empty() {
+                result.push((kind, line));
+            } else {
+                let rule = ClipRule {
+                    invert: true,
+                    boundary_included: false,
+                };
+                // Keep only the piece attached to the branch. Rounding at
+                // the shared start can leave an isolated sliver there.
+                let end = b.endpoint(y).0;
+                if let Some(part) = line
+                    .clip_by(&mask, FillRule::NonZero, rule)
+                    .into_iter()
+                    .find(|p| distance(p[0], end).min(distance(p[p.len() - 1], end)) < 0.01)
+                {
+                    result.push((kind, part));
+                }
+            }
         }
     }
     // The line between two branches runs up to the point where they part.
