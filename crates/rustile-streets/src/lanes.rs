@@ -123,6 +123,15 @@ impl CrossSection {
             || (self.class == RoadClass::Fast && !self.placed && self.parts.len() > 2)
     }
 
+    /// A private entrance can split a turn pocket on the map while being
+    /// absent from the routing graph. A merge lane may end at the entrance.
+    pub fn continues_turn_pocket(&self, other: &Self) -> bool {
+        self.oneway().is_some()
+            && self.turns == other.turns
+            && !self.turns.iter().flatten().any(|t| t.contains("merge_to_"))
+            && same_pocket(self, other, false)
+    }
+
     /// Move the road sideways by a shift from [`pocket_shifts`].
     pub fn shift(&mut self, metres: f64) {
         self.line_offset += metres;

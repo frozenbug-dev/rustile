@@ -321,6 +321,8 @@ Eleven layers at z15 only, added after the Shortbread layers when the build runs
 
 At one-way forks, rustile uses OSM `type=connectivity` relations with a single via node when the direct lane connections agree with the lane counts and physical order. Movements that require a lane change do not determine the position of a divider. With missing or ambiguous connections, the renderer uses lane counts and road geometry. Where the mapped connections divide the lanes into separate groups, the branches run side by side until there is room for them to separate. At a shared merge the through lanes can continue into the middle of the wider road. Where two roads merge for a short stretch and split again, matching lanes stay side by side through both junctions. At junctions with four or more arms, lane dividers stop where shallow one-way approaches overlap.
 
+Lane dividers stop where neighboring approaches share the same asphalt. A parking or cycle lane ending at a widening keeps its own edge separate from the new driving lane. Matching turn pockets can continue past a private entrance, even when the entrance splits the road into two OSM ways.
+
 Elevated surfaces, edges and markings can carry a `profile` string linking them to the samples for one span. A junction can instead carry a fixed `height` in metres shared by all adjoining cuts. Both fields are optional.
 
 Every layer except `lane_arrows`, `bridge_profiles` and `tunnel_portals` has these columns:

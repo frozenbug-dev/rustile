@@ -576,6 +576,7 @@ struct Way {
     line: Ring,
     section: CrossSection,
     path: bool,
+    restricted: bool,
 }
 
 impl Way {
@@ -583,7 +584,7 @@ impl Way {
         buf.clear();
         let mut e = Encoder(buf);
         e.i64(self.id);
-        e.u8(u8::from(self.path));
+        e.u8(u8::from(self.path) | u8::from(self.restricted) << 1);
         e.u32(u32::try_from(self.refs.len()).expect("below 2^32 nodes"));
         for &id in &self.refs {
             e.i64(id);
@@ -595,12 +596,13 @@ impl Way {
     fn decode(data: &[u8]) -> Self {
         let mut d = Decoder(data);
         let id = d.i64();
-        let path = d.u8() != 0;
+        let flags = d.u8();
         let refs = (0..d.u32()).map(|_| d.i64()).collect();
         let line = d.points();
         Self {
             id,
-            path,
+            path: flags & 1 != 0,
+            restricted: flags & 2 != 0,
             refs,
             line,
             section: CrossSection::decode(&mut d),
@@ -839,6 +841,10 @@ impl Extension {
             line,
             section,
             path,
+            restricted: w
+                .tags
+                .iter()
+                .any(|&(k, v)| k == "access" && matches!(v, "no" | "private")),
         };
         way.encode(&mut block.buf);
         if let Some(ways) = &mut block.ways {
@@ -1136,7 +1142,8 @@ fn segment_ways(
                     // Skip geometry decoding at junctions without a bridge or a turn pocket.
                     entry.push(
                         u8::from(raised(&way.section.structure))
-                            | u8::from(way.section.has_pockets()) << 1,
+                            | u8::from(way.section.has_pockets()) << 1
+                            | u8::from(way.restricted) << 2,
                     );
                     entry.extend_from_slice(buf);
                     for node in nodes
@@ -1217,7 +1224,12 @@ fn file_arms(
                     } else {
                         ground = true;
                     }
-                    Some((source, ([v(0), v(1)], [v(2), v(3)]), segment))
+                    Some((
+                        source,
+                        ([v(0), v(1)], [v(2), v(3)]),
+                        segment,
+                        data[16] & 4 != 0,
+                    ))
                 })
                 .collect::<Vec<_>>();
             if has_bridge {
@@ -1232,20 +1244,29 @@ fn file_arms(
             if pockets {
                 let roads = arms
                     .iter()
-                    .map(|&(source, _, data)| {
+                    .map(|&(source, _, data, _)| {
                         let (nodes, line, section) = decode_segment(data);
                         let way = (source >> SEGMENT_BITS) as i64;
                         (way, line, section, usize::from(nodes[1] == id))
                     })
                     .collect::<Vec<_>>();
-                let arms = roads
+                let mut pocket_arms = roads
                     .iter()
                     .map(|(way, line, section, end)| (*way, line.as_slice(), section, *end))
                     .collect::<Vec<PocketArm<'_>>>();
-                shifts.lock().expect("lock poisoned").observe(&arms);
+                if arms.len() == 3
+                    && let Some(side) = arms.iter().position(|a| a.3)
+                    && arms.iter().filter(|a| a.3).count() == 1
+                    && roads[(side + 1) % 3]
+                        .2
+                        .continues_turn_pocket(&roads[(side + 2) % 3].2)
+                {
+                    pocket_arms.remove(side);
+                }
+                shifts.lock().expect("lock poisoned").observe(&pocket_arms);
             }
-            for &(a, rect, _) in &arms {
-                for &(b, other, segment) in &arms {
+            for &(a, rect, ..) in &arms {
+                for &(b, other, segment, _) in &arms {
                     if a == b {
                         continue;
                     }
@@ -1459,10 +1480,12 @@ mod tests {
             line: vec![[0.1, 0.2], [0.3, 0.4], [0.5, 1. / 3.]],
             section: CrossSection::read(&[("highway", "primary"), ("lanes", "4")]).unwrap(),
             path: false,
+            restricted: true,
         };
         let mut buf = Vec::new();
         way.encode(&mut buf);
         let back = Way::decode(&buf);
+        assert!(back.restricted);
         assert_eq!(
             (back.id, &back.refs, &back.line, back.path),
             (12, &way.refs, &way.line, false)
@@ -1487,6 +1510,7 @@ mod tests {
             )])
             .unwrap(),
             path,
+            restricted: false,
         };
         let ways = [
             way(1, vec![1, 2, 3, 4], false),
@@ -1510,6 +1534,7 @@ mod tests {
             line: vec![[0., 0.], [0.001, 0.], [0.002, 0.]],
             section: CrossSection::read(&[("highway", "footway"), ("bridge", "yes")]).unwrap(),
             path: true,
+            restricted: false,
         };
         let shared = |id| id == -11;
         straighten(&mut path, shared, &[]);
@@ -1551,6 +1576,7 @@ mod tests {
             line,
             section: CrossSection::read(&[("highway", "residential")]).unwrap(),
             path: false,
+            restricted: false,
         };
         let mut ways = vec![
             way(
@@ -1593,6 +1619,7 @@ mod tests {
             line: vec![at(0., 0.), at(10., 0.), at(20., 0.), at(30., 0.)],
             section: CrossSection::read(&[("highway", "residential")]).unwrap(),
             path: false,
+            restricted: false,
         };
         // A diagonal crossing way through node 2; node 3 has none.
         let across = tangent(&[at(5., -5.), at(10., 0.), at(15., 5.)], 1);
@@ -1657,6 +1684,7 @@ mod tests {
                 refs: refs.to_vec(),
                 line: points.map(point).to_vec(),
                 path: false,
+                restricted: false,
                 section: CrossSection::read(&[
                     ("highway", "residential"),
                     ("oneway", "yes"),

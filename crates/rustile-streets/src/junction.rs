@@ -520,27 +520,24 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     };
     // Look across both ends from the same side of the road.
     b.markings.reverse();
-    // A parking line stays beside the curb when another driving lane
-    // opens. Pair it before counting dividers from the centre line.
-    let mut first = a.markings.as_slice();
-    let mut second = b.markings.as_slice();
-    for end in [false, true] {
-        let take = if end {
-            <[_]>::split_last
-        } else {
-            <[_]>::split_first
-        };
-        if let (
-            Some((&(MarkingKind::Parking, x), rest)),
-            Some((&(MarkingKind::Parking, y), other)),
-        ) = (take(first), take(second))
-        {
-            result
-                .markings
-                .push((MarkingKind::Parking, frame.line(&curve(a, x, b, y))));
-            first = rest;
-            second = other;
+    // Side strips can end where a driving lane opens. Never pair a
+    // parking or cycle edge with the new lane divider.
+    let first = &mut std::mem::take(&mut a.markings);
+    let second = &mut std::mem::take(&mut b.markings);
+    for kind in [MarkingKind::Parking, MarkingKind::Cycle] {
+        for side in [false, true] {
+            let edge = |lines: &[(MarkingKind, f64)], reverse: bool| {
+                lines
+                    .iter()
+                    .find(|&&(k, x)| k == kind && (x > 0.) == (side != reverse))
+                    .map(|l| l.1)
+            };
+            if let (Some(x), Some(y)) = (edge(first, false), edge(second, true)) {
+                result.markings.push((kind, frame.line(&curve(a, x, b, y))));
+            }
         }
+        first.retain(|l| l.0 != kind);
+        second.retain(|l| l.0 != kind);
     }
     let diff = second.len() as isize - first.len() as isize;
     let shift = if let (Some(i), Some(j)) = (center(first), center(second)) {
@@ -835,8 +832,18 @@ fn main_road(ends: &[End]) -> Vec<(MarkingKind, Ring)> {
     if ends.len() < 3 || !opposite(a, b) {
         return Vec::new();
     }
+    // A cross street can be unmarked on both sides. Leave its
+    // carriageway open for turns across the marked road.
+    let cross = ends.iter().any(|c| {
+        !c.marked
+            && !c.lanes.is_empty()
+            && ends
+                .iter()
+                .any(|d| !d.marked && !d.lanes.is_empty() && opposite(c, d))
+    });
     pair_markings(&a.markings, &b.markings)
         .into_iter()
+        .filter(|&(kind, ..)| !cross || kind != MarkingKind::Lane)
         .map(|(kind, x, y)| (kind, follow(a, Edge::At(x), b, Edge::At(y))))
         .collect()
 }
@@ -1340,6 +1347,7 @@ fn median_lines(a: &End, out: &End, back: &End) -> Option<Vec<(MarkingKind, Ring
 /// inside the other branch, where rounding can leave a stray sliver.
 fn clip_fork_divider(
     result: &mut Vec<(MarkingKind, Ring)>,
+    kind: MarkingKind,
     line: &Ring,
     mask: &[Polygon],
     shared: bool,
@@ -1353,7 +1361,7 @@ fn clip_fork_divider(
     for piece in pieces {
         let touches = |q| distance(piece[0], q).min(distance(piece[piece.len() - 1], q)) < 0.01;
         if touches(end) || (!shared && touches(start)) {
-            result.push((MarkingKind::Lane, piece));
+            result.push((kind, piece));
         }
     }
 }
@@ -1407,7 +1415,7 @@ fn merge_markings(
         if kind != MarkingKind::Lane {
             return None;
         }
-        clip_fork_divider(&mut result, &curve(a, x, c, y), &mask, true);
+        clip_fork_divider(&mut result, kind, &curve(a, x, c, y), &mask, true);
     }
     Some(result)
 }
@@ -1444,7 +1452,15 @@ fn fork_markings(
                 }
             }
             let line = curve(a, x, b, y);
-            if kind != MarkingKind::Lane {
+            // At a bend one approach can be trimmed well past the
+            // taper. A shortcut across its lanes is not a divider.
+            if kind == MarkingKind::Lane && one_way && b.trim > 20. && b.trim > 3. * a.trim {
+                let lane = follow(a, Edge::At(x), b, Edge::At(y));
+                if line.iter().any(|&p| project(&lane, p).0 > 1.) {
+                    continue;
+                }
+            }
+            if !matches!(kind, MarkingKind::Lane | MarkingKind::Center) {
                 result.push((kind, line));
                 continue;
             }
@@ -1456,12 +1472,40 @@ fn fork_markings(
                 }
                 let [left, right] = other.range;
                 let c = &ends[j];
-                // At a one-way fork even disjoint lane groups can overlap
-                // where a curved branch sweeps across its neighbour.
+                // A shared centre line on a two-way fork must not split
+                // into two lines through the same patch of travel lanes.
+                // At a one-way fork even an outside divider can swing
+                // across the other branch when the branches share a lane.
+                // At a two-way fork an incoming branch on the left
+                // crosses the opposing half of the road before merging.
+                if !a.traffic.contains(&0)
+                    && !b.traffic.contains(&0)
+                    && c.traffic.contains(&0)
+                    && other.outside[0] != other.outside[1]
+                    && ((other.outside[0] && c.traffic[1] == 0)
+                        || (other.outside[1] && c.traffic[0] == 0))
+                {
+                    mask.extend(between(
+                        curve(a, a.curb[0], c, -c.curb[1]),
+                        curve(a, -a.curb[1], c, c.curb[0]),
+                    ));
+                }
+                let adjacent = (l - right).abs() < 0.1 || (r - left).abs() < 0.1;
+                let overlap = shares.len() == 2 && l > right && r < left;
                 if x < left - 0.1 && x > right + 0.1 {
                     shared = true;
-                } else if !one_way || ((l - right).abs() >= 0.1 && (r - left).abs() >= 0.1) {
+                } else if !(one_way && adjacent || overlap && kind == MarkingKind::Lane) {
                     continue;
+                }
+                // A short branch can end its taper before the other
+                // divider clears it. Include the approach up to the
+                // far cut, following its actual bend.
+                if (overlap || b.trim > c.length) && kind == MarkingKind::Lane {
+                    let end = b.trim.max(c.trim).min(line_length(&c.axis));
+                    mask.extend(between(
+                        c.edge(Edge::Curb(0), 0., end),
+                        c.edge(Edge::Curb(1), 0., end),
+                    ));
                 }
                 mask.extend(between(
                     curve(a, left, c, -c.curb[1]),
@@ -1471,11 +1515,23 @@ fn fork_markings(
             if mask.is_empty() {
                 result.push((kind, line));
             } else {
-                clip_fork_divider(&mut result, &line, &mask, shared);
+                clip_fork_divider(&mut result, kind, &line, &mask, shared);
             }
         }
     }
-    // The line between two branches runs up to the point where they part.
+    branch_dividers(&mut result, a, ends, order, shares, seam);
+    result
+}
+
+/// The line between two branches runs up to the point where they part.
+fn branch_dividers(
+    result: &mut Vec<(MarkingKind, Ring)>,
+    a: &End,
+    ends: &[End],
+    order: &[usize],
+    shares: &[Share],
+    seam: &[[f64; 2]],
+) {
     for (pair, share) in order.windows(2).zip(shares.windows(2)) {
         let (b, c) = (&ends[pair[0]], &ends[pair[1]]);
         let left = curve(a, share[0].range[1], b, b.width(false)[0]);
@@ -1510,7 +1566,6 @@ fn fork_markings(
             result.push((kind, line));
         }
     }
-    result
 }
 
 /// Drop points and slivers below a centimetre. They only come from rounding, and offsetting

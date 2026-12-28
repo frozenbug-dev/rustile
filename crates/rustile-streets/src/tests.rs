@@ -2641,6 +2641,58 @@ fn crossings_move_with_a_carriageway_beside_the_median() {
 }
 
 #[test]
+fn mihai_bravu_keeps_the_shared_lane_clear_until_the_branches_part() {
+    // Four lanes feed a two-lane underpass and a three-lane surface road.
+    // The overlap continues beyond the ends of the junction curves.
+    let sections =
+        ["4", "2", "3"].map(|n| road(&[("highway", "primary"), ("oneway", "yes"), ("lanes", n)]));
+    let lines = [
+        frame().line(&[[-11.9, 36.7], [0., -1.4]]),
+        frame().line(&[[0., -1.4], [6.9, -21.2], [11.4, -36.2], [40., -130.]]),
+        frame().line(&[[0., -1.4], [1.4, -18.2], [16., -81.]]),
+    ];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        nodes: [[0, 1], [1, 2], [1, 3]][i],
+        line: &lines[i],
+        section: &sections[i],
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    let route = [[0., 0.], [3., -15.4], [5.2, -21.7]];
+    for (kind, line) in network.junctions[&1]
+        .markings
+        .iter()
+        .chain(network.roads.iter().flatten().flat_map(|r| &r.markings))
+    {
+        if *kind == MarkingKind::Lane {
+            let lane: Vec<_> = line.iter().map(|&p| frame().local(p)).collect();
+            for point in route {
+                assert!(markings::project(&lane, point).0 > 0.8, "{lane:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn two_way_fork_keeps_centre_lines_out_of_the_other_branch() {
+    let section = road(&[("lanes", "2")]);
+    let lines = [[-50., 0.], [50., 15.], [50., -15.]].map(|end| frame().line(&[[0., 0.], end]));
+    let arms = lines.each_ref().map(|line| Arm {
+        line,
+        section: &section,
+        at_start: true,
+        beyond: None,
+    });
+    let j = junction(&arms).unwrap();
+    assert_eq!(j.markings.len(), 2);
+    for (kind, line) in j.markings {
+        assert_eq!(kind, MarkingKind::Center);
+        assert!(line.iter().all(|&p| frame().local(p)[0] > 0.));
+    }
+}
+
+#[test]
 fn shared_lanes_do_not_paint_two_dividers_across_a_fork() {
     for merging in [false, true] {
         let ring = road(&[("junction", "roundabout"), ("lanes", "2")]);
@@ -3050,4 +3102,59 @@ fn shared_merge_does_not_squeeze_two_dividers_into_one_lane() {
             }
         }
     }
+}
+
+#[test]
+fn a_new_lane_does_not_inherit_the_edge_of_a_disappearing_side_strip() {
+    let wide = road(&[("oneway", "yes"), ("lanes", "3")]);
+    let first = frame().line(&[[-50., 0.], [0., 0.]]);
+    let second = east(50.);
+    for side in [("parking:right", "lane"), ("cycleway:right", "lane")] {
+        let narrow = road(&[("oneway", "yes"), ("lanes", "2"), side]);
+        let mut roads = [
+            segment([1, 2], &first, &narrow),
+            segment([2, 3], &second, &wide),
+        ];
+        for _ in 0..2 {
+            let network = render_network(&roads);
+            let markings = &network.junctions[&2].markings;
+            assert_eq!(markings.len(), 1);
+            assert_eq!(markings[0].0, MarkingKind::Lane);
+            roads.reverse();
+        }
+    }
+}
+
+#[test]
+fn an_unmarked_cross_street_interrupts_lane_dividers_but_a_driveway_does_not() {
+    let main = road(&[("lanes", "4")]);
+    let side = road(&[("highway", "service"), ("lane_markings", "no")]);
+    let lines =
+        [[-50., 0.], [50., 0.], [0., -30.], [0., 30.]].map(|end| frame().line(&[[0., 0.], end]));
+    let arms = [0, 1, 2, 3].map(|i| Arm {
+        line: &lines[i],
+        section: if i < 2 { &main } else { &side },
+        at_start: true,
+        beyond: None,
+    });
+    let count = |arms: &[Arm<'_>]| {
+        junction(arms)
+            .unwrap()
+            .markings
+            .iter()
+            .filter(|(k, _)| *k == MarkingKind::Lane)
+            .count()
+    };
+    assert_eq!(count(&arms[..3]), 2);
+    assert_eq!(count(&arms), 0);
+}
+
+#[test]
+fn matching_turn_pockets_continue_past_a_restricted_driveway() {
+    let section = |turns| road(&[("oneway", "yes"), ("lanes", "3"), ("turn:lanes", turns)]);
+    let pocket = section("left|through|through");
+    let merge = section("merge_to_right|through|through");
+    assert!(pocket.continues_turn_pocket(&pocket));
+    assert!(!merge.continues_turn_pocket(&merge));
+    assert!(!pocket.continues_turn_pocket(&section("left|left;through|through")));
 }
