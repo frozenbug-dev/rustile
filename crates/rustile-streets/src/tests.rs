@@ -2729,3 +2729,26 @@ fn median_dividers_stop_outside_opposing_lanes_beyond_the_junction() {
         }
     }
 }
+
+#[test]
+fn widening_median_ends_on_the_parallel_lanes() {
+    // Horea widens from two lanes to four in each direction. The mapped
+    // diagonals end about 13 m from the node, beyond the usual width taper.
+    let trunk = road(&[("lanes", "4")]);
+    let wide = road(&[("oneway", "yes"), ("lanes", "4")]);
+    let lines = [
+        frame().line(&[[-25., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [12., -5.], [55., -5.]]),
+        frame().line(&[[55., 5.], [12., 5.], [0., 0.]]),
+    ];
+    let arms = [0, 1, 2].map(|i| Arm {
+        line: &lines[i],
+        section: if i == 0 { &trunk } else { &wide },
+        at_start: i == 1,
+        beyond: None,
+    });
+    let j = junction(&arms).unwrap();
+    for cut in &j.trims[1..] {
+        assert!(*cut >= 13. && *cut <= 14.1, "{cut}");
+    }
+}

@@ -1110,6 +1110,41 @@ fn shares(a: &End, branches: &[&End], groups: Option<&crate::connectivity::Group
         .collect()
 }
 
+/// A mapped carriageway can fan out from a shared node before running
+/// parallel to the trunk. End the curve on that parallel stretch so the
+/// diagonal at the node cannot pull the lanes back towards the median.
+fn median_cut(axis: &[[f64; 2]], trunk: f64, cut: f64, limit: f64) -> f64 {
+    let alignment = |s| {
+        let (_, d) = sample(axis, s);
+        -(trunk.cos() * d[0] + trunk.sin() * d[1])
+    };
+    if alignment(cut) >= 12_f64.to_radians().cos() {
+        return cut;
+    }
+    (1..=20)
+        .map(f64::from)
+        .take_while(|&s| s <= limit)
+        .find(|&s| s > cut && alignment(s) >= 6_f64.to_radians().cos())
+        .unwrap_or(cut)
+}
+
+fn widen_median(ends: &mut [End], single: usize, order: &[usize], taper: f64) {
+    let trunk = &ends[single];
+    if let [out, back] = *order
+        && !trunk.traffic.contains(&0)
+        && ends[out].traffic[0] == 0
+        && ends[back].traffic[1] == 0
+        && ends[out].traffic[1] > trunk.traffic[0]
+        && ends[back].traffic[0] > trunk.traffic[1]
+    {
+        let angle = trunk.angle;
+        for i in [out, back] {
+            let e = &mut ends[i];
+            e.trim = median_cut(&e.axis, angle, e.trim.max(taper).min(e.limit), e.limit);
+        }
+    }
+}
+
 /// A split or merge has no inside corner between its branches. Join each branch to the
 /// lanes it continues, and close the wedge between neighbours up to the nose.
 fn fork(
@@ -1139,6 +1174,7 @@ fn fork(
         let rate = if a.class == RoadClass::Fast { 8. } else { 4. };
         taper = taper.max((step * rate + half * bend.tan() + 0.01).min(20.));
     }
+    widen_median(ends, single, &order, taper);
     let mut trims = vec![0.; count];
     for e in &mut *ends {
         e.trim = e.trim.max(taper.min(e.limit));
