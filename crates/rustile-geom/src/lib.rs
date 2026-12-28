@@ -14,7 +14,8 @@ use rustile_core::{TileCoord, TileGeom, WorldPoint};
 pub use clip::{clip_line, clip_ring};
 pub use mask::TileMask;
 pub use measure::{
-    WORLD_METERS, line_length, point_in_ring, point_on_surface, polygons_area, ring_signed_area,
+    WORLD_METERS, line_length, line_middle, point_in_ring, point_on_surface, polygons_area,
+    ring_signed_area,
 };
 pub use merge::{drop_small_networks, merge_lines, simplify_polygons, union_polygons};
 pub use simplify::simplify;

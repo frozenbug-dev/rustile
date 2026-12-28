@@ -12,7 +12,7 @@ rustile is a vector tile generator written in Rust, in the same family as Planet
 2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
 3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus nine layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`, and `piste_*` and `golf_*` for ski areas and golf courses). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, five more at z15 hold the interiors of buildings, floor by floor.
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus ten layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`, and `piste_*` and `golf_*` for ski areas and golf courses). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, five more at z15 hold the interiors of buildings, floor by floor.
 
 rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 

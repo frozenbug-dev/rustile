@@ -305,6 +305,7 @@ Ski pistes and golf courses, in every build:
 | `piste_lines` | lines | z12 | `kind`, `difficulty`, `name`, `ref` | Pistes mapped as a line, which runs downhill. Many pistes have both an area and a line. |
 | `golf_areas` | polygons | z14 | `kind` | In drawing order: `rough`, `driving_range`, `fairway`, `tee`, `green`, `water_hazard` (lateral ones too) and `bunker`. The course itself is `golf_course` in `land`. |
 | `golf_holes` | lines | z14 | `ref`, `name`, `par` | The line of play, from the tee to the green. `ref` is the number of the hole. |
+| `golf_labels` | points | z14 | `ref`, `name`, `par` | The middle of every hole with a number or a name, for a label that does not repeat in each tile. |
 | `golf_pins` | points | z14 | `ref` | The flags. |
 
 The `kind` of a piste is the OSM `piste:type`: `downhill`, `nordic`, `skitour`, `hike`, `sled`, `sleigh`, `ice_skate`, `snow_park`, `playground` or `connection`. `difficulty` is `novice`, `easy`, `intermediate`, `advanced`, `expert`, `freeride` or `extreme`, and absent when it is not mapped. A piste line without a name, `ref` or difficulty of its own takes that of its route relation.

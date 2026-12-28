@@ -11,7 +11,7 @@ use rustile_core::{
     WorldPoint, lon_lat_to_world,
 };
 use rustile_geom::{
-    Polygon, WORLD_METERS, WorldGeom, line_length, point_on_surface, polygons_area,
+    Polygon, WORLD_METERS, WorldGeom, line_length, line_middle, point_on_surface, polygons_area,
 };
 use rustile_osm::{
     MemberBuf, MemberKind, MemberWay, MemberWays, MemberWaysWriter, NodeStore, NodeStoreKind,
@@ -412,6 +412,7 @@ impl Geometry for WayGeometry<'_> {
                 .filter(|p| p.len() >= 2)
                 .map(WorldGeom::Line),
             GeomKind::Polygon => self.polygons().map(WorldGeom::Polygons),
+            GeomKind::Point if !self.closed => line_middle(self.points()).map(WorldGeom::Point),
             GeomKind::Point => self
                 .polygons()
                 .and_then(|p| point_on_surface(&p))

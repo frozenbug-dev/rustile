@@ -5,8 +5,8 @@
 use rustile_core::{ElementKind, FeatureCollector, SourceFeature};
 
 use crate::{
-    area_sort_key, golf_areas as ga, golf_holes as gh, golf_pins as gp, piste_areas as pa,
-    piste_lines as pl,
+    area_sort_key, golf_areas as ga, golf_holes as gh, golf_labels as gl, golf_pins as gp,
+    piste_areas as pa, piste_lines as pl,
 };
 
 const KINDS: [&str; 10] = [
@@ -108,7 +108,7 @@ fn known(value: &str, known: &[&'static str]) -> Option<&'static str> {
         .find_map(|v| known.iter().copied().find(|&k| k == v.trim()))
 }
 
-/// Emits `golf_areas`, `golf_holes` and `golf_pins`.
+/// Emits `golf_areas`, `golf_holes`, `golf_labels` and `golf_pins`.
 pub(crate) fn golf(f: &SourceFeature<'_>, is_area: bool, out: &mut FeatureCollector) {
     let Some(value) = f.tag("golf") else {
         return;
@@ -130,11 +130,20 @@ pub(crate) fn golf(f: &SourceFeature<'_>, is_area: bool, out: &mut FeatureCollec
             .sort_key(rank)
             .attr(ga::KIND, kind);
     } else if value == "hole" && f.kind == ElementKind::Way {
+        let par = f.tag("par").and_then(|v| v.parse::<i32>().ok());
         out.line(gh::ID)
             .min_zoom(14)
             .attr_opt(gh::REF, f.tag("ref"))
             .attr_opt(gh::NAME, f.tag("name"))
-            .attr_opt(gh::PAR, f.tag("par").and_then(|v| v.parse::<i32>().ok()));
+            .attr_opt(gh::PAR, par);
+        // A line has a middle in every tile it crosses, and would be numbered in each.
+        if f.has("ref") || f.has("name") {
+            out.point(gl::ID)
+                .min_zoom(14)
+                .attr_opt(gl::REF, f.tag("ref"))
+                .attr_opt(gl::NAME, f.tag("name"))
+                .attr_opt(gl::PAR, par);
+        }
     } else if value == "pin" && f.kind == ElementKind::Node {
         out.point(gp::ID)
             .min_zoom(14)

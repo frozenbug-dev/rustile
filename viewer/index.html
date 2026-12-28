@@ -230,9 +230,9 @@
           layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'],
                     'text-font': ['Open Sans Semibold'], 'text-size': 11 },
           paint: { 'text-color': '#555', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } },
-        ...['aerialways', 'piste_lines', 'golf_holes'].map((layer) => (
+        ...['aerialways', 'piste_lines', 'golf_labels'].map((layer) => (
           { id: `${layer}-labels`, type: 'symbol', source: 'sb', 'source-layer': layer, minzoom: 14,
-            layout: { 'symbol-placement': 'line',
+            layout: { 'symbol-placement': layer === 'golf_labels' ? 'point' : 'line',
                       'text-field': ['coalesce', ['get', 'ref'], ['get', 'name'], ''],
                       'text-font': ['Open Sans Semibold'], 'text-size': 11 },
             paint: { 'text-color': '#333', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })),

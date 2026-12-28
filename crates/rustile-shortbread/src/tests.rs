@@ -32,14 +32,14 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 40);
+    assert_eq!(LAYERS.len(), 41);
     for l in INTERIOR_LAYERS {
         let columns = LAYERS[usize::from(l.layer.0)].columns;
         assert_eq!(columns[usize::from(l.level.0)].name, "level");
         assert_eq!(columns[usize::from(l.building.0)].name, "building");
     }
     // The indoor layers are only declared when asked for.
-    assert_eq!(Shortbread::default().layers().len(), 35);
+    assert_eq!(Shortbread::default().layers().len(), 36);
     assert_eq!(LAYERS[usize::from(indoor_areas::ID.0)].name, "indoor_areas");
     assert_eq!(
         LAYERS[usize::from(indoor_labels::ID.0)].name,
@@ -47,7 +47,7 @@ fn layer_ids_match_schema_order() {
     );
     assert_eq!(LAYERS[usize::from(timezones::ID.0)].name, "timezones");
     assert_eq!(LAYERS[usize::from(piste_areas::ID.0)].name, "piste_areas");
-    assert_eq!(LAYERS[usize::from(golf_pins::ID.0)].name, "golf_pins");
+    assert_eq!(LAYERS[usize::from(golf_labels::ID.0)].name, "golf_labels");
     assert_eq!(LAYERS[usize::from(land_cover::ID.0)].name, "land_cover");
     assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
     assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
@@ -890,7 +890,11 @@ fn golf_courses_have_areas_holes_and_pins() {
     let line = only(&fs, golf_holes::ID).unwrap();
     assert_eq!(text(line, golf_holes::REF), Some("7".into()));
     assert_eq!(text(line, golf_holes::PAR), Some(Value::I32(4)));
+    let label = only(&fs, golf_labels::ID).unwrap();
+    assert_eq!(label.kind, GeomKind::Point);
+    assert_eq!(text(label, golf_labels::REF), Some("7".into()));
     let fs = run(Way, false, &[("golf", "hole"), ("par", "4-5")]);
+    assert!(only(&fs, golf_labels::ID).is_none());
     assert_eq!(text(&fs[0], golf_holes::PAR), None);
 
     let fs = run(Node, false, &[("golf", "pin"), ("ref", "7")]);

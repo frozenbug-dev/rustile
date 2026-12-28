@@ -7,7 +7,7 @@
 //! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
 //! A fourth, `timezones`, holds
 //! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
-//! when they are given (see [`TIMEZONES`]). Five draw ski pistes and golf courses in detail (see
+//! when they are given (see [`TIMEZONES`]). Six draw ski pistes and golf courses in detail (see
 //! `sports.rs`). Five more hold the interiors of buildings, when asked
 //! for (see [`Shortbread::indoor`]).
 
@@ -230,9 +230,10 @@ layer!(piste_lines, 31, "piste_lines", [
 layer!(golf_areas, 32, "golf_areas", [KIND = "kind": Str]);
 layer!(golf_holes, 33, "golf_holes", [REF = "ref": Str, NAME = "name": Str, PAR = "par": I32]);
 layer!(golf_pins, 34, "golf_pins", [REF = "ref": Str]);
+layer!(golf_labels, 35, "golf_labels", [REF = "ref": Str, NAME = "name": Str, PAR = "par": I32]);
 // Not in Shortbread: interiors, only with [`Shortbread::indoor`] (see [`indoor`]).
 // `building` is the [`building_id`] around the feature, which the pipeline adds.
-layer!(indoor_areas, 35, "indoor_areas", [
+layer!(indoor_areas, 36, "indoor_areas", [
     KIND = "kind": Str,
     ROOM = "room": Str,
     NAME = "name": Str,
@@ -240,13 +241,13 @@ layer!(indoor_areas, 35, "indoor_areas", [
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_lines, 36, "indoor_lines", [
+layer!(indoor_lines, 37, "indoor_lines", [
     KIND = "kind": Str,
     CONVEYING = "conveying": Str,
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_points, 37, "indoor_points", [
+layer!(indoor_points, 38, "indoor_points", [
     KIND = "kind": Str,
     SUBKIND = "subkind": Str,
     NAME = "name": Str,
@@ -256,7 +257,7 @@ layer!(indoor_points, 37, "indoor_points", [
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_labels, 38, "indoor_labels", [
+layer!(indoor_labels, 39, "indoor_labels", [
     KIND = "kind": Str,
     ROOM = "room": Str,
     NAME = "name": Str,
@@ -267,7 +268,7 @@ layer!(indoor_labels, 38, "indoor_labels", [
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 // The buildings with an interior, filled by the pipeline (see [`indoor_building`]).
-layer!(indoor_buildings, 39, "indoor_buildings", [
+layer!(indoor_buildings, 40, "indoor_buildings", [
     BUILDING = "building": F64,
     NAME = "name": Str,
     NAME_EN = "name_en": Str,
@@ -324,6 +325,7 @@ const LAYERS: &[LayerSchema] = &[
     golf_areas::SCHEMA,
     golf_holes::SCHEMA,
     golf_pins::SCHEMA,
+    golf_labels::SCHEMA,
     indoor_areas::SCHEMA,
     indoor_lines::SCHEMA,
     indoor_points::SCHEMA,
