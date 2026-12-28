@@ -324,6 +324,7 @@ mise run fix       # apply clippy's fixes, then format
 - rustroute's viewer draws routes on top of the street layers, served by a Martin on `:3001` from `data/out/streets.mbtiles`. After rebuilding the street tiles into a new file, swap it in and restart that Martin.
 - `rustile-streets/src/section.rs` and rustroute's `section.rs` must read cross-sections the same way. Change both together and regenerate rustroute's `section-vectors.json` from rustile.
 - `rustile-streets/src/lanes.rs` (which side a turn lane opens on, motorway entry and exit lanes) has a counterpart in rustroute's `lanes/streets.rs`, or routes leave the drawn lanes. Change both together.
+- `divided.rs` (axes moved at medians and short merges) has a counterpart in rustroute's `lanes/divided.rs`, and the lane shares, tapers and trims of `junction.rs` have one in `lanes/joins.rs`. Change those together too.
 - How a lane *looks* (widths, joins, markings) is fixed here; which lane a *route* uses is fixed in rustroute.
 
 ## Detailed notes by area
