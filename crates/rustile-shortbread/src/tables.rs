@@ -7,14 +7,15 @@ use crate::pois;
 /// `(min zoom, rank within z-order)` for each `streets` kind taken from `highway`.
 pub(crate) fn highway_zoom_rank(kind: &str) -> Option<(u8, i32)> {
     Some(match kind {
-        "motorway" => (5, 30),
-        "trunk" => (6, 29),
-        "primary" => (8, 28),
-        "secondary" => (9, 27),
-        "tertiary" => (10, 26),
-        "unclassified" | "residential" => (12, 20),
+        "motorway" => (4, 30),
+        "trunk" => (5, 29),
+        "primary" => (6, 28),
+        "secondary" => (7, 27),
+        "tertiary" => (8, 26),
+        "unclassified" | "residential" => (11, 20),
         "busway" | "bus_guideway" => (12, 19),
-        "living_street" | "pedestrian" => (13, 18),
+        "living_street" => (12, 18),
+        "pedestrian" => (13, 18),
         "service" => (13, 17),
         "track" => (13, 12),
         "footway" | "steps" | "path" | "cycleway" => (13, 10),
@@ -41,8 +42,9 @@ pub(crate) fn land_kind<'a>(f: &SourceFeature<'a>) -> Option<(&'a str, u8)> {
     if let Some(v) = f.tag("landuse") {
         let z = match v {
             "forest" => 7,
-            "residential" | "industrial" | "commercial" | "garages" | "retail" | "railway"
-            | "landfill" | "brownfield" | "greenfield" | "farmyard" | "farmland" => 10,
+            "residential" => 8,
+            "industrial" | "commercial" | "garages" | "retail" | "railway" | "landfill"
+            | "brownfield" | "greenfield" | "farmyard" | "farmland" => 10,
             "quarry"
             | "grass"
             | "meadow"

@@ -108,11 +108,44 @@ def retarget(layer):
     return layer
 
 
+# The profile emits these roads earlier than Shortbread. Below z11 bridge,
+# tunnel and link attributes are absent, so ordinary lines draw all three.
+ROAD_ZOOMS = {
+    "motorway": 4, "trunk": 5, "primary": 6, "secondary": 7, "tertiary": 8,
+    "minor": 11, "livingstreet": 12,
+}
+
+
+def earlier_visibility(layer):
+    lid = layer["id"]
+    if lid == "land-residential":
+        layer["minzoom"] = 8
+        layer["paint"]["fill-opacity"] = ["interpolate", ["linear"], ["zoom"], 8, 0.5, 9, 1]
+        return
+
+    road = re.fullmatch(r"(bridge-|tunnel-)?street-(\w+)(?::outline|:bridge|-bicycle)?", lid)
+    if not road or road[2] not in ROAD_ZOOMS:
+        return
+    zoom = ROAD_ZOOMS[road[2]]
+    if road[1] and zoom < 11:
+        return
+
+    layer["minzoom"] = zoom
+    paint = layer["paint"]
+    # Start at half opacity so the first integer zoom already shows the road.
+    opacity = paint["line-opacity"]
+    opacity[3:6] = [zoom, opacity[6] / 2, zoom + 1]
+    width = paint["line-width"]
+    if width[4] == 0:
+        width[3:6] = [zoom, width[6] / 2, zoom + 1]
+
+
 layers = []
 for layer in base["layers"]:
     if layer.get("source") == "versatiles-landcover":
         continue  # a separate VersaTiles source that rustile does not produce
     layer = retarget(layer)
+    earlier_visibility(layer)
     lid = layer["id"]
     if lid == "site-parking":
         # Only car parks have rounded replacements in street_surfaces.

@@ -413,12 +413,14 @@ Things learned the hard way. Check here before redoing an experiment.
 
 - aerialway `rope-tow`;
 - the `buildings.dummy` column;
-- land zooms: farmland and residential from z10, park, grass and meadow from z11;
+- land zooms: farmland from z10, park, grass and meadow from z11;
 - `school` and `sports_centre` in `sites`;
 - `path` from z13 in `streets` and z14 in `street_labels`;
 - `river` as a water kind;
 - empty strings for an absent `surface`, `bicycle` or `horse`;
 - `public_transport` kinds.
+
+**Earlier visibility.** Residential land starts at z8. Motorway through tertiary start at z4 through z8, residential and unclassified at z11 and living streets at z12. Keep the fades in `viewer/colorful-streets.py` in sync.
 
 **Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Reserves also come from `boundary=national_park` and `boundary=protected_area` with `protect_class` 1 to 5, relations included. The other classes are left out: in Romania most are EU habitat sites (97) that overlap the actual parks.
 

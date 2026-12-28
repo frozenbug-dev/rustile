@@ -61,6 +61,31 @@ fn layer_ids_match_schema_order() {
 }
 
 #[test]
+fn road_and_residential_minimum_zooms() {
+    for (kind, zoom) in [
+        ("motorway", 4),
+        ("trunk", 5),
+        ("primary", 6),
+        ("secondary", 7),
+        ("tertiary", 8),
+        ("unclassified", 11),
+        ("residential", 11),
+        ("living_street", 12),
+        ("pedestrian", 13),
+        ("service", 13),
+    ] {
+        let fs = run(ElementKind::Way, false, &[("highway", kind)]);
+        let road = fs.iter().find(|f| f.layer == streets::ID).unwrap();
+        assert_eq!(road.min_zoom, zoom, "{kind}");
+    }
+    for (kind, zoom) in [("residential", 8), ("industrial", 10), ("farmland", 10)] {
+        let fs = run(ElementKind::Way, true, &[("landuse", kind)]);
+        let area = fs.iter().find(|f| f.layer == land::ID).unwrap();
+        assert_eq!(area.min_zoom, zoom, "{kind}");
+    }
+}
+
+#[test]
 fn motorway_link_is_street_with_link() {
     let fs = run(
         ElementKind::Way,
@@ -68,7 +93,7 @@ fn motorway_link_is_street_with_link() {
         &[("highway", "motorway_link"), ("bridge", "yes")],
     );
     assert_eq!(fs.len(), 1);
-    assert_eq!((fs[0].layer, fs[0].min_zoom), (streets::ID, 5));
+    assert_eq!((fs[0].layer, fs[0].min_zoom), (streets::ID, 4));
     let a = attrs(&fs[0], 11);
     assert!(a.contains(&(streets::KIND, Value::from("motorway"))));
     assert!(a.contains(&(streets::LINK, Value::Bool(true))));
