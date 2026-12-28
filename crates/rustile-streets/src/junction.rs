@@ -1085,7 +1085,8 @@ fn shares(a: &End, branches: &[&End], groups: Option<&crate::connectivity::Group
     // A lane can feed either branch. Keep the two outside curbs and reject
     // assignments with gaps or overlapping interior dividers.
     let groups = groups.filter(|g| {
-        g.trunk == a.index
+        g.fan.is_none()
+            && g.trunk == a.index
             && g.starts[branches[0].index] == 0
             && g.starts[branches[branches.len() - 1].index] + counts[counts.len() - 1] == total
             && branches.windows(2).all(|pair| {
@@ -1273,7 +1274,9 @@ fn fork(
         },
         carriageway: world(frame, carriageway),
         sidewalk: world(frame, sidewalk),
-        markings: fork_markings(a, ends, &order, &shares, seam)
+        markings: groups
+            .and_then(|g| merge_markings(a, ends, &order, g))
+            .unwrap_or_else(|| fork_markings(a, ends, &order, &shares, seam))
             .into_iter()
             .map(|(kind, line)| (kind, frame.line(&line)))
             .collect(),
@@ -1333,6 +1336,82 @@ fn median_lines(a: &End, out: &End, back: &End) -> Option<Vec<(MarkingKind, Ring
     Some(lines)
 }
 
+/// Keep the pieces attached to the roads. A shared divider starts
+/// inside the other branch, where rounding can leave a stray sliver.
+fn clip_fork_divider(
+    result: &mut Vec<(MarkingKind, Ring)>,
+    line: &Ring,
+    mask: &[Polygon],
+    shared: bool,
+) {
+    let rule = ClipRule {
+        invert: true,
+        boundary_included: false,
+    };
+    let (start, end) = (line[0], line[line.len() - 1]);
+    let pieces = line.clip_by(&mask, FillRule::NonZero, rule);
+    for piece in pieces {
+        let touches = |q| distance(piece[0], q).min(distance(piece[piece.len() - 1], q)) < 0.01;
+        if touches(end) || (!shared && touches(start)) {
+            result.push((MarkingKind::Lane, piece));
+        }
+    }
+}
+
+/// A branch continuing into the middle lanes of a wider road keeps
+/// its dividers. Where the other approach fans out across those lanes,
+/// stop its dividers at the edge of the continuing traffic.
+fn merge_markings(
+    a: &End,
+    ends: &[End],
+    order: &[usize],
+    g: &crate::connectivity::Groups,
+) -> Option<Vec<(MarkingKind, Ring)>> {
+    let fan = g.fan?;
+    if g.trunk != a.index || order.len() != 2 {
+        return None;
+    }
+    let (b, c) = if ends[order[0]].index == fan {
+        (&ends[order[1]], &ends[order[0]])
+    } else {
+        (&ends[order[0]], &ends[order[1]])
+    };
+    let start = g.starts[b.index];
+    let end = start + b.lanes.len();
+    if start == 0 || end >= a.lanes.len() || b.lanes.len() < 2 || c.lanes.len() + 1 != a.lanes.len()
+    {
+        return None;
+    }
+    let (l, r) = (a.lanes[start][0], a.lanes[end - 1][1]);
+    let own = a
+        .markings
+        .iter()
+        .copied()
+        .filter(|m| m.1 < l - 0.1 && m.1 > r + 0.1)
+        .collect::<Vec<_>>();
+    let mut result = pair_markings(&own, &b.markings)
+        .into_iter()
+        .map(|(k, x, y)| (k, curve(a, x, b, y)))
+        .collect::<Vec<_>>();
+    if result.is_empty() {
+        return None;
+    }
+    let mask = between(curve(a, l, b, -b.curb[1]), curve(a, r, b, b.curb[0]));
+    let others = a
+        .markings
+        .iter()
+        .copied()
+        .filter(|m| m.1 >= l - 0.1 || m.1 <= r + 0.1)
+        .collect::<Vec<_>>();
+    for (kind, x, y) in pair_markings(&others, &c.markings) {
+        if kind != MarkingKind::Lane {
+            return None;
+        }
+        clip_fork_divider(&mut result, &curve(a, x, c, y), &mask, true);
+    }
+    Some(result)
+}
+
 /// Lane lines through a fork: each branch's own, and the ones between branches.
 fn fork_markings(
     a: &End,
@@ -1341,6 +1420,8 @@ fn fork_markings(
     shares: &[Share],
     seam: &[[f64; 2]],
 ) -> Vec<(MarkingKind, Ring)> {
+    let one_way =
+        (0..2).any(|d| a.traffic[d] == 0 && order.iter().all(|&i| ends[i].traffic[1 - d] == 0));
     let mut result = Vec::new();
     for (&i, share) in order.iter().zip(shares) {
         let b = &ends[i];
@@ -1363,38 +1444,34 @@ fn fork_markings(
                 }
             }
             let line = curve(a, x, b, y);
-            // At a roundabout exit or wide split, both branches can inherit
-            // the same divider. Paint it only beyond the shared asphalt.
+            if kind != MarkingKind::Lane {
+                result.push((kind, line));
+                continue;
+            }
             let mut mask = Vec::new();
-            if kind == MarkingKind::Lane {
-                for (&j, other) in order.iter().zip(shares) {
-                    let [left, right] = other.range;
-                    if i != j && x < left - 0.1 && x > right + 0.1 {
-                        let c = &ends[j];
-                        mask.extend(between(
-                            curve(a, left, c, -c.curb[1]),
-                            curve(a, right, c, c.curb[0]),
-                        ));
-                    }
+            let mut shared = false;
+            for (&j, other) in order.iter().zip(shares) {
+                if i == j {
+                    continue;
                 }
+                let [left, right] = other.range;
+                let c = &ends[j];
+                // At a one-way fork even disjoint lane groups can overlap
+                // where a curved branch sweeps across its neighbour.
+                if x < left - 0.1 && x > right + 0.1 {
+                    shared = true;
+                } else if !one_way || ((l - right).abs() >= 0.1 && (r - left).abs() >= 0.1) {
+                    continue;
+                }
+                mask.extend(between(
+                    curve(a, left, c, -c.curb[1]),
+                    curve(a, right, c, c.curb[0]),
+                ));
             }
             if mask.is_empty() {
                 result.push((kind, line));
             } else {
-                let rule = ClipRule {
-                    invert: true,
-                    boundary_included: false,
-                };
-                // Keep only the piece attached to the branch. Rounding at
-                // the shared start can leave an isolated sliver there.
-                let end = b.endpoint(y).0;
-                if let Some(part) = line
-                    .clip_by(&mask, FillRule::NonZero, rule)
-                    .into_iter()
-                    .find(|p| distance(p[0], end).min(distance(p[p.len() - 1], end)) < 0.01)
-                {
-                    result.push((kind, part));
-                }
+                clip_fork_divider(&mut result, &line, &mask, shared);
             }
         }
     }

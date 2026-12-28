@@ -48,6 +48,25 @@ impl Movement {
         })
     }
 
+    /// All trunk lanes are reached in order, with at least one source
+    /// serving consecutive targets. No crossing or skipped source.
+    fn fans_out(&self, n: usize, total: usize) -> bool {
+        n < total
+            && self.counts == [n, total]
+            && self.direct.len() == total
+            && self.direct.first().is_some_and(|p| p.0 == 0)
+            && self
+                .direct
+                .last()
+                .is_some_and(|p| usize::from(p.0) + 1 == n)
+            && self
+                .direct
+                .iter()
+                .enumerate()
+                .all(|(i, &(_, b))| usize::from(b) == i)
+            && self.direct.windows(2).all(|p| p[1].0 - p[0].0 <= 1)
+    }
+
     /// The branch must have one direct continuation per lane. A repeated target
     /// or a skipped lane cannot be drawn as a continuous bundle of dividers.
     fn start(&self, total: usize, n: usize, split: bool) -> Option<usize> {
@@ -74,6 +93,8 @@ impl Movement {
 pub(super) struct Groups {
     pub trunk: usize,
     pub starts: Vec<usize>,
+    /// One incoming lane can fan out across several trunk lanes.
+    pub fan: Option<usize>,
 }
 
 impl Connectivity {
@@ -130,18 +151,30 @@ impl Connectivity {
             .position(|a| roads.iter().filter(|b| b.1 == a.1).count() == 1)?;
         let (id, leaves, total) = roads[trunk];
         let mut starts = vec![0; arms.len()];
+        let mut fan = None;
         for (j, &(other, _, count)) in roads.iter().enumerate() {
             if j == trunk {
                 continue;
             }
             let pair = if leaves { (other, id) } else { (id, other) };
             let mut matching = movements.iter().filter(|m| (m.from, m.to) == pair);
-            let start = matching.next()?.start(total, count, !leaves)?;
-            if matching.any(|m| m.start(total, count, !leaves) != Some(start)) {
+            let first = matching.next()?;
+            if let Some(start) = first.start(total, count, !leaves) {
+                if matching.any(|m| m.start(total, count, !leaves) != Some(start)) {
+                    return None;
+                }
+                starts[j] = start;
+            } else if leaves
+                && arms.len() == 3
+                && fan.is_none()
+                && first.fans_out(count, total)
+                && matching.all(|m| m.direct == first.direct && m.counts == first.counts)
+            {
+                fan = Some(j);
+            } else {
                 return None;
             }
-            starts[j] = start;
         }
-        Some(Groups { trunk, starts })
+        Some(Groups { trunk, starts, fan })
     }
 }

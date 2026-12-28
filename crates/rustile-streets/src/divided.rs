@@ -27,6 +27,7 @@ type End = (usize, usize);
 enum Transition<'a> {
     Median(&'a BTreeMap<usize, Ring>),
     Paired,
+    Connected,
 }
 
 impl<'a> Transition<'a> {
@@ -35,7 +36,7 @@ impl<'a> Transition<'a> {
     fn axis(self, index: usize, original: &'a [WorldPoint]) -> &'a [WorldPoint] {
         match self {
             Self::Median(lines) => lines.get(&index).map_or(original, Vec::as_slice),
-            Self::Paired => original,
+            Self::Paired | Self::Connected => original,
         }
     }
 }
@@ -184,6 +185,7 @@ impl Branch {
         offset: f64,
         straight: f64,
         finish: f64,
+        connected: bool,
     ) -> Option<(Ring, usize)> {
         if let Some((_, length)) = self.next
             && finish <= length
@@ -194,14 +196,17 @@ impl Branch {
         let start = beside(along.map(|v| straight * v), along, offset);
         let (target, tangent) = sample(&self.axis, finish);
         let run = (target[0] - start[0]) * along[0] + (target[1] - start[1]) * along[1];
-        if run < 1. || tangent[0] * along[0] + tangent[1] * along[1] < 0.5 {
+        let forward = tangent[0] * along[0] + tangent[1] * along[1];
+        if run < 1. || forward < if connected { 0.25 } else { 0.5 } {
             return None;
         }
         // Do not pull a branch back across the divider to match a steep tangent.
         let lateral = |p: [f64; 2]| along[0] * p[1] - along[1] * p[0];
         let step = (lateral(target) - offset).abs();
         let slope = lateral(tangent).abs();
-        let handle = if slope > 1e-6 {
+        let handle = if connected {
+            0.35
+        } else if slope > 1e-6 {
             (step / (slope * distance(start, target))).clamp(0.18, 0.35)
         } else {
             0.35
@@ -418,12 +423,15 @@ fn fit(
     })?;
     // Keep a straight approach for the divider, then ease the axes apart
     // over roughly the distance it took the mapped ways to clear one another.
-    let finish = (clear * 1.25).min(reach);
-    let straight = clear * 0.4;
+    // A mapped exit may bend sharply just past the split. Join it
+    // beyond the bend to avoid a second turn back towards the ring.
+    let connected = matches!(transition, Transition::Connected);
+    let finish = (clear * if connected { 1.5 } else { 1.25 }).min(reach);
+    let straight = clear * if connected { 0.25 } else { 0.4 };
     let mut lines = Vec::new();
-    let (mut a, n) = left.aligned(along, divider + left.half, straight, finish)?;
-    let (mut b, m) = right.aligned(along, divider - right.half, straight, finish)?;
-    let seam = if matches!(transition, Transition::Paired) {
+    let (mut a, n) = left.aligned(along, divider + left.half, straight, finish, connected)?;
+    let (mut b, m) = right.aligned(along, divider - right.half, straight, finish, connected)?;
+    let seam = if matches!(transition, Transition::Paired | Transition::Connected) {
         separate(&mut a[..n], &mut b[..m], left.half + right.half)?;
         // A short access can cut a branch before the two carriageways part.
         // Follow their common edge across that cut, stopping at the first gap.
@@ -454,11 +462,12 @@ fn fit(
 /// Where a short one-way road connects a merge to a split, the four branches
 /// share one lane grid. Fit both ends or neither so a failed fit cannot displace
 /// half the junction. The outer arms may be stored in either OSM direction.
-fn paired_end(
+fn fork_end(
     segments: &[RoadSegment<'_>],
     network: &Ends,
     index: usize,
     end: usize,
+    transition: Transition<'_>,
     groups: Option<&crate::connectivity::Groups>,
 ) -> Option<(Split, Vec<(usize, Ring)>)> {
     let road = segments[index];
@@ -495,12 +504,7 @@ fn paired_end(
         if side == 0 {
             right = count;
         }
-        branches[1 - side] = Some(Branch::new(
-            arms[i],
-            branch,
-            Transition::Paired,
-            &fork.frame,
-        ));
+        branches[1 - side] = Some(Branch::new(arms[i], branch, transition, &fork.frame));
     }
     if count != main.lanes(traffic) {
         return None;
@@ -529,14 +533,7 @@ fn paired_end(
             .map(|p| p.width)
             .sum::<f64>();
     let offset = if end == 0 { -boundary } else { boundary };
-    fit(
-        segments,
-        network,
-        &fork,
-        branches,
-        offset,
-        Transition::Paired,
-    )
+    fit(segments, network, &fork, branches, offset, transition)
 }
 
 pub(super) fn pair_forks(
@@ -566,9 +563,16 @@ pub(super) fn pair_forks(
             continue;
         }
         let [a, b] = road.nodes;
-        let [Some((start, first)), Some((end, last))] =
-            [0, 1].map(|at| paired_end(segments, network, index, at, groups.get(&road.nodes[at])))
-        else {
+        let [Some((start, first)), Some((end, last))] = [0, 1].map(|at| {
+            fork_end(
+                segments,
+                network,
+                index,
+                at,
+                Transition::Paired,
+                groups.get(&road.nodes[at]),
+            )
+        }) else {
             continue;
         };
         if lines.contains_key(&index)
@@ -584,6 +588,32 @@ pub(super) fn pair_forks(
         lines.extend(last);
         splits.insert(a, start);
         splits.insert(b, end);
+    }
+    // Complete direct connections also establish the lane boundary at
+    // an isolated fork. Give already fitted medians and pairs priority.
+    for (&node, group) in groups {
+        let (index, end) = network[&node][group.trunk];
+        let main = segments[index].section;
+        if group.fan.is_some()
+            || splits.contains_key(&node)
+            || lines.contains_key(&index)
+            || main.placed
+            || main.class != RoadClass::Other
+        {
+            continue;
+        }
+        if let Some((split, moved)) = fork_end(
+            segments,
+            network,
+            index,
+            end,
+            Transition::Connected,
+            Some(group),
+        ) && moved.iter().all(|(i, _)| !lines.contains_key(i))
+        {
+            lines.extend(moved);
+            splits.insert(node, split);
+        }
     }
 }
 

@@ -2882,3 +2882,133 @@ fn explicit_two_way_road_keeps_a_return_lane_when_one_count_repeats_the_total() 
         );
     }
 }
+
+#[test]
+fn curved_exit_keeps_the_fork_clear_between_separate_lane_groups() {
+    // At Domășnean the outer two lanes leave together. Their divider
+    // sweeps across the continuing pair before the branches separate.
+    let section = |lanes| {
+        CrossSection::read(&[("highway", "primary"), ("oneway", "yes"), ("lanes", lanes)]).unwrap()
+    };
+    let four = section("4");
+    let two = section("2");
+    let lines = [
+        frame().line(&[
+            [-42.9, -10.9],
+            [-35.4, -11.],
+            [-27.9, -10.3],
+            [-20.6, -8.9],
+            [-13.4, -6.6],
+            [-6.6, -3.7],
+            [0., 0.],
+        ]),
+        frame().line(&[
+            [0., 0.],
+            [6.4, 4.6],
+            [12.4, 9.8],
+            [17.7, 15.7],
+            [22.3, 22.1],
+            [26.2, 29.],
+        ]),
+        frame().line(&[
+            [0., 0.],
+            [12.8, 5.4],
+            [16.4, 6.1],
+            [19., 5.8],
+            [21.9, 4.6],
+            [25.5, 2.4],
+            [40.5, -9.5],
+            [43.9, -12.3],
+        ]),
+    ];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        line: &lines[i],
+        section: if i == 0 { &four } else { &two },
+        nodes: [[0, 1], [1, 2], [1, 3]][i],
+        signals: &[],
+        crossings: &[],
+    });
+    let mut connections = Connectivity::default();
+    connections.insert(1, 10, 11, "1:1|2:2");
+    connections.insert(1, 10, 12, "3:1|4:2");
+    let network =
+        render_network_with_connectivity(&segments, &[], &connections, |i| [10, 11, 12][i]);
+    let j = &network.junctions[&1];
+    // Two full lanes on either side of the common edge. Measure
+    // perpendicular to the incoming tangent at the split, in metres.
+    let mut offsets = Vec::new();
+    for (kind, line) in &j.markings {
+        assert_eq!(*kind, MarkingKind::Lane);
+        let points: Vec<_> = line.iter().map(|&p| frame().local(p)).collect();
+        let normal = |p: [f64; 2]| 0.87 * p[1] - 0.49 * p[0];
+        let along = |p: [f64; 2]| 0.87 * p[0] + 0.49 * p[1];
+        let pair = points
+            .windows(2)
+            .find(|p| along(p[0]) <= 0. && along(p[1]) > 0.)
+            .unwrap();
+        offsets.push(normal(pair[0]));
+    }
+    offsets.sort_by(f64::total_cmp);
+    assert_eq!(offsets.len(), 3);
+    for pair in offsets.windows(2) {
+        assert!((pair[1] - pair[0] - 3.5).abs() < 0.1);
+    }
+}
+
+#[test]
+fn shared_merge_does_not_squeeze_two_dividers_into_one_lane() {
+    let section = |lanes| {
+        CrossSection::read(&[("highway", "primary"), ("oneway", "yes"), ("lanes", lanes)]).unwrap()
+    };
+    let sections = [section("2"), section("3"), section("4")];
+    let lines = [
+        frame().line(&[
+            [-26.2, -29.],
+            [-19.7, -24.4],
+            [-13.8, -19.2],
+            [-8.5, -13.3],
+            [-3.9, -6.9],
+            [0., 0.],
+        ]),
+        frame().line(&[
+            [36., -42.],
+            [21.2, -29.8],
+            [6.6, -17.8],
+            [2.5, -12.6],
+            [0.5, -7.],
+            [0., 0.],
+        ]),
+        frame().line(&[
+            [0., 0.],
+            [2.3, 5.2],
+            [3.8, 9.4],
+            [5.7, 16.2],
+            [6.9, 23.2],
+            [7.4, 30.3],
+            [7.2, 37.3],
+        ]),
+    ];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        line: &lines[i],
+        section: &sections[i],
+        nodes: [[0, 2], [1, 2], [2, 3]][i],
+        signals: &[],
+        crossings: &[],
+    });
+    let mut c = Connectivity::default();
+    c.insert(2, 10, 12, "1:(1),2|2:3,(4)");
+    c.insert(2, 11, 12, "1:1|2:2,3|3:4");
+    let network = render_network_with_connectivity(&segments, &[], &c, |i| [10, 11, 12][i]);
+    let j = &network.junctions[&2];
+    // The incoming branches share a lane. Independent divider curves
+    // used to squeeze it to 1.6 m beside the node.
+    assert_eq!(j.markings.len(), 3);
+    for (i, (_, line)) in j.markings.iter().enumerate() {
+        let local: Vec<_> = line.iter().map(|&p| frame().local(p)).collect();
+        for (_, other) in &j.markings[..i] {
+            for &p in other {
+                assert!(markings::project(&local, frame().local(p)).0 > 3.);
+            }
+        }
+    }
+}
