@@ -2752,3 +2752,72 @@ fn widening_median_ends_on_the_parallel_lanes() {
         assert!(*cut >= 13. && *cut <= 14.1, "{cut}");
     }
 }
+
+#[test]
+fn parking_stays_at_the_curb_as_a_third_lane_opens() {
+    // Avram Iancu, Cluj. The parking boundary is outside the opening lane.
+    let section = |n| {
+        road(&[
+            ("lanes", n),
+            ("lanes:backward", "1"),
+            ("parking:lane:right", "parallel"),
+        ])
+    };
+    let a = section("3");
+    let b = section("4");
+    let first = frame().line(&[[-50., 0.], [0., 0.]]);
+    let second = east(50.);
+    let mut arms = [
+        Arm {
+            line: &first,
+            section: &a,
+            at_start: false,
+            beyond: None,
+        },
+        Arm {
+            line: &second,
+            section: &b,
+            at_start: true,
+            beyond: None,
+        },
+    ];
+    for _ in 0..2 {
+        let j = junction(&arms).unwrap();
+        assert_eq!(
+            j.markings
+                .iter()
+                .filter(|(k, _)| *k == MarkingKind::Lane)
+                .count(),
+            1
+        );
+        let (_, line) = j
+            .markings
+            .iter()
+            .find(|(k, _)| *k == MarkingKind::Parking)
+            .unwrap();
+        assert!(line.iter().all(|&p| frame().local(p)[1] < -4.4));
+        arms.reverse();
+    }
+}
+
+#[test]
+fn short_split_does_not_pull_a_divider_into_a_dropped_middle_lane() {
+    // A private access cuts one arm of Piața Ștefan cel Mare before the
+    // carriageways separate. The other branch can keep its own divider.
+    let five = road(&[("oneway", "yes"), ("lanes", "5")]);
+    let two = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let lines = [
+        frame().line(&[[-14., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [12., 2.]]),
+        frame().line(&[[0., 0.], [60., -15.]]),
+    ];
+    let arms = [0, 1, 2].map(|i| Arm {
+        line: &lines[i],
+        section: if i == 0 { &five } else { &two },
+        at_start: i != 0,
+        beyond: None,
+    });
+    let j = junction(&arms).unwrap();
+    assert_eq!(j.markings.len(), 1);
+    assert!(j.markings[0].1.iter().all(|&p| frame().local(p)[1] < -1.5));
+}

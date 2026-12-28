@@ -520,10 +520,32 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     };
     // Look across both ends from the same side of the road.
     b.markings.reverse();
-    let diff = b.markings.len() as isize - a.markings.len() as isize;
-    let shift = if let (Some(i), Some(j)) = (center(&a.markings), center(&b.markings)) {
+    // A parking line stays beside the curb when another driving lane
+    // opens. Pair it before counting dividers from the centre line.
+    let mut first = a.markings.as_slice();
+    let mut second = b.markings.as_slice();
+    for end in [false, true] {
+        let take = if end {
+            <[_]>::split_last
+        } else {
+            <[_]>::split_first
+        };
+        if let (
+            Some((&(MarkingKind::Parking, x), rest)),
+            Some((&(MarkingKind::Parking, y), other)),
+        ) = (take(first), take(second))
+        {
+            result
+                .markings
+                .push((MarkingKind::Parking, frame.line(&curve(a, x, b, y))));
+            first = rest;
+            second = other;
+        }
+    }
+    let diff = second.len() as isize - first.len() as isize;
+    let shift = if let (Some(i), Some(j)) = (center(first), center(second)) {
         j - i
-    } else if let Some(aligned) = matching_dividers(&a.markings, &b.markings) {
+    } else if let Some(aligned) = matching_dividers(first, second) {
         aligned
     } else if (left - right).abs() < 0.2 {
         diff / 2
@@ -532,8 +554,8 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     } else {
         diff
     };
-    for (i, &(kind, x)) in a.markings.iter().enumerate() {
-        if let Some(&(_, y)) = i.checked_add_signed(shift).and_then(|j| b.markings.get(j)) {
+    for (i, &(kind, x)) in first.iter().enumerate() {
+        if let Some(&(_, y)) = i.checked_add_signed(shift).and_then(|j| second.get(j)) {
             result.markings.push((kind, frame.line(&curve(a, x, b, y))));
         }
     }
@@ -1330,6 +1352,16 @@ fn fork_markings(
             .filter(|m| m.1 < l - 0.1 && m.1 > r + 0.1)
             .collect::<Vec<_>>();
         for (kind, x, y) in pair_markings(&own, &b.markings) {
+            // A short branch can end at a driveway before it clears a
+            // disappearing middle lane. A divider ending in that gap would
+            // sweep across the through lane and back again.
+            if kind == MarkingKind::Lane && b.trim >= b.limit && shares.len() == 2 {
+                let p = b.endpoint(y).0;
+                let offset = a.angle.cos() * p[1] - a.angle.sin() * p[0];
+                if offset < shares[0].range[1] && offset > shares[1].range[0] {
+                    continue;
+                }
+            }
             let line = curve(a, x, b, y);
             // At a roundabout exit or wide split, both branches can inherit
             // the same divider. Paint it only beyond the shared asphalt.
