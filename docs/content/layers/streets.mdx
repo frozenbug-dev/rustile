@@ -1,0 +1,333 @@
+---
+title: Detailed streets
+description: "All eleven layers use z15 and extent 8192. Overzoom to z17 or higher to see narrow markings."
+---
+
+Use `--streets-only` for a standalone archive or `--streets` for a combined map. Draw walking areas and decks first, then surfaces, intersections, individual strips and paint. Repeat that order for tunnels, ground roads and bridges to keep paint on the correct level.
+
+The common `layer` value is the OSM vertical order, clamped to −5 through 5. Ground features usually omit `structure`. Raised and covered features can carry `bridge`, `tunnel` or `covered`. An optional `structure_type` refines that value. Only area features carry surface materials. The schema shares columns across layers, so some fields remain unused. Heights and depths are illustrative.
+
+See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## pedestrian_areas
+
+**Polygon · z15**
+
+Pedestrian plazas and separately mapped paths. Values include pedestrian, footway, path, steps and sidewalk. Use street parts for sidewalks derived from road tags.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "steps", "layer": 0}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "pedestrian-areas",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "pedestrian_areas",
+  "paint": {"fill-color": "#eadcca", "fill-opacity": 0.55}
+}
+```
+
+## bridge_areas
+
+**Polygon · z15**
+
+Mapped deck outlines. Draw below the road surface and use structure edges for the parapet.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "deck", "layer": 1, "structure": "bridge"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "bridge-areas",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "bridge_areas",
+  "paint": {"fill-color": "#b6b0a8", "fill-opacity": 0.55}
+}
+```
+
+## street_surfaces
+
+**Polygon · z15**
+
+The full cross-section between junctions uses `road`. Parking lot footprints use `parking`. Draw these first so adjoining strips have a continuous background.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "parking", "layer": 0}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "street-surfaces",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "street_surfaces",
+  "paint": {"fill-color": "#c7c9cb", "fill-opacity": 0.55}
+}
+```
+
+## intersections
+
+**Polygon · z15**
+
+Joining polygons around junctions use carriageway or sidewalk. A surface value is present only when the meeting roads agree.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "carriageway", "layer": 0, "surface": "asphalt"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "intersections",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "intersections",
+  "paint": {"fill-color": "#c7c9cb", "fill-opacity": 0.55}
+}
+```
+
+## street_parts
+
+**Polygon · z15**
+
+Individual driving, turn, bus, parking, cycle_lane, cycle_track, sidewalk and shoulder strips. Use a distinct color for each mode.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "sidewalk", "layer": 0, "surface": "asphalt"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "street-parts",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "street_parts",
+  "filter": ["==", ["get", "kind"], "sidewalk"],
+  "paint": {"fill-color": "#f0e2d0", "fill-opacity": 0.55}
+}
+```
+
+## lane_markings
+
+**Line and polygon · z15**
+
+Line markings include center, lane, edge, stop, bus, cycle, parking, parking_space, cycle_crossing and step. Zebra stripes use polygons with `kind=crossing`. Render both geometry types separately.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "center", "layer": 0}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "lane-markings",
+  "type": "line",
+  "source": "streets",
+  "source-layer": "lane_markings",
+  "filter": ["==", ["geometry-type"], "LineString"],
+  "paint": {"line-color": "#ffffff", "line-width": 2}
+}
+```
+
+Add a second style layer for crossing stripes.
+
+```json
+{
+  "id": "zebra",
+  "type": "fill",
+  "source": "streets",
+  "source-layer": "lane_markings",
+  "filter": ["==", ["get", "kind"], "crossing"],
+  "paint": {"fill-color": "#ffffff"}
+}
+```
+
+## structure_edges
+
+**Line · z15**
+
+Outer edges of elevated or underground roads. Use a dashed line for tunnels and a solid line for bridge parapets.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "edge", "layer": 0, "structure": "tunnel", "structure_type": "building_passage"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "structure-edges",
+  "type": "line",
+  "source": "streets",
+  "source-layer": "structure_edges",
+  "paint": {"line-color": "#696a70", "line-width": 2}
+}
+```
+
+## lane_arrows
+
+**Point · z15**
+
+Arrow positions. Split `turn` on semicolons to read allowed movements. For a symbol layer, rotate a north-facing icon by `bearing` in degrees clockwise from north with map rotation alignment.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float · `turn` string · `bearing` float
+
+**Example properties**
+
+```json
+{"layer": 0, "turn": "left;through", "bearing": 90}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "lane-arrows",
+  "type": "circle",
+  "source": "streets",
+  "source-layer": "lane_arrows",
+  "paint": {"circle-color": "#db7519", "circle-radius": 4}
+}
+```
+
+## signals
+
+**Point · z15**
+
+Traffic control points at mapped signals and stops. A marker indicates the location of a control. It does not report a live signal state.
+
+**Fields**
+
+`kind` string · `layer` integer · `structure` string · `structure_type` string · `surface` string · `profile` string · `height` float
+
+**Example properties**
+
+```json
+{"kind": "traffic_signals", "layer": 0}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "signals",
+  "type": "circle",
+  "source": "streets",
+  "source-layer": "signals",
+  "paint": {"circle-color": "#cd352c", "circle-radius": 4}
+}
+```
+
+## bridge_profiles
+
+**Point · z15**
+
+Join samples by string `profile` and sort by zero-based `station`. Deck height above ground, slab depth and width are estimates in meters. Bearings are clockwise from north. Paths and separately mapped sidewalks have boolean flags.
+
+**Fields**
+
+`layer` integer · `height` float · `depth` float · `width` float · `bearing` float · `profile` string · `station` integer · `path` boolean · `sidewalk` boolean
+
+**Example properties**
+
+```json
+{"layer": 0, "height": 0, "depth": 0.45, "width": 1.5, "bearing": 149.96, "profile": "6186052263936", "station": 0, "path": true, "sidewalk": false}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "bridge-profiles",
+  "type": "circle",
+  "source": "streets",
+  "source-layer": "bridge_profiles",
+  "paint": {"circle-color": "#6d52b9", "circle-radius": 4}
+}
+```
+
+## tunnel_portals
+
+**Point · z15**
+
+Group ramp points by portal ID and deduplicate by station. Check the sample total against `count`. Estimated run and depth are in meters. Facing out of the tunnel, split `strips` on vertical bars from left to right, then on commas for kind, width in meters and right edge marking.
+
+**Fields**
+
+`portal` string · `station` integer · `count` integer · `run` float · `depth` float · `strips` string · `layer` integer
+
+**Example properties**
+
+```json
+{"portal": "1692873057", "station": 6, "count": 21, "run": 60, "depth": 5.4, "strips": "driving,3.5,", "layer": -3}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "tunnel-portals",
+  "type": "circle",
+  "source": "streets",
+  "source-layer": "tunnel_portals",
+  "paint": {"circle-color": "#794783", "circle-radius": 4}
+}
+```

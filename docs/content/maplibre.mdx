@@ -1,0 +1,89 @@
+---
+title: Serve and style a map
+description: Connect Martin to MapLibre, add style layers and switch indoor floors.
+---
+
+## Start Martin and the viewer
+
+After [building the archives](/archives), run `docker compose up -d` from the repository root. Martin serves files from `data/out/` on port 3000. The viewer on port 8080 pairs matching filenames and can switch either overlay off.
+
+Open [Romania](http://localhost:8080/?source=romania#16/44.574095/26.037941) or [a building in Iași](http://localhost:8080/?source=romania#19/47.172745/27.571872). The viewer uses the file stem as the source name. To choose another combination, set `source`, `streets` and `indoor` in the URL. An empty `&streets=` disables detailed streets.
+
+## Connect your application
+
+The following example assumes the three Romania archives, MapLibre GL JS 6.23.1 and its CSS, and a container such as `<div id="map" style="height: 500px"></div>`. Use your Martin host in place of localhost when serving remotely.
+
+```js
+import { Map } from 'maplibre-gl'
+import 'maplibre-gl/dist/maplibre-gl.css'
+
+const source = id => ({
+  type: 'vector',
+  url: 'http://localhost:3000/' + id,
+  encoding: 'mlt',
+  attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>'
+})
+
+const map = new Map({
+  container: 'map',
+  center: [27.571872, 47.172745],
+  zoom: 18,
+  style: {
+    version: 8,
+    glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
+    sources: {
+      base: source('romania'),
+      streets: source('romania-streets-only'),
+      indoor: source('romania-indoor-only')
+    },
+    layers: [
+      { id: 'paper', type: 'background', paint: { 'background-color': '#f7f4ed' } },
+      { id: 'footprints', source: 'base', 'source-layer': 'buildings',
+        type: 'fill', paint: { 'fill-color': '#d6d0c8' } },
+      { id: 'roads', source: 'base', 'source-layer': 'streets',
+        type: 'line', maxzoom: 16, filter: ['!=', ['get', 'kind'], 'construction'],
+        paint: { 'line-color': '#9b9590', 'line-width': 2 } },
+      { id: 'asphalt', source: 'streets', 'source-layer': 'street_surfaces',
+        type: 'fill', minzoom: 16, paint: { 'fill-color': '#9b9590' } },
+      { id: 'rooms', source: 'indoor', 'source-layer': 'indoor_areas',
+        type: 'fill', filter: ['==', ['get', 'level'], 0],
+        paint: { 'fill-color': '#f4d5a5', 'fill-outline-color': '#916a42' } }
+    ]
+  }
+})
+```
+
+For MVT, use `encoding: 'mvt'` for that source. Each `source` selects an archive. Each `source-layer` selects a collection within its tiles. The style layer's `id` must be unique. Copy JSON objects from the [layer directory](/layers) into the array above. For example, add the [construction line](/layers/transport#streets) after the asphalt to keep it visible at high zoom.
+
+## Show buildings in 3D
+
+In the bundled viewer, select **3D buildings** or [open Monaco in 3D](http://localhost:8080/?source=monaco&3d=1#17/43.737/7.421/0/55). Zoom to 14 or closer. The viewer estimates 3 meters per level plus the mapped roof height when total height is missing. Buildings with neither height nor levels get one 3-meter storey above their base. Switch off 3D to restore the indoor layers and floor picker. Older basemaps with only footprints use this fallback until rebuilt.
+
+In your own map, hide the flat footprints in 3D and add the [building extrusion layer](/layers/land#buildings) after all street surfaces, markings and arrows, but before labels. Set `pitch: 55` alongside `zoom` in the map options. Hide extrusions when exploring indoor floors so the roof does not obscure the rooms.
+
+## Pick a floor
+
+Inside a map load handler, change the filter for the selected building. The fallback keeps neighboring buildings on floor zero. Apply the same expression to any indoor points, lines and labels you add.
+
+```js
+map.on('load', () => {
+  const building = 39714195
+  const floor = 1.5
+  map.setFilter('rooms', ['==', ['get', 'level'],
+    ['case', ['==', ['get', 'building'], building], floor, 0]])
+})
+```
+
+Read the available floors from [indoor_buildings](/layers/indoor#indoor_buildings). A combined indoor build exposes `level` on repeated basemap POIs at z15. Filter those POIs with `["!", ["has", "level"]]` when you draw indoor points. A separate basemap lacks that field. The bundled viewer covers the base dots inside mapped interiors from z16.
+
+## Inspect a click
+
+```js
+map.on('click', event => {
+  for (const feature of map.queryRenderedFeatures(event.point)) {
+    console.log(feature.source, feature.sourceLayer, feature.properties)
+  }
+})
+```
+
+This returns visible style features. To inspect a loaded source independently of style filters, use `map.querySourceFeatures('streets', { sourceLayer: 'street_parts' })`. Features can repeat at tile edges.

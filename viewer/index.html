@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>rustile viewer</title>
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl.css">
   <style>
     html, body, #map { margin: 0; height: 100%; }
     body { background: #f2efe9; font: 13px system-ui, sans-serif; }
@@ -14,6 +14,9 @@
     }
     #panel label { display: grid; grid-template-columns: 66px 1fr; align-items: center; margin-bottom: 4px; }
     #panel select { font: inherit; min-width: 0; max-width: min(200px, 100vw - 160px); }
+    #panel .mode { display: flex; gap: 5px; margin: 7px 0; cursor: pointer; }
+    #panel .mode input { margin: 0; accent-color: #2b5d8a; }
+    #panel .mode:has(:disabled) { color: #777; cursor: default; }
     #info, #zoom { margin-top: 4px; color: #555; }
     #zoom { font-variant-numeric: tabular-nums; }
     #floors {
@@ -33,19 +36,21 @@
   <label>Basemap <select id="source"></select></label>
   <label>Streets <select id="streets"></select></label>
   <label>Indoor <select id="indoor"></select></label>
+  <label class="mode"><input type="checkbox" id="buildings-3d" disabled>3D buildings</label>
   <div id="info"></div>
   <div id="zoom"></div>
 </div>
 <div id="floors" role="group" aria-label="Floor" hidden><div></div><div></div></div>
 <div id="map"></div>
 <script type="module">
-  import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.19.0/dist/maplibre-gl.mjs';
+  import * as maplibregl from 'https://unpkg.com/maplibre-gl@6.23.1/dist/maplibre-gl.mjs';
 
   import { classify, selection, configureStyle } from './sources.js';
 
   // Martin (compose.yaml) serves every archive in data/out/ as a source named after the file.
   const MARTIN = `${location.protocol}//${location.hostname}:3000`;
   const params = new URLSearchParams(location.search);
+  const mode = document.getElementById('buildings-3d');
 
   const lineColor = ['match', ['get', 'kind'],
     ['motorway', 'trunk'], '#e892a2', 'primary', '#fcd6a4', ['secondary', 'tertiary'], '#f7fabf',
@@ -141,6 +146,7 @@
     let moved = true;
     map.on('move', () => { moved = true; });
     map.on('click', (e) => {
+      if (mode.checked) return;
       const clicked = at(e.point);
       if (!clicked) return;
       building = clicked;
@@ -149,6 +155,7 @@
     });
     // Idle: the tiles of the new view are there.
     map.on('idle', () => {
+      if (mode.checked) return;
       if (moved) building = at(map.project(map.getCenter())) ?? null;
       moved = false;
       update();
@@ -304,11 +311,15 @@
       };
     }
     const streetStyle = streets && await json('./streets.json');
-    const s = configureStyle(style(), selected, streetStyle, MARTIN);
+    mode.checked = base.buildings3d && params.get('3d') === '1';
+    mode.parentElement.title = base.buildings3d
+      ? 'Show heights from zoom 14. Turn off to explore indoor floors.'
+      : 'This basemap has no buildings layer.';
+    const s = configureStyle(style(), selected, streetStyle, MARTIN, mode.checked);
     info.textContent = Object.entries(s.sources).map(([name, src]) =>
       `${name === 'sb' ? 'Base' : name} ${src.encoding.toUpperCase()}`).join(' · ');
     map = new maplibregl.Map({
-      container: 'map', style: s, hash: true,
+      container: 'map', style: s, hash: true, pitch: mode.checked ? 55 : 0,
       // MSAA: smooths the edges of the z15 street polygons and thin lane markings.
       canvasContextAttributes: { antialias: true },
       center: tj.center ? [tj.center[0], tj.center[1]] : [0, 0], zoom: tj.center?.[2] ?? 2,
@@ -317,6 +328,29 @@
     map.addControl(new maplibregl.NavigationControl());
     map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
     if (indoor) floorPicker(map, indoor === base ? 'sb' : 'indoor');
+    if (base.buildings3d) {
+      // Keep the selected archive and floor filters when switching views.
+      const interiors = s.layers.filter(l => l['source-layer']?.startsWith('indoor_'));
+      map.once('load', () => {
+        mode.disabled = false;
+        if (mode.checked && !map.getPitch()) map.setPitch(55);
+      });
+      mode.onchange = () => {
+        const enabled = mode.checked;
+        map.setLayoutProperty('buildings', 'visibility', enabled ? 'none' : 'visible');
+        map.setLayoutProperty('buildings-3d', 'visibility', enabled ? 'visible' : 'none');
+        for (const layer of interiors) {
+          map.setLayoutProperty(layer.id, 'visibility', enabled ? 'none' : 'visible');
+        }
+        if (indoor === base && map.getLayer('pois')) {
+          map.setFilter('pois', enabled ? null : ['!', ['has', 'level']]);
+        }
+        document.getElementById('floors').hidden = true;
+        if (enabled) params.set('3d', '1'); else params.delete('3d');
+        history.replaceState(null, '', '?' + params + location.hash);
+        map.easeTo({ pitch: enabled ? 55 : 0, duration: 450 });
+      };
+    }
     const zoom = document.getElementById('zoom');
     const showZoom = () => {
       const z = map.getZoom();

@@ -1,0 +1,265 @@
+---
+title: Transport
+description: "Use the basemap for road classes, route names and linework. Add detailed streets for individual lanes."
+---
+
+For lanes and crossings, switch to [detailed streets](/layers/streets). See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## streets
+
+**Line · z4+**
+
+Motorways start at z4, trunk through tertiary roads at z5–8, residential roads at z11 and paths at z13. Railway and airport lines share the layer. Link roads use their parent kind and a separate `link` flag from z11. Direction fields start at z14.
+
+**Fields**
+
+`kind` string · `link` boolean · `rail` boolean · `tunnel` boolean · `bridge` boolean · `oneway` boolean · `oneway_reverse` boolean · `tracktype` string · `surface` string · `service` string · `bicycle` string · `horse` string · `construction` string
+
+**Example properties**
+
+```json
+{"kind": "construction", "construction": "motorway", "rail": false, "oneway": true}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "streets",
+  "type": "line",
+  "source": "base",
+  "source-layer": "streets",
+  "filter": ["==", ["get", "kind"], "construction"],
+  "paint": {"line-color": "#d75a0b", "line-width": 3, "line-dasharray": [2, 1.5]}
+}
+```
+
+The example highlights road works. The future class is stored in `construction`. Motorway, trunk and primary works start at z9, secondary and tertiary at z12 and the rest at z13. Exclude `kind=construction` from your open-road style. Keep this line visible when lanes take over at z16.
+
+## street_labels
+
+**Line · z10+**
+
+Names and route references along centerlines. Links keep the `_link` suffix here. Multiline shields can use `ref_rows` and `ref_cols` to size the background.
+
+**Fields**
+
+`kind` string · `ref` string · `ref_rows` integer · `ref_cols` integer · `name` string · `name_en` string · `name_de` string · `tunnel` boolean
+
+**Example properties**
+
+```json
+{"kind": "tertiary", "name": "Bulevardul Dacia", "tunnel": false}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "street-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "street_labels",
+  "layout": {"text-field": ["coalesce", ["get", "name"], ["get", "ref"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12, "symbol-placement": "line"},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## street_labels_points
+
+**Point · z12+**
+
+Motorway exits. Use the exit reference as a point label, with the junction name as a fallback.
+
+**Fields**
+
+`kind` string · `ref` string · `name` string · `name_en` string · `name_de` string
+
+**Example properties**
+
+```json
+{"kind": "motorway_junction", "ref": "12"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "street-labels-points",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "street_labels_points",
+  "layout": {"text-field": ["coalesce", ["get", "ref"], ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## street_polygons
+
+**Polygon · z11+**
+
+Runway footprints start at z11, taxiways at z13 and pedestrian or service areas at z14. Paint plazas below their text.
+
+**Fields**
+
+`kind` string · `bridge` boolean · `rail` boolean · `service` string · `surface` string · `tunnel` boolean
+
+**Example properties**
+
+```json
+{"kind": "pedestrian", "surface": "paving_stones", "rail": false}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "street-polygons",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "street_polygons",
+  "paint": {"fill-color": "#e4d8c6", "fill-opacity": 0.55}
+}
+```
+
+## streets_polygons_labels
+
+**Point · z14+**
+
+Point labels for named street polygons. The plural `streets` in this layer name matters when configuring a source.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string
+
+**Example properties**
+
+```json
+{"kind": "pedestrian", "name": "Piața Unirii"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "streets-polygons-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "streets_polygons_labels",
+  "layout": {"text-field": ["coalesce", ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```
+
+## bridges
+
+**Polygon · z12+**
+
+Mapped bridge footprints from `man_made=bridge`. Draw below road lines. Use the detailed bridge profiles for estimated deck elevations.
+
+**Fields**
+
+`kind` string
+
+**Example properties**
+
+```json
+{"kind": "bridge"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "bridges",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "bridges",
+  "paint": {"fill-color": "#aeaba6", "fill-opacity": 0.55}
+}
+```
+
+## aerialways
+
+**Line · z12+**
+
+Cable cars, gondolas and lifts. Additional kinds include `mixed_lift`, `magic_carpet` and `rope-tow`. Draw lift lines above piste fills.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string
+
+**Example properties**
+
+```json
+{"kind": "chair_lift", "name": "Summit Express"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "aerialways",
+  "type": "line",
+  "source": "base",
+  "source-layer": "aerialways",
+  "paint": {"line-color": "#575675", "line-width": 2}
+}
+```
+
+## ferries
+
+**Line · z10+**
+
+Ferry routes. Services tagged `motor_vehicle=no` start at z12. A dashed stroke distinguishes the route from a river.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string
+
+**Example properties**
+
+```json
+{"kind": "ferry", "name": "Harbour Ferry"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "ferries",
+  "type": "line",
+  "source": "base",
+  "source-layer": "ferries",
+  "paint": {"line-color": "#286da0", "line-width": 2, "line-dasharray": [2, 1.5]}
+}
+```
+
+## public_transport
+
+**Point · z11+**
+
+Airports from z11, ferry terminals from z12, stations and halts from z13, bus and tram stops from z14. An airport may also carry an IATA code.
+
+**Fields**
+
+`kind` string · `name` string · `name_en` string · `name_de` string · `iata` string
+
+**Example properties**
+
+```json
+{"kind": "station", "name": "Iași"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "public-transport",
+  "type": "circle",
+  "source": "base",
+  "source-layer": "public_transport",
+  "filter": ["==", ["get", "kind"], "station"],
+  "paint": {"circle-color": "#305ca2", "circle-radius": 4}
+}
+```

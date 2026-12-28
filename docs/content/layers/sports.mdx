@@ -1,0 +1,176 @@
+---
+title: Skiing and golf
+description: "These six layers use OSM tags and need no extra flags. Pair pistes with aerialways and golf details with the course outline in land."
+---
+
+See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## piste_areas
+
+**Polygon · z12+**
+
+Pistes mapped with a width. Larger areas draw first. OSM difficulty values include novice, easy, intermediate, advanced, expert, freeride and extreme.
+
+**Fields**
+
+`kind` string · `difficulty` string
+
+**Example properties**
+
+```json
+{"kind": "downhill", "difficulty": "easy"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "piste-areas",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "piste_areas",
+  "paint": {"fill-color": "#b9d8f6", "fill-opacity": 0.55}
+}
+```
+
+## piste_lines
+
+**Line · z12+**
+
+Line along the piste. A route relation can supply a missing name, reference or difficulty. Other kinds include nordic, skitour, sled and connection.
+
+**Fields**
+
+`kind` string · `difficulty` string · `name` string · `ref` string
+
+**Example properties**
+
+```json
+{"kind": "downhill", "difficulty": "intermediate", "name": "Valea Mare", "ref": "3"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "piste-lines",
+  "type": "line",
+  "source": "base",
+  "source-layer": "piste_lines",
+  "paint": {"line-color": "#bc4646", "line-width": 2}
+}
+```
+
+## golf_areas
+
+**Polygon · z14+**
+
+Course features ordered from rough through driving range, fairway, tee, green, water hazard and bunker. Both lateral and ordinary hazards use `water_hazard`.
+
+**Fields**
+
+`kind` string
+
+**Example properties**
+
+```json
+{"kind": "bunker"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "golf-areas",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "golf_areas",
+  "filter": ["==", ["get", "kind"], "bunker"],
+  "paint": {"fill-color": "#eed6a0", "fill-opacity": 0.55}
+}
+```
+
+## golf_holes
+
+**Line · z14+**
+
+Line of play from tee to green. Use the numeric par to adjust styling and preserve the hole reference as text.
+
+**Fields**
+
+`ref` string · `name` string · `par` integer
+
+**Example properties**
+
+```json
+{"ref": "7", "par": 4}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "golf-holes",
+  "type": "line",
+  "source": "base",
+  "source-layer": "golf_holes",
+  "paint": {"line-color": "#5a8954", "line-width": 2}
+}
+```
+
+## golf_pins
+
+**Point · z14+**
+
+Mapped flag locations. A hole can exist without a pin. Use the hole label for numbering.
+
+**Fields**
+
+`ref` string
+
+**Example properties**
+
+```json
+{"ref": "7"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "golf-pins",
+  "type": "circle",
+  "source": "base",
+  "source-layer": "golf_pins",
+  "paint": {"circle-color": "#d23a3a", "circle-radius": 4}
+}
+```
+
+## golf_labels
+
+**Point · z14+**
+
+One anchor at the middle of a numbered or named hole. This avoids repeating a number along each tile fragment.
+
+**Fields**
+
+`ref` string · `name` string · `par` integer
+
+**Example properties**
+
+```json
+{"ref": "7", "par": 4}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "golf-labels",
+  "type": "symbol",
+  "source": "base",
+  "source-layer": "golf_labels",
+  "layout": {"text-field": ["coalesce", ["get", "ref"], ["get", "name"], ""], "text-font": ["Open Sans Semibold"], "text-size": 12},
+  "paint": {"text-color": "#304459", "text-halo-color": "#ffffff", "text-halo-width": 1}
+}
+```

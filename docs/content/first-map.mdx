@@ -1,0 +1,43 @@
+---
+title: Build your first map
+description: Turn an OpenStreetMap extract into vector tiles and explore them in MapLibre.
+---
+
+rustile reads an OSM PBF file and writes a tile archive. Martin serves tiles from that file. A MapLibre style decides which features to draw, how to color them and where to place labels.
+
+## Start with Monaco
+
+Install [mise](https://mise.jdx.dev/), Git, curl and Docker with Compose. Run these commands from a terminal.
+
+```sh
+git clone https://github.com/frozenbug-dev/rustile.git
+cd rustile
+mise install
+mise run build:monaco
+mise run serve
+```
+
+Open [Monaco in the viewer](http://localhost:8080/?source=monaco#15/43.737/7.421). Zoom in to see buildings, then click a road and inspect the browser console for its layer and properties. The ocean needs an [additional data source](/build). The small Monaco build leaves it out.
+
+## Find a feature
+
+A single tile can contain dozens of layers. For example, a road has separate geometry for its centerline, name and individual lanes.
+
+| I want to draw | Start here |
+| --- | --- |
+| Roads and names | [Transport](/layers/transport) |
+| Sidewalks, arrows and crossings | [Detailed streets](/layers/streets) |
+| Rooms on a selected floor | [Indoor maps](/layers/indoor) |
+| Any other feature | [All 52 layers](/layers) |
+
+## Use your own data
+
+Download a regional `.osm.pbf` from [Geofabrik](https://download.geofabrik.de/). In a second terminal at the repository root, replace the example input path and run the following.
+
+```sh
+mise exec -- cargo build --release -p rustile-cli
+target/release/rustile build --osm /path/to/region.osm.pbf -o data/out/region.pmtiles
+target/release/rustile inspect data/out/region.pmtiles
+```
+
+Select `region` in the viewer. To integrate the tiles into another application, follow [Serve and style a map](/maplibre).

@@ -141,7 +141,15 @@ layer!(street_labels_points, 17, "street_labels_points", [
     NAME_DE = "name_de": Str,
 ]);
 layer!(bridges, 18, "bridges", [KIND = "kind": Str]);
-layer!(buildings, 19, "buildings", [DUMMY = "dummy": I32]);
+layer!(buildings, 19, "buildings", [
+    DUMMY = "dummy": I32,
+    HEIGHT = "height": F64,
+    MIN_HEIGHT = "min_height": F64,
+    LEVELS = "levels": F64,
+    MIN_LEVEL = "min_level": F64,
+    ROOF_HEIGHT = "roof_height": F64,
+    ROOF_SHAPE = "roof_shape": Str,
+]);
 layer!(aerialways, 20, "aerialways", [
     KIND = "kind": Str,
     // Not in Shortbread.

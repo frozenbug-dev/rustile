@@ -1,0 +1,173 @@
+---
+title: Land and buildings
+description: "Draw large areas first, then individual sites and building footprints."
+---
+
+See [MapLibre setup](/maplibre) for the source definitions. Each example shows a single style layer.
+
+## land
+
+**Polygon · z7+**
+
+Land use and natural cover from OSM. Forest starts at z7 and residential land at z8. Filter by `kind` to distinguish a park from a golf course or farmland.
+
+**Fields**
+
+`kind` string
+
+**Example properties**
+
+```json
+{"kind": "forest"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "land",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "land",
+  "filter": ["==", ["get", "kind"], "forest"],
+  "paint": {"fill-color": "#acd1ac", "fill-opacity": 0.55}
+}
+```
+
+## sites
+
+**Polygon · z14+**
+
+Outlines of facilities such as schools, hospitals, parking lots and sports centers. A university can contain many separate buildings. Use `kind=construction` for construction sites and [streets](/layers/transport#streets) for road works.
+
+**Fields**
+
+`kind` string
+
+**Example properties**
+
+```json
+{"kind": "university"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "sites",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "sites",
+  "filter": ["==", ["get", "kind"], "university"],
+  "paint": {"fill-color": "#f6deb5", "fill-opacity": 0.55}
+}
+```
+
+## buildings
+
+**Polygon · z14+**
+
+Each footprint represents a mapped building. Rebuild the basemap with the current binary to include the optional measurements. No new flag or indoor archive is required. A way tagged only `building:part` does not create a separate footprint.
+
+**Fields**
+
+`dummy` integer · `height` float · `min_height` float · `levels` float · `min_level` float · `roof_height` float · `roof_shape` string
+
+| Tile field | OSM tag | Meaning |
+| --- | --- | --- |
+| `dummy` | — | Always 1 for Shortbread compatibility |
+| `height` | `height` | Total height above ground in meters, including the roof |
+| `min_height` | `min_height` | Height above ground where the building starts, in meters |
+| `levels` | `building:levels` | Above-ground level count, excluding roof levels |
+| `min_level` | `building:min_level` | Number of levels skipped below an elevated base |
+| `roof_height` | `roof:height` | Height of the roof alone in meters |
+| `roof_shape` | `roof:shape` | Mapped shape, for example `flat`, `gabled` or `hipped` |
+
+Bare lengths and values with an `m` suffix are meters. Rustile converts feet (`10 ft`) and feet with inches (`10'6"`) to meters. Numeric fields accept nonnegative finite values, including fractional levels. Missing or invalid measurements are omitted. Rustile never infers a height from a floor count.
+
+The number in `buildings.levels` is separate from the list of mapped floors in [indoor_buildings](/layers/indoor#indoor_buildings). Use the latter to populate a floor picker.
+
+**Example properties**
+
+```json
+{
+  "dummy": 1,
+  "height": 18.5,
+  "min_height": 3,
+  "levels": 5,
+  "min_level": 1,
+  "roof_height": 2.5,
+  "roof_shape": "gabled"
+}
+```
+
+**MapLibre style**
+
+Keep a flat fill for all footprints, including those without measurements.
+
+```json
+{
+  "id": "buildings",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "buildings",
+  "paint": {"fill-color": "#c4b8ac", "fill-opacity": 0.55}
+}
+```
+
+For a 3D view, hide the flat fill, add the following layer above the street geometry and set the map pitch to 55 degrees. The style prefers mapped heights. When only levels are available it estimates 3 meters per level and adds the roof height once. It uses the same estimate for an elevated base when `min_height` is absent. If both height and level count are missing, it draws one 3-meter storey above the base. This fallback lives in the style, so the tile still distinguishes unknown heights from mapped values.
+
+```json
+{
+  "id": "buildings-3d",
+  "type": "fill-extrusion",
+  "layout": { "fill-extrusion-rounded-corner-distance": 0.8 },
+  "source": "base",
+  "source-layer": "buildings",
+  "paint": {
+    "fill-extrusion-color": "#d9cbbd",
+    "fill-extrusion-opacity": 0.9,
+    "fill-extrusion-vertical-gradient": false,
+    "fill-extrusion-ambient-occlusion-wall-intensity": 0.35,
+    "fill-extrusion-ambient-occlusion-wall-radius": 3,
+    "fill-extrusion-height": ["coalesce", ["get", "height"],
+      ["+", ["case", ["has", "levels"], ["*", 3, ["get", "levels"]],
+        ["+", 3, ["coalesce", ["get", "min_height"], ["*", 3, ["coalesce", ["get", "min_level"], 0]]]]],
+        ["coalesce", ["get", "roof_height"], 0]]],
+    "fill-extrusion-base": ["coalesce", ["get", "min_height"],
+      ["*", 3, ["coalesce", ["get", "min_level"], 0]]]
+  }
+}
+```
+
+The viewer rounds the footprint over 0.8 meters along each adjoining edge. [Wall ambient occlusion](https://maplibre.org/maplibre-style-spec/layers/#fill-extrusion-ambient-occlusion-wall-intensity) darkens the lower walls and fades out over 3 meters. This experimental paint effect requires MapLibre GL JS 6.23 or later. It does not cast shadows on nearby streets.
+
+The example building extends from 3 to 18.5 meters. The extrusion has a flat top even when `roof_shape` is `gabled`. A renderer that constructs roof geometry can use both roof fields.
+
+## land_cover
+
+**Polygon · z0–10**
+
+Satellite polygons from `--land-cover`. Draw below OSM land. Values include forest, scrub, heath, farmland, marsh, swamp, bare_rock, residential, glacier and water. Sand is grouped with bare rock.
+
+**Fields**
+
+`kind` string
+
+**Example properties**
+
+```json
+{"kind": "grassland"}
+```
+
+**MapLibre style**
+
+```json
+{
+  "id": "land-cover",
+  "type": "fill",
+  "source": "base",
+  "source-layer": "land_cover",
+  "paint": {"fill-color": "#cee1ae", "fill-opacity": 0.55}
+}
+```

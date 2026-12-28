@@ -177,12 +177,81 @@ fn closed_building_way_and_relation_are_polygons() {
     for kind in [ElementKind::Way, ElementKind::Relation] {
         let fs = run(kind, true, &[("building", "yes")]);
         assert_eq!(fs.len(), 1, "{kind:?}");
+        assert_eq!(attrs(&fs[0], 14), [(buildings::DUMMY, Value::I32(1))]);
         assert_eq!(
             (fs[0].layer, fs[0].kind),
             (buildings::ID, GeomKind::Polygon)
         );
     }
     assert!(run(ElementKind::Way, false, &[("building", "yes")]).is_empty());
+}
+
+#[test]
+fn building_dimensions_are_optional_and_heights_are_metres() {
+    let tags = [
+        ("building", "apartments"),
+        ("height", " 18.5 m "),
+        ("min_height", "3"),
+        ("building:levels", "5"),
+        ("building:min_level", "1"),
+        ("roof:height", "2.5m"),
+        ("roof:shape", "gabled"),
+    ];
+    for kind in [ElementKind::Way, ElementKind::Relation] {
+        let fs = run(kind, true, &tags);
+        assert_eq!(fs[0].min_zoom, 14);
+        assert_eq!(
+            attrs(&fs[0], 14),
+            [
+                (buildings::DUMMY, Value::I32(1)),
+                (buildings::HEIGHT, Value::F64(18.5)),
+                (buildings::MIN_HEIGHT, Value::F64(3.0)),
+                (buildings::LEVELS, Value::F64(5.0)),
+                (buildings::MIN_LEVEL, Value::F64(1.0)),
+                (buildings::ROOF_HEIGHT, Value::F64(2.5)),
+                (buildings::ROOF_SHAPE, Value::from("gabled")),
+            ]
+        );
+    }
+    for (tag, expected) in [("10 ft", 3.048), ("10' 6\"", 3.2004), ("10'", 3.048)] {
+        let fs = run(
+            ElementKind::Way,
+            true,
+            &[("building", "yes"), ("height", tag)],
+        );
+        assert!(
+            attrs(&fs[0], 14)
+                .iter()
+                .any(|(col, value)| *col == buildings::HEIGHT
+                    && matches!(value, Value::F64(m) if (m - expected).abs() < 1e-10))
+        );
+    }
+}
+
+#[test]
+fn invalid_measurements_do_not_invent_a_height_or_hide_valid_levels() {
+    for value in ["NaN", "inf", "-1", "3;4", "12 mm", "5'13\"", "unknown"] {
+        let fs = run(
+            ElementKind::Way,
+            true,
+            &[
+                ("building", "yes"),
+                ("height", value),
+                ("building:levels", "2.5"),
+                ("building:min_level", "0"),
+                ("roof:height", "NaN"),
+                ("roof:shape", "  "),
+            ],
+        );
+        assert_eq!(
+            attrs(&fs[0], 14),
+            [
+                (buildings::DUMMY, Value::I32(1)),
+                (buildings::LEVELS, Value::F64(2.5)),
+                (buildings::MIN_LEVEL, Value::F64(0.0)),
+            ]
+        );
+    }
 }
 
 #[test]

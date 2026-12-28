@@ -1,0 +1,14 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+@import "fumapress/css/preset.css";
+
+:root {
+  --color-fd-primary: #00675d;
+  --color-fd-background: #fdfdf9;
+}
+
+.dark {
+  --color-fd-primary: #77ded0;
+  --color-fd-background: #0e1718;
+}

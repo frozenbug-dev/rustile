@@ -21,6 +21,10 @@ It is a single Rust binary, in the spirit of [Planetiler](https://github.com/ont
    - With `--streets`, eleven more layers at z15 draw roads lane by lane: surfaces, intersections, sidewalks, parking, cycle and bus lanes, markings, crossings and turn arrows.
    - With `--indoor`, five more layers at z15 hold the interiors of buildings, floor by floor: rooms, walls, indoor paths, doors and shops.
 
+## Documentation
+
+The [Fumadocs site](docs/README.md) includes a first build, server setup, MapLibre examples and a reference for [all 52 layers](docs/content/layers/index.mdx). Run `cd docs && npm ci && npm run dev` with Node.js 24 or newer.
+
 ## Compared to Planetiler
 
 Planetiler is the mature, planet-proven tool this project learns from. rustile is narrower (one schema, profiles written in Rust) and aims to be faster.
@@ -286,6 +290,8 @@ Build with `--no-merge` when the reference does not merge features (Planetiler's
 
 The 26 Shortbread v1.0 layers: `addresses`, `aerialways`, `boundaries`, `boundary_labels`, `bridges`, `buildings`, `dam_lines`, `dam_polygons`, `ferries`, `land`, `ocean`, `pier_lines`, `pier_polygons`, `place_labels`, `pois`, `public_transport`, `sites`, `street_labels`, `street_labels_points`, `street_polygons`, `streets`, `streets_polygons_labels`, `water_lines`, `water_lines_labels`, `water_polygons`, `water_polygons_labels`.
 
+From z14, `buildings` keeps `dummy=1` and adds optional `height`, `min_height` and `roof_height` in metres, numeric `levels` and `min_level` from `building:levels` and `building:min_level`, and `roof_shape` from `roof:shape`. Heights include the roof. Missing measurements stay absent. Rebuild the basemap without extra flags to use the [MapLibre 3D example](docs/content/layers/land.mdx#buildings). The floor picker still uses the separate list of mapped floors in `indoor_buildings.levels`.
+
 Roads appear earlier than in Shortbread. Motorways start at z4, trunk roads at z5, primary roads at z6, secondary roads at z7 and tertiary roads at z8. Residential areas start at z8, residential and unclassified roads at z11, and living streets at z12. Road labels keep their usual zooms. Custom styles need to allow these lower zooms to show the extra detail.
 
 The `streets` layer includes OSM ways tagged `highway=construction` as `kind=construction`. The optional `construction` column carries the intended road class, including any `_link` suffix. Motorway, trunk and primary works start at z9, secondary and tertiary at z12, and other or unspecified classes at z13. The viewer draws orange dashes even at lane-level zooms. These ways have no detailed lanes. Proposed roads are omitted, and open roads with a `construction` tag keep their normal style. Rebuild the basemap to pick up this change.
@@ -412,6 +418,8 @@ mise run serve               # Martin on :3000 and the viewer on :8080
 ```
 
 `mise run serve` starts `compose.yaml`: [Martin](https://martin.maplibre.org) serves every archive in `data/out/` on <http://localhost:3000>, and the viewer is at <http://localhost:8080>. Pick a basemap from the list, or open [Romania](http://localhost:8080/?source=romania). The viewer automatically loads matching standalone archives named `romania-streets-only` and `romania-indoor-only`. Combined archives still work. Use the Streets and Indoor menus to choose different sources or turn either off. Changing the basemap resets both menus to their defaults.
+
+Enable **3D buildings** to tilt the map and show buildings from z14. [Open Monaco in 3D](http://localhost:8080/?source=monaco&3d=1#17/43.737/7.421/0/55). MapLibre GL JS 6.23.1 rounds the corners and shades the base of each wall with ambient occlusion. The viewer uses mapped heights where available, otherwise 3 m per level plus any mapped roof height. Where both are missing, the viewer assumes one 3 m storey above the base. Switch back to 2D for the indoor floor picker. Older archives with only footprints use this fallback for every building.
 
 To share a specific combination, use [a URL with all three source names](http://localhost:8080/?source=romania&streets=romania-streets-only&indoor=romania-indoor-only#18/44.45043/26.06914). An empty parameter such as `&indoor=` turns that overlay off. Detailed streets replace road lines at z16. Labels stay on the basemap. The floor picker works from z15. At z16 and above, the viewer covers basemap POI dots inside buildings with mapped interiors so only points for the selected floor show there.
 

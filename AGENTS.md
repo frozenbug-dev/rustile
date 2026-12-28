@@ -254,7 +254,7 @@ All geometry here is in metres around a local frame, with positive offsets to th
 
 ### Outside the crates
 
-- **`viewer/`**: `index.html` is a MapLibre GL JS 6.19 viewer for the archives Martin serves; `streets.json` and `colorful-streets.json` are styles for the street layers, with `arrows/` and `patterns/` sprites and `martin.yaml`; `structures/` is the 3D bridge and tunnel viewer (its own README).
+- **`viewer/`**: `index.html` is a MapLibre GL JS 6.23.1 viewer for the archives Martin serves; `streets.json` and `colorful-streets.json` are styles for the street layers, with `arrows/` and `patterns/` sprites and `martin.yaml`; `structures/` is the 3D bridge and tunnel viewer (its own README).
 - **`compose.yaml`**: Martin 2.1.0 on `:3000` and the viewer on `:8080`.
 - **`bench/`**: `compare.sh`, `measure.sh` and `summary.sh` benchmark rustile against Planetiler in Docker.
 - **`docs/planet/`**: planet build results and screenshots.
