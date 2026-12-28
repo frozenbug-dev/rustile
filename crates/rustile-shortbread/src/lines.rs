@@ -12,6 +12,7 @@ pub(crate) fn streets(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
     if f.is("area", "yes") {
         return;
     }
+    let mut construction = None;
     let (kind, link, rail, min_zoom, rank) = if let Some(highway) = f.tag("highway") {
         let (kind, link) = match highway.strip_suffix("_link") {
             Some(base @ ("motorway" | "trunk" | "primary" | "secondary" | "tertiary")) => {
@@ -19,10 +20,23 @@ pub(crate) fn streets(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
             }
             _ => (highway, false),
         };
-        let Some((min_zoom, rank)) = tables::highway_zoom_rank(kind) else {
-            return;
-        };
-        (kind, link, false, min_zoom, rank)
+        if kind == "construction" {
+            // Keep the future class separate so styles never mistake it for an open road.
+            construction = f.tag("construction");
+            let future = construction.unwrap_or_default();
+            let class = future.strip_suffix("_link").unwrap_or(future);
+            let zoom = match class {
+                "motorway" | "trunk" | "primary" => 9,
+                "secondary" | "tertiary" => 12,
+                _ => 13,
+            };
+            (kind, class != future, false, zoom, 9)
+        } else {
+            let Some((min_zoom, rank)) = tables::highway_zoom_rank(kind) else {
+                return;
+            };
+            (kind, link, false, min_zoom, rank)
+        }
     } else if let Some(railway) = f.tag("railway") {
         let min_zoom = match railway {
             "rail" | "narrow_gauge" if f.has("service") => 10,
@@ -61,7 +75,8 @@ pub(crate) fn streets(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
         .attr_from(s::ONEWAY, oneway, 14)
         .attr_from(s::ONEWAY_REVERSE, oneway_reverse, 14)
         .attr_from(s::BICYCLE, f.tag("bicycle").unwrap_or_default(), 14)
-        .attr_from(s::HORSE, f.tag("horse").unwrap_or_default(), 14);
+        .attr_from(s::HORSE, f.tag("horse").unwrap_or_default(), 14)
+        .attr_opt(s::CONSTRUCTION, construction);
 }
 
 pub(crate) fn street_labels(f: &SourceFeature<'_>, out: &mut FeatureCollector) {

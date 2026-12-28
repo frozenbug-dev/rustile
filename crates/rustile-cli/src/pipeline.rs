@@ -22,6 +22,31 @@ use crate::indoor::{Interiors, Pieces};
 use crate::progress::{Unit, report};
 use crate::{land_cover, streets};
 
+/// A combined map can include either or both extensions. A standalone archive has one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Layers {
+    Basemap { streets: bool, indoor: bool },
+    StreetsOnly,
+    IndoorOnly,
+}
+
+impl Layers {
+    pub(crate) fn streets(self) -> bool {
+        matches!(
+            self,
+            Self::StreetsOnly | Self::Basemap { streets: true, .. }
+        )
+    }
+
+    pub(crate) fn indoor(self) -> bool {
+        matches!(self, Self::IndoorOnly | Self::Basemap { indoor: true, .. })
+    }
+
+    pub(crate) fn standalone(self) -> bool {
+        !matches!(self, Self::Basemap { .. })
+    }
+}
+
 /// Settings of one build.
 #[derive(Debug)]
 pub(crate) struct BuildConfig {
@@ -31,9 +56,7 @@ pub(crate) struct BuildConfig {
     pub(crate) mlt_shared_dict: bool,
     pub(crate) min_zoom: u8,
     pub(crate) max_zoom: u8,
-    pub(crate) streets: bool,
-    /// Whether the profile was built with the indoor layers, for the checks and the checkpoint.
-    pub(crate) indoor: bool,
+    pub(crate) layers: Layers,
     /// osmdata `water-polygons-split-3857` (directory or `.shp`), for the ocean at high zooms.
     pub(crate) water_polygons: Option<PathBuf>,
     /// osmdata `simplified-water-polygons-split-3857`, for the ocean at low zooms.
@@ -535,14 +558,21 @@ pub(crate) fn build(profile: &impl Profile, config: &BuildConfig) -> Result<()> 
 
     let t = Instant::now();
     let mut layers = profile.layers().to_vec();
-    if config.streets {
+    if config.layers.streets() {
         layers.extend(streets::layers());
     }
+    // Keep the original layer IDs for the encoder and the indoor building lookup.
+    // Only the archive metadata needs a compact list of the layers we actually write.
+    let advertised = if config.layers.standalone() {
+        &layers[rustile_shortbread::BASE_LAYERS..]
+    } else {
+        &layers
+    };
     let mut sink = TileSink::create(
         &config.output,
         &archive_info(
             profile.name(),
-            &layers,
+            advertised,
             config.format,
             config.min_zoom,
             max_zoom,
@@ -649,7 +679,7 @@ fn read_sources<P: Profile>(
     let header_bounds = rustile_osm::header_bounds(&config.osm)
         .with_context(|| format!("reading the header of {}", config.osm.display()))?;
     let node_store = node_store_kind(config, work)?;
-    let streets = if config.streets {
+    let streets = if config.layers.streets() {
         // Each of the street stage's three sorts gets half the feature sort's budget.
         let budget = match config.store {
             Backend::Spill { budget } => budget / 2,
@@ -668,7 +698,8 @@ fn read_sources<P: Profile>(
         None
     };
     let interiors = config
-        .indoor
+        .layers
+        .indoor()
         .then(|| Interiors::create(&work.join("indoor")))
         .transpose()?;
     let node_bounds = crate::osm_source::read(
@@ -753,13 +784,14 @@ fn fingerprint(profile: &impl Profile, config: &BuildConfig) -> Result<String> {
         format!("profile {}", profile.name()),
         format!(
             "streets {}",
-            if config.streets {
+            if config.layers.streets() {
                 "profiles-v3"
             } else {
                 "false"
             }
         ),
-        format!("indoor {}", config.indoor),
+        format!("indoor {}", config.layers.indoor()),
+        format!("standalone {}", config.layers.standalone()),
         format!("zooms {} {}", config.min_zoom, config.max_zoom),
         format!("bounds {:?}", config.bounds),
     ];
@@ -811,6 +843,42 @@ fn parse_checkpoint(meta: &str, fingerprint: &str) -> Option<[f64; 4]> {
     v.try_into().ok()
 }
 
+fn validate_zooms(config: &BuildConfig, problems: &mut Vec<String>) {
+    for (enabled, flag, zoom) in [
+        (config.layers.streets(), "--streets", streets::ZOOM),
+        (
+            config.layers.indoor(),
+            "--indoor",
+            rustile_shortbread::INDOOR_ZOOM,
+        ),
+    ] {
+        if enabled {
+            if config.layers.standalone() {
+                if config.min_zoom != zoom || config.max_zoom != zoom {
+                    problems.push(format!(
+                        "{flag}-only requires --min-zoom {zoom} and --max-zoom {zoom}"
+                    ));
+                }
+            } else if config.max_zoom != zoom {
+                problems.push(format!("{flag} requires --max-zoom {zoom}"));
+            }
+        }
+    }
+    if config.min_zoom > config.max_zoom {
+        problems.push(format!(
+            "--min-zoom {} is above --max-zoom {}",
+            config.min_zoom, config.max_zoom
+        ));
+    }
+    if config.max_zoom > rustile_sort::MAX_ZOOM {
+        problems.push(format!(
+            "--max-zoom {} is above the highest supported zoom, {}",
+            config.max_zoom,
+            rustile_sort::MAX_ZOOM
+        ));
+    }
+}
+
 /// Checks the inputs and settings before the long read, and reports every problem at once.
 pub(crate) fn validate(config: &BuildConfig) -> Result<()> {
     let mut problems = Vec::new();
@@ -837,28 +905,7 @@ pub(crate) fn validate(config: &BuildConfig) -> Result<()> {
             parent.display()
         ));
     }
-    if config.streets && config.max_zoom != streets::ZOOM {
-        problems.push(format!("--streets requires --max-zoom {}", streets::ZOOM));
-    }
-    if config.indoor && config.max_zoom != rustile_shortbread::INDOOR_ZOOM {
-        problems.push(format!(
-            "--indoor requires --max-zoom {}",
-            rustile_shortbread::INDOOR_ZOOM
-        ));
-    }
-    if config.min_zoom > config.max_zoom {
-        problems.push(format!(
-            "--min-zoom {} is above --max-zoom {}",
-            config.min_zoom, config.max_zoom
-        ));
-    }
-    if config.max_zoom > rustile_sort::MAX_ZOOM {
-        problems.push(format!(
-            "--max-zoom {} is above the highest supported zoom, {}",
-            config.max_zoom,
-            rustile_sort::MAX_ZOOM
-        ));
-    }
+    validate_zooms(config, &mut problems);
     if let Some([min_lon, min_lat, max_lon, max_lat]) = config.bounds {
         let lon = -180.0..=180.0;
         let lat = -90.0..=90.0;
@@ -1087,8 +1134,10 @@ mod tests {
             mlt_shared_dict: false,
             min_zoom: 0,
             max_zoom: 14,
-            streets: false,
-            indoor: false,
+            layers: Layers::Basemap {
+                streets: false,
+                indoor: false,
+            },
             water_polygons: None,
             simplified_water_polygons: None,
             bounds: None,
@@ -1132,6 +1181,61 @@ mod tests {
         assert!(layers[0]["buildings"] > 1000);
     }
 
+    /// A separate archive must reproduce the combined layers tile for tile, including
+    /// building IDs, geometry, attributes and feature order.
+    fn check_standalone(config: &BuildConfig) {
+        let mut expected = std::collections::BTreeMap::new();
+        crate::inspect::for_each_tile(&config.output, |coord, _, _, layers| {
+            let selected: Vec<_> = layers
+                .iter()
+                .filter(|l| {
+                    if config.layers.indoor() {
+                        l.name().starts_with("indoor_")
+                    } else {
+                        streets::layers()
+                            .iter()
+                            .any(|schema| schema.name == l.name())
+                    }
+                })
+                .cloned()
+                .collect();
+            if !selected.is_empty() {
+                expected.insert((coord.x, coord.y), selected);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(!expected.is_empty());
+        let profile = Shortbread {
+            indoor: config.layers.indoor(),
+            standalone: true,
+            ..Shortbread::default()
+        };
+        let single = BuildConfig {
+            osm: config.osm.clone(),
+            format: config.format,
+            min_zoom: 15,
+            max_zoom: 15,
+            layers: if config.layers.indoor() {
+                Layers::IndoorOnly
+            } else {
+                Layers::StreetsOnly
+            },
+            ..test_config(config.output.with_file_name(format!(
+                "only-{}",
+                config.output.file_name().unwrap().to_string_lossy()
+            )))
+        };
+        build(&profile, &single).unwrap();
+        crate::inspect::for_each_tile(&single.output, |coord, _, _, layers| {
+            assert_eq!(coord.z, 15);
+            assert_eq!(expected.remove(&(coord.x, coord.y)).unwrap(), layers);
+            Ok(())
+        })
+        .unwrap();
+        assert!(expected.is_empty());
+    }
+
     #[test]
     fn monaco_indoor_extends_only_z15_in_both_formats() {
         let osm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/in/monaco.osm.pbf");
@@ -1148,7 +1252,10 @@ mod tests {
         };
         build(&Shortbread::default(), &config).unwrap();
         let base = crate::inspect::inspect(&config.output).unwrap().layers;
-        config.indoor = true;
+        config.layers = Layers::Basemap {
+            indoor: true,
+            streets: false,
+        };
         let profile = Shortbread {
             indoor: true,
             ..Shortbread::default()
@@ -1185,6 +1292,7 @@ mod tests {
             assert!(!buildings[0].is_empty());
             assert_eq!(buildings[0], buildings[1]);
             let mut layers = crate::inspect::inspect(&config.output).unwrap().layers;
+            check_standalone(&config);
             counts.push(layers.clone());
             assert!(layers["indoor_lines"] > 50 && layers["indoor_points"] > 50);
             layers.retain(|name, _| !name.starts_with("indoor_"));
@@ -1215,7 +1323,10 @@ mod tests {
         build(&profile, &config).unwrap();
         let base = crate::inspect::inspect(&config.output).unwrap().layers;
         let checkpoint = fingerprint(&profile, &config).unwrap();
-        config.streets = true;
+        config.layers = Layers::Basemap {
+            streets: true,
+            indoor: false,
+        };
         assert_ne!(checkpoint, fingerprint(&profile, &config).unwrap());
         let mut counts = Vec::new();
         for (name, format) in [
@@ -1237,6 +1348,7 @@ mod tests {
             .unwrap();
             assert!(combined);
             let mut layers = crate::inspect::inspect(&config.output).unwrap().layers;
+            check_standalone(&config);
             counts.push(layers.clone());
             for layer in streets::layers() {
                 assert!(

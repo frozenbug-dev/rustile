@@ -422,6 +422,8 @@ Things learned the hard way. Check here before redoing an experiment.
 
 **Earlier visibility.** Residential land starts at z8. Motorway through tertiary start at z4 through z8, residential and unclassified at z11 and living streets at z12. Keep the fades in `viewer/colorful-streets.py` in sync.
 
+**Roads under construction.** The basemap keeps `highway=construction` as a distinct `streets` kind with its future class in `construction`. The main viewer keeps these lines visible past the switch to lane geometry. On the local Romania extract, `rustile diff` against Planetiler Shortbread counted 10,158 unmerged z14 construction line features in rustile and none in Planetiler.
+
 **Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Reserves also come from `boundary=national_park` and `boundary=protected_area` with `protect_class` 1 to 5, relations included. The other classes are left out: in Romania most are EU habitat sites (97) that overlap the actual parks.
 
 `aerialways` has names, and the kinds `mixed_lift` and `magic_carpet`: ski areas are hard to read without them.

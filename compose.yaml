@@ -7,7 +7,9 @@ services:
     # Martin picks up new and rebuilt archives in data/out/ without a restart.
     volumes:
       - ./data/out:/files:ro
-    command: ["--webui", "enable-for-all", "/files"]
+      - ./viewer/arrows:/sprites/arrows:ro
+      - ./viewer/patterns:/sprites/patterns:ro
+    command: ["--webui", "enable-for-all", "--sprite", "/sprites/arrows", "--sprite", "/sprites/patterns", "/files"]
 
   viewer:
     image: nginx:1.27-alpine
