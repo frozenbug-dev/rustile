@@ -2696,6 +2696,45 @@ fn unequal_median_does_not_connect_opposing_lane_dividers() {
 }
 
 #[test]
+fn bratianu_keeps_dividers_out_of_the_adjacent_approach() {
+    // Three one-way approaches converge on two exits. The two-lane
+    // approach ends inside the four-lane road's usual marking extent.
+    let lines = [
+        frame().line(&[[-40., 85.], [-10., 41.], [-4., 30.], [-1., 16.], [0., 0.]]),
+        frame().line(&[[3.4, 60.], [0., 0.]]),
+        frame().line(&[[55., 27.], [26., 31.], [10., 22.], [3., 12.], [0., 0.]]),
+        frame().line(&[[0., 0.], [1., -10.], [16., -30.]]),
+        frame().line(&[[0., 0.], [-5., -60.]]),
+    ];
+    let sections = ["4", "2", "3", "3", "3"].map(|n| road(&[("oneway", "yes"), ("lanes", n)]));
+    let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+        nodes: if i < 3 {
+            [i as i64 + 1, 0]
+        } else {
+            [0, i as i64 + 1]
+        },
+        line: &lines[i],
+        section: &sections[i],
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    let approach = network.roads[0].as_ref().unwrap();
+    let dividers = approach
+        .markings
+        .iter()
+        .filter(|(k, _)| *k == MarkingKind::Lane)
+        .collect::<Vec<_>>();
+    assert_eq!(dividers.len(), 3);
+    for (_, line) in dividers {
+        for &p in line {
+            let [x, y] = frame().local(p);
+            assert!(x <= y * 3.4 / 60. - 2.99, "{x} {y}");
+        }
+    }
+}
+
+#[test]
 fn median_dividers_stop_outside_opposing_lanes_beyond_the_junction() {
     // At a shallow split the inner lanes still overlap beyond both trims.
     let trunk = road(&[("lanes", "4")]);

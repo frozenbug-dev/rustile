@@ -142,6 +142,9 @@ pub fn render_network_with_connectivity(
     for pair in medians {
         clip_median(pair, segments, &mut roads);
     }
+    for arms in ends.values().filter(|arms| arms.len() >= 4) {
+        clip_approaches(arms, segments, &mut roads);
+    }
     for crossing in &mut crossings {
         crossing.paint(segments, &roads, &junctions);
         crossing.interrupt(&mut roads, &mut junctions, segments);
@@ -229,33 +232,86 @@ fn clip_median(
             .filter(|(p, _)| p.kind.travel())
             .flat_map(|(_, a)| a.iter().cloned())
             .collect();
-        if mask.is_empty() {
-            continue;
-        }
         if let Some(road) = &mut roads[i] {
-            let rule = ClipRule {
-                invert: true,
-                boundary_included: false,
-            };
-            // The two cuts meet at an angle and can leave an isolated
-            // fleck at the near end. Ignore fragments under 25 cm.
-            let minimum = 0.25 / Frame::new(segments[i].line[0]).scale;
-            road.markings = std::mem::take(&mut road.markings)
-                .into_iter()
-                .flat_map(|(kind, line)| {
-                    if kind == crate::MarkingKind::Lane {
-                        line.clip_by(&mask, FillRule::NonZero, rule)
-                            .into_iter()
-                            .filter(|p| line_length(p) >= minimum)
-                            .map(|p| (kind, p))
-                            .collect()
-                    } else {
-                        vec![(kind, line)]
-                    }
-                })
-                .collect();
+            clip_dividers(road, &mask, Frame::new(segments[i].line[0]).scale);
         }
     }
+}
+
+/// Several one-way approaches can converge almost tangentially at a large
+/// intersection. The wider road keeps a short cut even where its dividers
+/// would cross the neighbouring approach. Include the trimmed part of that
+/// approach in the mask so the divider cannot reappear inside the junction.
+fn clip_approaches(
+    arms: &[(usize, usize)],
+    segments: &[RoadSegment<'_>],
+    roads: &mut [Option<StreetShapes>],
+) {
+    let flow = |i: usize, end| {
+        let section = segments[i].section;
+        let d = section.oneway()?;
+        (section.lanes(d) >= 2).then_some((d == crate::Direction::Forward) == (end == 0))
+    };
+    for &(i, end) in arms {
+        let Some(outgoing) = flow(i, end) else {
+            continue;
+        };
+        let s = &segments[i];
+        let mut mask = None;
+        for &(j, other) in arms {
+            if i == j
+                || flow(j, other) != Some(outgoing)
+                || s.section.structure.level() != segments[j].section.structure.level()
+                || (s.bearing(end) - segments[j].bearing(other)).cos() < 50_f64.to_radians().cos()
+            {
+                continue;
+            }
+            let Some(road) = &mut roads[j] else { continue };
+            let frame = Frame::new(s.line[0]);
+            let area = mask.get_or_insert_with(|| {
+                let mut axis = s.line.iter().map(|&p| frame.local(p)).collect::<Ring>();
+                if end == 1 {
+                    axis.reverse();
+                }
+                // Only the approach near this node can share the junction.
+                let axis = crate::junction::stretch(&axis, 0., 40.);
+                let [left, right] = crate::junction::extents(s.section, end == 0).1;
+                crate::offset::Side::new(&axis, left)
+                    .band(&crate::offset::Side::new(&axis, -right))
+                    .into_iter()
+                    .map(|p| p.iter().map(|line| frame.line(line)).collect())
+                    .collect::<Vec<Polygon>>()
+            });
+            clip_dividers(road, area, frame.scale);
+        }
+    }
+}
+
+fn clip_dividers(road: &mut StreetShapes, mask: &[Polygon], scale: f64) {
+    if mask.is_empty() {
+        return;
+    }
+    let rule = ClipRule {
+        invert: true,
+        boundary_included: false,
+    };
+    // The two cuts meet at an angle and can leave an isolated
+    // fleck at the near end. Ignore fragments under 25 cm.
+    let minimum = 0.25 / scale;
+    road.markings = std::mem::take(&mut road.markings)
+        .into_iter()
+        .flat_map(|(kind, line)| {
+            if kind == crate::MarkingKind::Lane {
+                line.clip_by(&mask, FillRule::NonZero, rule)
+                    .into_iter()
+                    .filter(|p| line_length(p) >= minimum)
+                    .map(|p| (kind, p))
+                    .collect()
+            } else {
+                vec![(kind, line)]
+            }
+        })
+        .collect();
 }
 
 /// The segments with the axes that moved aside for a median.
