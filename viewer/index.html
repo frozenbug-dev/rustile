@@ -150,6 +150,10 @@
     });
   }
 
+  const pisteColor = ['match', ['get', 'difficulty'], 'novice', '#2e9e5b', 'easy', '#2b7fd0',
+    'intermediate', '#d8433b', 'advanced', '#2a3342', ['expert', 'freeride', 'extreme'], '#e07b1a',
+    '#7d5bc4'];
+
   function style(source, encoding, indoor) {
     return {
       version: 8,
@@ -176,6 +180,13 @@
           paint: { 'fill-color': '#f8f8f8' } },
         { id: 'dams', type: 'fill', source: 'sb', 'source-layer': 'dam_polygons',
           paint: { 'fill-color': '#adadad' } },
+        { id: 'golf', type: 'fill', source: 'sb', 'source-layer': 'golf_areas', paint: {
+          'fill-color': ['match', ['get', 'kind'], 'bunker', '#f2e2b0', 'water_hazard', '#aad3df',
+            'green', '#8fd694', 'tee', '#9fd99a', 'rough', '#b5dd9c', '#aee09a'] } },
+        { id: 'golf-holes', type: 'line', source: 'sb', 'source-layer': 'golf_holes',
+          paint: { 'line-color': '#2e8f5e', 'line-width': 1, 'line-dasharray': [4, 3] } },
+        { id: 'piste-areas', type: 'fill', source: 'sb', 'source-layer': 'piste_areas',
+          paint: { 'fill-color': pisteColor, 'fill-opacity': 0.2 } },
         { id: 'street-polygons', type: 'fill', source: 'sb', 'source-layer': 'street_polygons',
           paint: { 'fill-color': '#f4f4f4', 'fill-outline-color': '#ccc' } },
         { id: 'water-lines', type: 'line', source: 'sb', 'source-layer': 'water_lines',
@@ -201,6 +212,8 @@
             filter: ['==', ['get', 'building'], -1],
             paint: { 'line-color': '#2b5d8a', 'line-width': 2 } },
         ] : []),
+        { id: 'pistes', type: 'line', source: 'sb', 'source-layer': 'piste_lines',
+          paint: { 'line-color': pisteColor, 'line-width': 2 } },
         { id: 'aerialways', type: 'line', source: 'sb', 'source-layer': 'aerialways',
           paint: { 'line-color': '#555', 'line-width': 1 } },
         { id: 'boundaries', type: 'line', source: 'sb', 'source-layer': 'boundaries',
@@ -217,6 +230,12 @@
           layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'],
                     'text-font': ['Open Sans Semibold'], 'text-size': 11 },
           paint: { 'text-color': '#555', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } },
+        ...['aerialways', 'piste_lines', 'golf_labels'].map((layer) => (
+          { id: `${layer}-labels`, type: 'symbol', source: 'sb', 'source-layer': layer, minzoom: 14,
+            layout: { 'symbol-placement': layer === 'golf_labels' ? 'point' : 'line',
+                      'text-field': ['coalesce', ['get', 'ref'], ['get', 'name'], ''],
+                      'text-font': ['Open Sans Semibold'], 'text-size': 11 },
+            paint: { 'text-color': '#333', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })),
         { id: 'place-labels', type: 'symbol', source: 'sb', 'source-layer': 'place_labels',
           layout: { 'text-field': ['get', 'name'], 'text-font': ['Open Sans Semibold'],
                     'text-size': ['match', ['get', 'kind'], ['capital', 'state_capital', 'city'], 15,

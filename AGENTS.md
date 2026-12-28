@@ -12,7 +12,7 @@ rustile is a vector tile generator written in Rust, in the same family as Planet
 2. It **builds** one archive file containing every tile, for every zoom level, ready to serve.
 3. A tile server (we use Martin) serves that archive, and a map in the browser draws it.
 
-The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus four layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, five more at z15 hold the interiors of buildings, floor by floor.
+The tiles follow the [Shortbread](https://shortbread-tiles.org/schema/1.0/) v1.0 schema, a published list of layers and attributes (roads, buildings, water, labels…), plus ten layers of our own (`physical_labels`, `bathymetry`, `land_cover`, `timezones`, and `piste_*` and `golf_*` for ski areas and golf courses). With `--streets`, eleven more layers at z15 draw every street lane by lane: lanes, sidewalks, bike and bus lanes, markings, crossings, arrows, bridges and tunnels. With `--indoor`, five more at z15 hold the interiors of buildings, floor by floor.
 
 rustile is modelled on [Planetiler](https://github.com/onthegomap/planetiler), which is the reference for both behaviour and benchmarks. Its sister project [rustroute](../rustroute) is a routing engine on the same OSM data: it draws its routes inside the lanes that rustile's street layers draw, and reads street cross-sections with a copy of rustile's parser.
 
@@ -207,6 +207,7 @@ rustile/
 - `areas.rs`: polygon layers and the labels placed on them.
 - `lines.rs`: line layers (streets, water lines, boundaries…).
 - `points.rs`: point layers (POIs, places, addresses…).
+- `sports.rs`: ski pistes and golf courses, the `piste_*` and `golf_*` layers.
 - `importance.rs`: how important a POI or place is, from Wikipedia or its area.
 - `tables.rs`: tag tables from the Shortbread spec.
 - `natural_earth.rs`: the world at z0–5 from Natural Earth, and our `physical_labels` and `bathymetry` layers. (The `timezones` shapes are handled in `lib.rs`, like the ocean.)
@@ -420,6 +421,15 @@ Things learned the hard way. Check here before redoing an experiment.
 - `public_transport` kinds.
 
 **Where we add to the spec:** `pois` also has parks, named gardens, nature reserves, playgrounds, dog parks, museums, galleries, aquariums and attractions, because reroute-styles draws an icon for each. Reserves also come from `boundary=national_park` and `boundary=protected_area` with `protect_class` 1 to 5, relations included. The other classes are left out: in Romania most are EU habitat sites (97) that overlap the actual parks.
+
+`aerialways` has names, and the kinds `mixed_lift` and `magic_carpet`: ski areas are hard to read without them.
+
+**Pistes and golf** (`sports.rs`):
+
+- The plain `name` and `ref` of a piste that is also a `highway` are the road's. In Poiana Brașov that is most pistes, whose own names are on `type=route` relations.
+- `type=site` relations are whole resorts, so they name no piste.
+- Closed `nordic` and `sled` ways are loops unless tagged `area=yes`. Closed `downhill` ways are areas: nothing runs downhill in a circle.
+- The golf layers are not merged: merging drops rings under 1 px², which at z14 is about the size of a tee.
 
 **Importance** (`importance.rs`, `--importance`):
 
