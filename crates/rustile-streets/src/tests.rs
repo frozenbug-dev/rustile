@@ -2666,3 +2666,66 @@ fn shared_lanes_do_not_paint_two_dividers_across_a_fork() {
         }
     }
 }
+
+#[test]
+fn unequal_median_does_not_connect_opposing_lane_dividers() {
+    // Strada Horea: each carriageway has as many lanes as the whole trunk.
+    let trunk = road(&[("lanes", "4")]);
+    let wide = road(&[("oneway", "yes"), ("lanes", "4")]);
+    let two = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let lines = [
+        frame().line(&[[-100., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [100., -40.]]),
+        frame().line(&[[100., 40.], [0., 0.]]),
+    ];
+    for (back, count) in [(&wide, 0), (&two, 1)] {
+        let sections = [&trunk, &wide, back];
+        let arms = [0, 1, 2].map(|i| Arm {
+            line: &lines[i],
+            section: sections[i],
+            at_start: i == 1,
+            beyond: None,
+        });
+        let j = junction(&arms).unwrap();
+        assert_eq!(j.markings.len(), count);
+        for (kind, line) in j.markings {
+            assert_eq!(kind, MarkingKind::Lane);
+            assert!(line.iter().all(|&p| frame().local(p)[1] > 0.));
+        }
+    }
+}
+
+#[test]
+fn median_dividers_stop_outside_opposing_lanes_beyond_the_junction() {
+    // At a shallow split the inner lanes still overlap beyond both trims.
+    let trunk = road(&[("lanes", "4")]);
+    let wide = road(&[("oneway", "yes"), ("lanes", "4")]);
+    let lines = [
+        frame().line(&[[-100., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [100., -8.]]),
+        frame().line(&[[100., 8.], [0., 0.]]),
+    ];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        nodes: [[1, 2], [2, 3], [4, 2]][i],
+        line: &lines[i],
+        section: if i == 0 { &trunk } else { &wide },
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    for (i, sign) in [(1, -1.), (2, 1.)] {
+        let road = network.roads[i].as_ref().unwrap();
+        let lanes = road
+            .markings
+            .iter()
+            .filter(|(k, _)| *k == MarkingKind::Lane)
+            .collect::<Vec<_>>();
+        assert_eq!(lanes.len(), 3);
+        for (_, line) in lanes {
+            for &p in line {
+                let [x, y] = frame().local(p);
+                assert!(sign * y > 0. && sign * y + 0.08 * x >= 5.99, "{x} {y}");
+            }
+        }
+    }
+}

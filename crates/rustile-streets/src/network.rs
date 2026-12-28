@@ -92,6 +92,7 @@ pub fn render_network_with_connectivity(
     let crossings = follow(crossings, segments, &lines);
     let segments = &*with_lines(segments, &lines);
     let mut junctions = BTreeMap::new();
+    let mut medians = Vec::new();
     for (&node, roads) in &ends {
         if roads.len() < 2 {
             continue;
@@ -108,11 +109,14 @@ pub fn render_network_with_connectivity(
         for &(i, end) in roads {
             contexts[i].arms[end] = arms.len();
         }
-        let Some(j) = at_split(&arms, splits.get(&node), groups.get(&node)) else {
+        let Some((j, median)) = at_split(&arms, splits.get(&node), groups.get(&node)) else {
             continue;
         };
         for (&(i, end), &trim) in roads.iter().zip(&j.trims) {
             contexts[i].trims[end] = trim;
+        }
+        if let Some(pair) = median {
+            medians.push(pair.map(|k| roads[k].0));
         }
         junctions.insert(node, j);
     }
@@ -153,6 +157,9 @@ pub fn render_network_with_connectivity(
             )
         })
         .collect::<Vec<_>>();
+    for pair in medians {
+        clip_median(pair, segments, &mut roads);
+    }
     for crossing in &mut crossings {
         crossing.paint(segments, &roads, &junctions);
         crossing.interrupt(&mut roads, &mut junctions, segments);
@@ -163,6 +170,54 @@ pub fn render_network_with_connectivity(
         roads,
         crossings,
         junctions,
+    }
+}
+
+/// At a narrow median the carriageways can still overlap beyond the
+/// junction trims. Do not paint lane lines inside opposing travel lanes.
+fn clip_median(
+    [back, out]: [usize; 2],
+    segments: &[RoadSegment<'_>],
+    roads: &mut [Option<StreetShapes>],
+) {
+    for (i, j) in [(back, out), (out, back)] {
+        let Some(other) = &roads[j] else {
+            continue;
+        };
+        let mask: Vec<_> = segments[j]
+            .section
+            .parts
+            .iter()
+            .zip(&other.parts)
+            .filter(|(p, _)| p.kind.travel())
+            .flat_map(|(_, a)| a.iter().cloned())
+            .collect();
+        if mask.is_empty() {
+            continue;
+        }
+        if let Some(road) = &mut roads[i] {
+            let rule = ClipRule {
+                invert: true,
+                boundary_included: false,
+            };
+            // The two cuts meet at an angle and can leave an isolated
+            // fleck at the near end. Ignore fragments under 25 cm.
+            let minimum = 0.25 / Frame::new(segments[i].line[0]).scale;
+            road.markings = std::mem::take(&mut road.markings)
+                .into_iter()
+                .flat_map(|(kind, line)| {
+                    if kind == crate::MarkingKind::Lane {
+                        line.clip_by(&mask, FillRule::NonZero, rule)
+                            .into_iter()
+                            .filter(|p| line_length(p) >= minimum)
+                            .map(|p| (kind, p))
+                            .collect()
+                    } else {
+                        vec![(kind, line)]
+                    }
+                })
+                .collect();
+        }
     }
 }
 
