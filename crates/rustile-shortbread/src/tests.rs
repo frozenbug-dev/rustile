@@ -32,20 +32,22 @@ fn attrs(f: &EmittedFeature, z: u8) -> Vec<(ColId, Value)> {
 
 #[test]
 fn layer_ids_match_schema_order() {
-    assert_eq!(LAYERS.len(), 35);
+    assert_eq!(LAYERS.len(), 41);
     for l in INTERIOR_LAYERS {
         let columns = LAYERS[usize::from(l.layer.0)].columns;
         assert_eq!(columns[usize::from(l.level.0)].name, "level");
         assert_eq!(columns[usize::from(l.building.0)].name, "building");
     }
     // The indoor layers are only declared when asked for.
-    assert_eq!(Shortbread::default().layers().len(), 30);
+    assert_eq!(Shortbread::default().layers().len(), 36);
     assert_eq!(LAYERS[usize::from(indoor_areas::ID.0)].name, "indoor_areas");
     assert_eq!(
         LAYERS[usize::from(indoor_labels::ID.0)].name,
         "indoor_labels"
     );
     assert_eq!(LAYERS[usize::from(timezones::ID.0)].name, "timezones");
+    assert_eq!(LAYERS[usize::from(piste_areas::ID.0)].name, "piste_areas");
+    assert_eq!(LAYERS[usize::from(golf_labels::ID.0)].name, "golf_labels");
     assert_eq!(LAYERS[usize::from(land_cover::ID.0)].name, "land_cover");
     assert_eq!(LAYERS[usize::from(bathymetry::ID.0)].name, "bathymetry");
     assert_eq!(LAYERS[usize::from(ocean::ID.0)].name, "ocean");
@@ -717,4 +719,188 @@ fn indoor_changes_nothing_in_pois_but_the_level() {
     assert_eq!(level(ElementKind::Node, &door), None);
     let defibrillator = [("emergency", "defibrillator"), ("level", "0")];
     assert_eq!(poi(ElementKind::Node, true, &defibrillator).0, None);
+}
+
+/// The only feature of `layer` among `fs`, if any.
+fn only(fs: &[EmittedFeature], layer: LayerId) -> Option<&EmittedFeature> {
+    let mut found = fs.iter().filter(|f| f.layer == layer);
+    let first = found.next();
+    assert!(found.next().is_none());
+    first
+}
+
+fn text(f: &EmittedFeature, col: ColId) -> Option<Value> {
+    f.attrs
+        .iter()
+        .find(|a| a.col == col)
+        .map(|a| a.value.clone())
+}
+
+#[test]
+fn lifts_have_names() {
+    let tags = [
+        ("aerialway", "magic_carpet"),
+        ("name", "Zellerberg"),
+        ("name:en", "Zell Hill"),
+    ];
+    let fs = run(ElementKind::Way, false, &tags);
+    let lift = only(&fs, aerialways::ID).unwrap();
+    let value = |col| text(lift, col);
+    assert_eq!(value(aerialways::KIND), Some("magic_carpet".into()));
+    assert_eq!(value(aerialways::NAME), Some("Zellerberg".into()));
+    assert_eq!(value(aerialways::NAME_EN), Some("Zell Hill".into()));
+    assert_eq!(value(aerialways::NAME_DE), None);
+}
+
+#[test]
+fn closed_pistes_are_areas_unless_they_can_be_loops() {
+    let layer = |kind, closed, tags: &[(&str, &str)]| {
+        let fs = run(kind, closed, tags);
+        assert!(fs.len() <= 1, "{tags:?}");
+        fs.first().map(|f| (f.layer, f.min_zoom))
+    };
+    let area = Some((piste_areas::ID, 12));
+    let line = Some((piste_lines::ID, 12));
+    for (value, closed_way) in [
+        ("downhill", area),
+        ("snow_park", area),
+        ("nordic", line),
+        ("sled", line),
+    ] {
+        let tag = ("piste:type", value);
+        assert_eq!(layer(ElementKind::Way, false, &[tag]), line);
+        assert_eq!(layer(ElementKind::Way, true, &[tag]), closed_way);
+        assert_eq!(layer(ElementKind::Way, true, &[tag, ("area", "yes")]), area);
+        assert_eq!(layer(ElementKind::Way, true, &[tag, ("area", "no")]), line);
+        assert_eq!(layer(ElementKind::Relation, true, &[tag]), area);
+        assert_eq!(layer(ElementKind::Node, false, &[tag]), None);
+    }
+    for value in ["alpine", "no", "yes"] {
+        let tag = ("piste:type", value);
+        assert_eq!(layer(ElementKind::Way, false, &[tag]), None, "{value}");
+    }
+}
+
+/// The kind, difficulty, name and ref of the piste line of a way in `relations`.
+fn piste(tags: &[(&str, &str)], relations: &[&[(&str, &str)]]) -> Option<[String; 4]> {
+    let owned: Vec<Vec<(Box<str>, Box<str>)>> = relations
+        .iter()
+        .map(|tags| tags.iter().map(|&(k, v)| (k.into(), v.into())).collect())
+        .collect();
+    let relations: Vec<RelationRef<'_>> = owned
+        .iter()
+        .map(|tags| RelationRef {
+            id: 1,
+            role: "",
+            tags,
+        })
+        .collect();
+    let fs = run_feature(&SourceFeature {
+        relations: &relations,
+        ..SourceFeature::new(ElementKind::Way, 1, tags, false)
+    });
+    let line = only(&fs, piste_lines::ID)?;
+    let columns = [
+        piste_lines::KIND,
+        piste_lines::DIFFICULTY,
+        piste_lines::NAME,
+        piste_lines::REF,
+    ];
+    Some(columns.map(|col| match text(line, col) {
+        Some(Value::Str(s)) => s.to_string(),
+        None => String::new(),
+        Some(other) => panic!("{other:?}"),
+    }))
+}
+
+#[test]
+fn pistes_take_missing_tags_from_their_route() {
+    let expect = |tags: &[(&str, &str)], relations: &[&[(&str, &str)]], expected: [&str; 4]| {
+        let found = piste(tags, relations);
+        assert_eq!(found, Some(expected.map(String::from)), "{tags:?}");
+    };
+    let route: &[_] = &[
+        ("type", "route"),
+        ("route", "ski"),
+        ("piste:type", "downhill"),
+        ("piste:difficulty", "easy"),
+        ("name", "Drumul Roșu"),
+        ("ref", "3"),
+    ];
+    let downhill = ("piste:type", "downhill");
+    let road = [("highway", "track"), ("name", "Forest Rd"), ("ref", "DJ1")];
+
+    let own = [
+        downhill,
+        ("piste:difficulty", "advanced"),
+        ("name", "Lupului"),
+        ("ref", "1"),
+    ];
+    expect(&own, &[], ["downhill", "advanced", "Lupului", "1"]);
+    expect(&own, &[route], ["downhill", "advanced", "Lupului", "1"]);
+    // The name and ref of a road are not those of the piste on it.
+    let on_road = [&[downhill][..], &road].concat();
+    expect(&on_road, &[], ["downhill", "", "", ""]);
+    let from_route = ["downhill", "easy", "Drumul Roșu", "3"];
+    expect(&on_road, &[route], from_route);
+    let prefixed = [&on_road[..], &[("piste:name", "A"), ("piste:ref", "9")]].concat();
+    expect(&prefixed, &[route], ["downhill", "easy", "A", "9"]);
+    // The way may leave everything to the route.
+    expect(&road, &[route], from_route);
+
+    // A route of another kind, and one that only passes along a lift.
+    let nordic = [("piste:type", "nordic;hike")];
+    expect(&nordic, &[route], ["nordic", "", "", ""]);
+    assert_eq!(piste(&[("aerialway", "gondola")], &[route]), None);
+    // A whole resort.
+    let site = &[("type", "site"), downhill, ("name", "Poiana Brașov")];
+    expect(&[downhill], &[site], ["downhill", "", "", ""]);
+    let profile = Shortbread::default();
+    assert!(profile.keep_relation(route));
+    assert!(!profile.keep_relation(site));
+}
+
+#[test]
+fn golf_courses_have_areas_holes_and_pins() {
+    use ElementKind::{Node, Relation, Way};
+    let mut order = Vec::new();
+    for (value, kind) in [
+        ("rough", "rough"),
+        ("driving_range", "driving_range"),
+        ("fairway", "fairway"),
+        ("tee", "tee"),
+        ("green", "green"),
+        ("lateral_water_hazard", "water_hazard"),
+        ("bunker", "bunker"),
+    ] {
+        for element in [Way, Relation] {
+            let fs = run(element, true, &[("golf", value)]);
+            assert_eq!(fs.len(), 1);
+            let area = only(&fs, golf_areas::ID).unwrap();
+            assert_eq!(area.min_zoom, 14);
+            assert_eq!(text(area, golf_areas::KIND), Some(kind.into()));
+            order.push(area.sort_key);
+        }
+        assert!(run(Node, false, &[("golf", value)]).is_empty());
+    }
+    assert!(order.is_sorted());
+
+    let hole = [("golf", "hole"), ("ref", "7"), ("par", "4")];
+    let fs = run(Way, false, &hole);
+    let line = only(&fs, golf_holes::ID).unwrap();
+    assert_eq!(text(line, golf_holes::REF), Some("7".into()));
+    assert_eq!(text(line, golf_holes::PAR), Some(Value::I32(4)));
+    let label = only(&fs, golf_labels::ID).unwrap();
+    assert_eq!(label.kind, GeomKind::Point);
+    assert_eq!(text(label, golf_labels::REF), Some("7".into()));
+    let fs = run(Way, false, &[("golf", "hole"), ("par", "4-5")]);
+    assert!(only(&fs, golf_labels::ID).is_none());
+    assert_eq!(text(&fs[0], golf_holes::PAR), None);
+
+    let fs = run(Node, false, &[("golf", "pin"), ("ref", "7")]);
+    let pin = only(&fs, golf_pins::ID).unwrap();
+    assert_eq!(text(pin, golf_pins::REF), Some("7".into()));
+    for element in [Node, Way] {
+        assert!(run(element, false, &[("golf", "cartpath")]).is_empty());
+    }
 }

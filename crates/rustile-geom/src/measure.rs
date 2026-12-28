@@ -43,6 +43,24 @@ pub fn line_length(line: &[WorldPoint]) -> f64 {
         .sum()
 }
 
+/// The point halfway along a line (for its label).
+#[must_use]
+pub fn line_middle(line: &[WorldPoint]) -> Option<WorldPoint> {
+    let mut left = line_length(line) / 2.0;
+    for w in line.windows(2) {
+        let length = line_length(w);
+        if length > 0.0 && left <= length {
+            let t = left / length;
+            return Some([
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ]);
+        }
+        left -= length;
+    }
+    line.last().copied()
+}
+
 pub(crate) fn px_length(line: &[[f64; 2]]) -> f64 {
     line_length(line)
 }
@@ -109,6 +127,14 @@ pub fn point_on_surface(polygons: &[Polygon]) -> Option<WorldPoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_middle_is_halfway_along() {
+        let line = [[0.0, 0.0], [0.0, 0.0], [2.0, 0.0], [2.0, 6.0]];
+        assert_eq!(line_middle(&line), Some([2.0, 2.0]));
+        assert_eq!(line_middle(&line[..2]), Some([0.0, 0.0]));
+        assert_eq!(line_middle(&[]), None);
+    }
 
     #[test]
     fn area_subtracts_holes() {
