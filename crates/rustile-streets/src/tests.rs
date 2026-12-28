@@ -1971,6 +1971,23 @@ fn motorway_exit_and_entry_get_an_extra_lane() {
     for r in exit.iter().chain(&entry).filter(|r| travel(r) == 3) {
         close(r.section.line_offset, motorway.line_offset);
     }
+    // The additional ramp lane must never pull the original lane divider
+    // off the motorway axis, including inside the join itself.
+    for roads in [&exit, &entry] {
+        let segments = roads
+            .iter()
+            .map(|r| segment(r.nodes, &r.line, &r.section))
+            .collect::<Vec<_>>();
+        let rendered = render_network(&segments);
+        let join = &rendered.junctions[&2];
+        assert_eq!(join.carriageway.len(), 1);
+        assert!(
+            join.markings
+                .iter()
+                .any(|(kind, line)| *kind == MarkingKind::Lane
+                    && line.iter().all(|&p| frame().local(p)[1].abs() < 0.01))
+        );
+    }
     // The pieces still join up from node 1 to node 3.
     let mut at = 1;
     let mut seen = 0;
@@ -2025,4 +2042,600 @@ fn arrows_stand_clear_of_stop_bars_and_stripes() {
         ..Approaches::default()
     };
     assert_eq!(section.render(&east(8.), &ctx).unwrap().arrows.len(), 2);
+}
+
+#[test]
+fn oituz_divider_stays_on_the_way_across_both_parts_of_the_turn_pocket() {
+    let narrow = road(&[("highway", "primary"), ("lanes", "4")]);
+    let wide = road(&[
+        ("highway", "primary"),
+        ("lanes", "5"),
+        ("lanes:forward", "3"),
+        ("lanes:backward", "2"),
+        ("turn:lanes:forward", "through|through;right|right"),
+    ]);
+    let reversed = road(&[
+        ("highway", "primary"),
+        ("lanes", "5"),
+        ("lanes:backward", "3"),
+        ("lanes:forward", "2"),
+        ("turn:lanes:backward", "through|through;right|right"),
+    ]);
+    let left = frame().line(&[[-30., 0.], [0., 0.]]);
+    let right = east(20.);
+    let back = frame().line(&[[20., 0.], [0., 0.]]);
+    let start = [(1, left.as_slice(), &narrow, 1), (2, &right, &wide, 0)];
+    let middle = [(2, left.as_slice(), &wide, 1), (3, &right, &wide, 0)];
+    let end = [(3, left.as_slice(), &wide, 1), (4, &back, &reversed, 1)];
+    for nodes in [[start, middle, end], [end, middle, start]] {
+        let mut shifts = PocketShifts::default();
+        for arms in nodes {
+            shifts.observe(&arms);
+        }
+        let shifts = shifts.resolve();
+        assert_eq!(shifts[&2], -1.75);
+        assert_eq!(shifts[&3], -1.75);
+        assert_eq!(shifts[&4], 1.75);
+        let mut moved = wide.clone();
+        moved.shift(shifts[&2]);
+        let result = junction(&[
+            Arm {
+                line: &left,
+                section: &narrow,
+                at_start: false,
+                beyond: None,
+            },
+            Arm {
+                line: &right,
+                section: &moved,
+                at_start: true,
+                beyond: None,
+            },
+        ])
+        .unwrap();
+        let center = result
+            .markings
+            .iter()
+            .find(|m| m.0 == MarkingKind::Center)
+            .unwrap();
+        assert!(center.1.iter().all(|&p| frame().local(p)[1].abs() < 0.001));
+    }
+    // A real tag change inside the pocket must not introduce another taper.
+    let mut shifted = wide.clone();
+    shifted.shift(-1.75);
+    let far = frame().line(&[[20., 0.], [48., 0.]]);
+    let network = render_network(&[
+        segment([1, 2], &left, &narrow),
+        segment([2, 3], &right, &shifted),
+        segment([3, 4], &far, &shifted),
+    ]);
+    assert!(!network.junctions.contains_key(&3));
+    for road in network.roads.iter().flatten() {
+        let (_, center) = road
+            .markings
+            .iter()
+            .find(|m| m.0 == MarkingKind::Center)
+            .unwrap();
+        assert!(center.iter().all(|&p| frame().local(p)[1].abs() < 0.001));
+    }
+    let mut placed = wide.clone();
+    placed.placed = true;
+    let mut shifts = PocketShifts::default();
+    shifts.observe(&start);
+    shifts.observe(&middle);
+    shifts.observe(&[(3, &left, &wide, 1), (4, &right, &placed, 0)]);
+    assert!(shifts.resolve().is_empty());
+}
+
+#[test]
+fn marasti_keeps_four_lanes_abreast_at_the_start_of_the_median() {
+    let main = road(&[("highway", "secondary"), ("lanes", "4")]);
+    let branch = road(&[("highway", "secondary"), ("lanes", "2"), ("oneway", "yes")]);
+    // The undivided road has only 6.3 m back to the bus access.
+    let lines = [
+        frame().line(&[[0., 0.], [-6.3, 0.]]),
+        frame().line(&[[0., 0.], [9., -3.], [16., -6.], [21., -9.]]),
+        frame().line(&[[21., 9.], [16., 6.], [9., 3.], [0., 0.]]),
+    ];
+    let segments = [0, 1, 2].map(|i| RoadSegment {
+        nodes: [[1, 2], [1, 3], [4, 1]][i],
+        line: &lines[i],
+        section: if i == 0 { &main } else { &branch },
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    let joined = &network.junctions[&1];
+    let divider = joined
+        .markings
+        .iter()
+        .find(|m| m.0 == MarkingKind::Center)
+        .unwrap();
+    assert!(frame().local(*divider.1.last().unwrap())[0] > 3.);
+    let lanes = joined
+        .markings
+        .iter()
+        .filter(|m| m.0 == MarkingKind::Lane)
+        .collect::<Vec<_>>();
+    assert_eq!(lanes.len(), 2);
+    for (_, line) in lanes {
+        for &p in line {
+            let [x, y] = frame().local(p);
+            if x < 5. {
+                assert!((y.abs() - 3.25).abs() < 0.2, "{x} {y}");
+            }
+        }
+    }
+    // The full 13 m of asphalt should survive on both sides of the cut.
+    let asphalt = local(&joined.carriageway);
+    for x in [-2., 0., 3.] {
+        for y in [-6.4, 6.4] {
+            assert!(
+                asphalt
+                    .iter()
+                    .any(|p| rustile_geom::point_in_ring([x, y], &p[0]))
+            );
+        }
+    }
+    let mut fork = segments;
+    fork[2].nodes = [1, 4];
+    let other = frame().line(&[[0., 0.], [21., 9.]]);
+    fork[2].line = &other;
+    let ends = std::collections::BTreeMap::from([(1, vec![(0, 0), (1, 0), (2, 0)])]);
+    assert!(divided::align(&fork, &ends).0.is_empty());
+}
+
+#[test]
+fn merge_supplies_the_turn_lanes_on_a_one_way_road() {
+    let two = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let three = road(&[("oneway", "yes"), ("lanes", "3")]);
+    let five = road(&[
+        ("oneway", "yes"),
+        ("lanes", "5"),
+        ("turn:lanes", "left|through|right|right|right"),
+    ]);
+    let a = frame().line(&[[-20., 0.], [0., 0.]]);
+    let b = frame().line(&[[-20., 6.], [0., 0.]]);
+    let c = east(13.);
+    let mut shifts = PocketShifts::default();
+    shifts.observe(&[(1, &a, &two, 1), (2, &b, &three, 1), (3, &c, &five, 0)]);
+    shifts.observe(&[(3, &a, &five, 1), (4, &c, &two, 0)]);
+    assert!(shifts.resolve().is_empty());
+    // Bucharest way 23580658: a one-lane service road joins where the turn lane opens.
+    let side = road(&[("highway", "service"), ("oneway", "yes")]);
+    let pocket = road(&[
+        ("oneway", "yes"),
+        ("lanes", "3"),
+        ("turn:lanes", "through|through|right"),
+    ]);
+    let mut shifts = PocketShifts::default();
+    shifts.observe(&[(1, &a, &two, 1), (2, &b, &side, 1), (3, &c, &pocket, 0)]);
+    assert_eq!(shifts.resolve()[&3], -1.5);
+}
+
+#[test]
+fn divided_road_can_continue_past_a_tag_change_and_rejoin_at_the_far_end() {
+    let main = road(&[("lanes", "4")]);
+    let branch = road(&[("lanes", "2"), ("oneway", "yes")]);
+    let lines = [
+        frame().line(&[[-50., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [3., -1.]]),
+        frame().line(&[[3., -1.], [15., -5.], [90., -5.], [105., 0.]]),
+        frame().line(&[[105., 0.], [90., 5.], [15., 5.], [0., 0.]]),
+        frame().line(&[[105., 0.], [155., 0.]]),
+    ];
+    let segments = [0, 1, 2, 3, 4].map(|i| RoadSegment {
+        nodes: [[1, 2], [2, 3], [3, 4], [4, 2], [4, 5]][i],
+        line: &lines[i],
+        section: if i == 0 || i == 4 { &main } else { &branch },
+        signals: &[],
+        crossings: &[],
+    });
+    let network = render_network(&segments);
+    // A real four-metre median remains between the six-metre carriageways.
+    let paved = |p| {
+        network
+            .roads
+            .iter()
+            .flatten()
+            .flat_map(|r| &r.surface)
+            .any(|poly| rustile_geom::point_in_ring(frame().world(p), &poly[0]))
+    };
+    for x in [30., 55., 80.] {
+        for y in [-7.9, -2.1, 2.1, 7.9] {
+            assert!(paved([x, y]));
+        }
+        for y in [-1.9, 0., 1.9] {
+            assert!(!paved([x, y]));
+        }
+    }
+    // Renumbering the nodes swaps the order in which the ends are fitted.
+    let mut reversed = segments;
+    for road in &mut reversed {
+        road.nodes = road.nodes.map(|node| 6 - node);
+    }
+    let other = render_network(&reversed);
+    for (a, b) in network.roads.iter().zip(&other.roads) {
+        let area = |shapes: &Option<StreetShapes>| {
+            polygons_area(&local(&shapes.as_ref().unwrap().surface))
+        };
+        close(area(a), area(b));
+    }
+    for id in [2, 4] {
+        let join = &network.junctions[&id];
+        let center = &join
+            .markings
+            .iter()
+            .find(|m| m.0 == MarkingKind::Center)
+            .unwrap()
+            .1;
+        assert!(center.iter().all(|&p| frame().local(p)[1].abs() < 0.01));
+        let lanes = join
+            .markings
+            .iter()
+            .filter(|m| m.0 == MarkingKind::Lane)
+            .collect::<Vec<_>>();
+        assert_eq!(lanes.len(), 2);
+        for (_, line) in lanes {
+            for &p in line {
+                close(frame().local(p)[1].abs(), 3.);
+            }
+        }
+    }
+    assert!(network.roads.iter().all(Option::is_some));
+}
+
+#[test]
+fn connectivity_uses_direct_ordered_lanes_in_travel_direction() {
+    let trunk = road(&[("oneway", "-1"), ("lanes", "5")]);
+    let two = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let three = road(&[("oneway", "-1"), ("lanes", "3")]);
+    let line = east(50.);
+    let segments = [&trunk, &two, &three].map(|section| RoadSegment {
+        nodes: [1, 2],
+        line: &line,
+        section,
+        signals: &[],
+        crossings: &[],
+    });
+    let ends = network::Ends::from([(1, vec![(0, 0), (1, 0), (2, 1)])]);
+    let ids = |i| [100, 200, 300][i];
+    let mut c = Connectivity::default();
+    for invalid in ["0:1", "1:0", "1:(2", "1:1|", "bw:1", "1:1,"] {
+        assert!(!c.insert(1, 100, 200, invalid));
+    }
+    assert!(c.insert(1, 100, 200, "1:1,(2)|2:2"));
+    assert!(c.at_nodes(&ends, &segments, &ids).is_empty());
+    assert!(c.insert(1, 100, 300, "3:1|4:2|5:3"));
+    let g = c.at_nodes(&ends, &segments, &ids);
+    assert_eq!(g[&1].trunk, 0);
+    assert_eq!(g[&1].starts, [0, 3, 0]);
+    assert!(c.at_nodes(&ends, &segments, &|_| 100).is_empty());
+    c.insert(1, 100, 200, "2:1|3:2");
+    assert!(c.at_nodes(&ends, &segments, &ids).is_empty());
+
+    let merge = network::Ends::from([(2, vec![(0, 1), (1, 1), (2, 0)])]);
+    for mapping in [
+        "1:1|2:2",
+        "1:2|2:4",
+        "1:2|2:2",
+        "1:2|2:1",
+        "1:1|2:2,(6)",
+        "1:1,2|2:2",
+        "1:(1)|2:2",
+    ] {
+        let mut c = Connectivity::default();
+        c.insert(2, 200, 100, mapping);
+        c.insert(2, 300, 100, "1:(1),(2),3|2:4|3:5");
+        let g = c.at_nodes(&merge, &segments, &ids);
+        if mapping == "1:1|2:2" {
+            assert_eq!(g[&2].starts, [0, 0, 2]);
+        } else {
+            assert!(g.is_empty(), "{mapping}");
+        }
+    }
+}
+
+#[test]
+fn connectivity_places_the_shared_lane_at_the_correct_branch() {
+    // Five lanes feed three two-lane branches. The middle branch shares
+    // lane 2 with the left exit, so its divider starts between lanes 2 and 3.
+    let five = road(&[("oneway", "yes"), ("lanes", "5")]);
+    let two = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let lines = [
+        frame().line(&[[-100., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [100., 45.]]),
+        east(100.),
+        frame().line(&[[0., 0.], [100., -45.]]),
+    ];
+    let segments = [0, 1, 2, 3].map(|i| RoadSegment {
+        nodes: if i == 0 { [0, 1] } else { [1, i as i64 + 1] },
+        line: &lines[i],
+        section: if i == 0 { &five } else { &two },
+        signals: &[],
+        crossings: &[],
+    });
+    let mut c = Connectivity::default();
+    let render = |c: &Connectivity| {
+        render_network_with_connectivity(&segments, &[], c, |i| i as i64 + 10)
+            .junctions
+            .remove(&1)
+            .unwrap()
+            .markings
+    };
+    let fallback = render(&c);
+    c.insert(1, 10, 11, "1:1|2:2");
+    c.insert(1, 10, 12, "2:1|3:2");
+    assert_eq!(render(&c), fallback);
+    c.insert(1, 10, 13, "4:1|5:2");
+    let marked = render(&c);
+    assert_ne!(marked, fallback);
+    let mid = marked
+        .iter()
+        .find(|(_, l)| frame().local(*l.last().unwrap())[1].abs() < 0.01)
+        .unwrap();
+    close(frame().local(mid.1[0])[1], 1.5);
+    c.insert(1, 10, 12, "1:1|2:2");
+    assert_eq!(render(&c), fallback);
+}
+
+#[test]
+fn revolutiei_keeps_five_lanes_between_the_merge_and_split() {
+    // The short right exit continues past a driveway before clearing the left exit.
+    // Approximate surveyed points in metres, rotated so the trunk heads east.
+    let five = road(&[
+        ("highway", "secondary"),
+        ("oneway", "yes"),
+        ("lanes", "5"),
+        ("turn:lanes", "left|through|right|right|right"),
+    ]);
+    let three = road(&[("highway", "secondary"), ("oneway", "yes"), ("lanes", "3")]);
+    let two = road(&[("highway", "secondary"), ("oneway", "yes"), ("lanes", "2")]);
+    let side = road(&[("highway", "service"), ("lanes", "1")]);
+    let lines = [
+        east(13.2),
+        frame().line(&[
+            [-23., 16.5],
+            [-17.7, 8.8],
+            [-14., 4.8],
+            [-10.4, 2.9],
+            [-6., 1.2],
+            [0., 0.],
+        ]),
+        frame().line(&[[-28.7, 0.6], [0., 0.]]),
+        frame().line(&[[13.2, 0.], [83., -1.6]]),
+        frame().line(&[[13.2, 0.], [27.5, -1.9]]),
+        frame().line(&[
+            [27.5, -1.9],
+            [36., -4.7],
+            [42., -7.5],
+            [49., -11.8],
+            [60., -22.],
+            [67., -47.],
+        ]),
+        frame().line(&[[27.5, -1.9], [28., -22.]]),
+    ];
+    let segments = [0, 1, 2, 3, 4, 5, 6].map(|i| RoadSegment {
+        nodes: [[1, 2], [3, 1], [4, 1], [2, 5], [2, 6], [6, 7], [6, 8]][i],
+        line: &lines[i],
+        section: [&five, &three, &two, &two, &three, &three, &side][i],
+        signals: &[],
+        crossings: &[],
+    });
+    let mut c = Connectivity::default();
+    c.insert(1, 11, 10, "1:(1),(2),3|2:4|3:5");
+    c.insert(1, 12, 10, "1:(1),2|2:(3),4,(5)");
+    c.insert(2, 10, 13, "1:1|2:2");
+    c.insert(2, 10, 14, "3:1|4:2|5:3");
+    let network = render_network_with_connectivity(&segments, &[], &c, |i| i as i64 + 10);
+    assert!(network.roads.iter().all(Option::is_some));
+    assert!(network.junctions.contains_key(&6));
+    let untagged = render_network(&segments);
+    for node in [1, 2] {
+        assert_eq!(
+            network.junctions[&node].markings,
+            untagged.junctions[&node].markings
+        );
+    }
+    let surface = |i: usize| local(&network.roads[i].as_ref().unwrap().surface);
+    for (i, j) in [(1, 2), (3, 4), (3, 5)] {
+        let mut both = surface(i);
+        both.extend(surface(j));
+        let overlap = polygons_area(&both) - polygons_area(&both.simplify_shape(FillRule::NonZero));
+        assert!(
+            overlap < 1.,
+            "branches {i} and {j} overlap by {overlap} square metres"
+        );
+    }
+    for (node, x) in [(1, 0.), (2, 13.2)] {
+        let join = &network.junctions[&node];
+        assert_eq!(join.markings.len(), 4);
+        let mut offsets = Vec::new();
+        for (_, mark) in &join.markings {
+            let points = mark.iter().map(|&p| frame().local(p)).collect::<Ring>();
+            let y = points[0][1];
+            for &p in &points {
+                if (p[0] - x).abs() < 5. {
+                    close(p[1], y);
+                }
+            }
+            offsets.push(y);
+        }
+        offsets.sort_by(f64::total_cmp);
+        for (y, lane) in offsets.iter().zip([-1.5, -0.5, 0.5, 1.5]) {
+            close(*y, 3.25 * lane);
+        }
+    }
+    let seam = &network.junctions[&2].markings;
+    assert!(
+        seam.iter()
+            .any(|(_, line)| frame().local(*line.last().unwrap())[0] > 30.)
+    );
+    // A placed branch blocks the whole adjustment, including the opposite end.
+    let mut fixed = three.clone();
+    fixed.placed = true;
+    let mut blocked = segments;
+    blocked[4].section = &fixed;
+    let fallback = render_network(&blocked);
+    assert_ne!(
+        network.junctions[&1].markings,
+        fallback.junctions[&1].markings
+    );
+}
+
+#[test]
+fn left_and_asymmetric_turn_pockets_leave_the_through_divider_in_place() {
+    let narrow = road(&[("oneway", "yes"), ("lanes", "2")]);
+    let before = frame().line(&[[-60., 0.], [0., 0.]]);
+    let after = east(60.);
+    for (lanes, turns, widths, expected) in [
+        ("3", "left|through|through", "2.5|3|3", 1.25),
+        ("4", "left|through|through|right", "3|3|3|3", 0.),
+        ("4", "left|through|through|right", "2.5|3|3|3.5", -0.5),
+        ("4", "left|through|through|right", "3.5|3|3|2.5", 0.5),
+    ] {
+        let mut wide = road(&[
+            ("oneway", "yes"),
+            ("lanes", lanes),
+            ("turn:lanes", turns),
+            ("width:lanes", widths),
+        ]);
+        let mut shifts = PocketShifts::default();
+        shifts.observe(&[(1, &before, &narrow, 1), (2, &after, &wide, 0)]);
+        let shift = shifts.resolve().get(&2).copied().unwrap_or_default();
+        close(shift, expected);
+        wide.shift(shift);
+        let join = render_network(&[
+            segment([1, 2], &before, &narrow),
+            segment([2, 3], &after, &wide),
+        ]);
+        let marks = &join.junctions[&2].markings;
+        assert_eq!(marks.len(), 1);
+        for &p in &marks[0].1 {
+            assert!(
+                frame().local(p)[1].abs() < 0.001,
+                "{widths} {:?}",
+                frame().local(p)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_y_junction_and_a_roundabout_keep_their_own_approaches() {
+    let main = road(&[("lanes", "4")]);
+    let two = road(&[("lanes", "2")]);
+    let ring = road(&[("junction", "roundabout"), ("lanes", "2")]);
+    let lines = [
+        frame().line(&[[-60., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [45., -19.]]),
+        frame().line(&[[45., 19.], [0., 0.]]),
+        frame().line(&[[0., 0.], [2., -12.], [9., -21.]]),
+        frame().line(&[[9., 21.], [2., 12.], [0., 0.]]),
+    ];
+    let ends = network::Ends::from([(1, vec![(0, 1), (1, 0), (2, 1)])]);
+    for (section, i) in [(&two, 1), (&ring, 3)] {
+        let roads = [
+            segment([2, 1], &lines[0], &main),
+            segment([1, 3], &lines[i], section),
+            segment([4, 1], &lines[i + 1], section),
+        ];
+        let (splits, moved) = divided::align(&roads, &ends);
+        assert!(splits.is_empty() && moved.is_empty());
+        let network = render_network(&roads);
+        let join = &network.junctions[&1];
+        assert_eq!(join.carriageway.len(), 1);
+        assert!(network.roads.iter().all(Option::is_some));
+        assert!(join.trims.iter().all(|&d| d > 0.));
+    }
+}
+
+#[test]
+fn an_inner_sidewalk_or_parking_strip_stays_off_the_other_carriageway() {
+    // A two-lane road divides around an island, with a sidewalk or parking on it.
+    let main = road(&[("lanes", "2")]);
+    let lines = [
+        frame().line(&[[-60., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [30., -4.], [90., -8.]]),
+        frame().line(&[[90., 8.], [30., 4.], [0., 0.]]),
+        frame().line(&[[0., 0.], [30., 4.], [90., 8.]]),
+    ];
+    for (inner, outer, value) in [
+        ("sidewalk:left", "sidewalk:right", "yes"),
+        ("parking:left", "parking:right", "lane"),
+    ] {
+        for (side, other, moves) in [(inner, outer, false), (outer, inner, true)] {
+            let one = |oneway, side| road(&[("oneway", oneway), ("lanes", "1"), (side, value)]);
+            let out = one("yes", side);
+            // Drawn against its traffic, the same strip is on the other side of the way.
+            for (line, nodes, at, back) in [
+                (&lines[2], [4, 1], 1, one("yes", side)),
+                (&lines[3], [1, 4], 0, one("-1", other)),
+            ] {
+                let roads = [
+                    segment([2, 1], &lines[0], &main),
+                    segment([1, 3], &lines[1], &out),
+                    segment(nodes, line, &back),
+                ];
+                let ends = network::Ends::from([(1, vec![(0, 1), (1, 0), (2, at)])]);
+                assert_eq!(!divided::align(&roads, &ends).0.is_empty(), moves, "{side}");
+                let network = render_network(&roads);
+                let mut both = Vec::new();
+                for road in &network.roads[1..] {
+                    both.extend(local(&road.as_ref().unwrap().surface));
+                }
+                let overlap =
+                    polygons_area(&both) - polygons_area(&both.simplify_shape(FillRule::NonZero));
+                assert!(overlap < 1., "{side} overlaps by {overlap} square metres");
+            }
+        }
+    }
+}
+
+#[test]
+fn crossings_move_with_a_carriageway_beside_the_median() {
+    // As on Bucharest's road at 26.1558, 44.4288: one crossing halfway along a
+    // branch, another at the node where a tag change splits that branch.
+    let main = road(&[("lanes", "4")]);
+    let branch = road(&[("lanes", "2"), ("oneway", "yes")]);
+    let lines = [
+        frame().line(&[[-60., 0.], [0., 0.]]),
+        frame().line(&[[0., 0.], [15., -2.]]),
+        frame().line(&[[15., -2.], [90., -12.]]),
+        frame().line(&[[90., 12.], [0., 0.]]),
+        // The mapped path shares both crossing nodes and stays where it is.
+        frame().line(&[[15., -12.], [15., -2.], [12., 1.6], [12., 12.]]),
+    ];
+    let path = road(&[("highway", "footway")]);
+    let segments = [0, 1, 2, 3, 4].map(|i| {
+        let nodes = [[2, 1], [1, 3], [3, 4], [5, 1], [-6, -7]][i];
+        segment(
+            nodes,
+            &lines[i],
+            [&main, &branch, &branch, &branch, &path][i],
+        )
+    });
+    let at = [[15., -2.], [12., 1.6], [-30., 0.]];
+    let crossings = at.map(|[x, y]| Crossing {
+        way_id: 1,
+        structure: Structure::default(),
+        line: frame().line(&[[x, y - 1.], [x, y + 1.]]),
+        at: Some(frame().world([x, y])),
+        mapped: false,
+    });
+    let network = render_network_with_crossings(&segments, &crossings);
+    let widths = network
+        .crossings
+        .iter()
+        .map(|c| {
+            line_length(
+                &c.lines[0]
+                    .iter()
+                    .map(|&p| frame().local(p))
+                    .collect::<Ring>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(widths.len(), 3, "{widths:?}");
+    assert!(network.crossings.iter().all(|c| !c.polygons.is_empty()));
 }

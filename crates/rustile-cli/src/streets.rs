@@ -13,9 +13,9 @@ use rustile_geom::{Polygon, RenderOptions, Ring, TileMask, WORLD_METERS, WorldGe
 use rustile_osm::{NodeStore, OsmElement, OsmGeometry};
 use rustile_sort::{FeatureStore, SortWriter, Sorter, Tile as Group, Writer, pack_key};
 use rustile_streets::{
-    BridgeHeights, BridgeNode, CrossSection, Crossing, Decoder, Encoder, MarkingKind, PartKind,
-    PocketArm, Road, RoadSegment, Signal, Structure, StructureKind, add_slip_lanes, pocket_shifts,
-    render_network_with_crossings,
+    BridgeHeights, BridgeNode, Connectivity, CrossSection, Crossing, Decoder, Encoder, MarkingKind,
+    PartKind, PocketArm, PocketShifts, Road, RoadSegment, Signal, Structure, StructureKind,
+    add_slip_lanes, render_network_with_connectivity,
 };
 use std::{
     collections::BTreeMap,
@@ -332,8 +332,11 @@ impl Tiles<'_, '_> {
         crossings: &[Crossing],
         heights: &BridgeHeights,
         sources: &[u64],
+        connectivity: &Connectivity,
     ) {
-        let network = render_network_with_crossings(segments, crossings);
+        let network = render_network_with_connectivity(segments, crossings, connectivity, |i| {
+            (sources[i] >> SEGMENT_BITS) as i64
+        });
         for portal in rustile_streets::tunnel_portals(segments, &network) {
             self.portal(portal);
         }
@@ -1185,7 +1188,7 @@ fn file_arms(
     covered: &(impl Fn(TileCoord) -> bool + Sync),
 ) -> Result<(BridgeHeights, Shifts)> {
     let graph = Mutex::new(BTreeMap::new());
-    let shifts = Mutex::new(Shifts::new());
+    let shifts = Mutex::new(PocketShifts::default());
     par_groups(
         junctions,
         || tiles.writer(),
@@ -1239,15 +1242,7 @@ fn file_arms(
                     .iter()
                     .map(|(way, line, section, end)| (*way, line.as_slice(), section, *end))
                     .collect::<Vec<PocketArm<'_>>>();
-                let mut shifts = shifts.lock().expect("lock poisoned");
-                for (way, shift) in pocket_shifts(&arms) {
-                    // An end that needs the way where it is wins. Otherwise keep the larger
-                    // shift, whichever thread comes first.
-                    let kept = shifts.entry(way).or_insert(shift);
-                    if *kept != 0. && (shift == 0. || (shift.abs(), shift) > (kept.abs(), *kept)) {
-                        *kept = shift;
-                    }
-                }
+                shifts.lock().expect("lock poisoned").observe(&arms);
             }
             for &(a, rect, _) in &arms {
                 for &(b, other, segment) in &arms {
@@ -1264,7 +1259,7 @@ fn file_arms(
     )?;
     Ok((
         BridgeHeights::solve(&graph.into_inner().expect("lock poisoned")),
-        shifts.into_inner().expect("lock poisoned"),
+        shifts.into_inner().expect("lock poisoned").resolve(),
     ))
 }
 
@@ -1276,6 +1271,7 @@ fn derive_tiles(
     first_layer: u8,
     heights: &BridgeHeights,
     shifts: &Shifts,
+    connectivity: &Connectivity,
 ) -> Result<u64> {
     let count = AtomicU64::new(0);
     par_groups(
@@ -1340,7 +1336,7 @@ fn derive_tiles(
                 paint_masks: BTreeMap::new(),
                 key: 1 << 63,
             }
-            .network(&segments, &crossings, heights, &sources);
+            .network(&segments, &crossings, heights, &sources, connectivity);
         },
     )?;
     Ok(count.into_inner())
@@ -1350,7 +1346,12 @@ impl Extension {
     /// Derives the street networks once all OSM passes are done and the node store is freed.
     /// Each stage streams one sort into the next, so memory stays at the sort budgets, the
     /// shared-node bitmaps and the signal and crossing nodes.
-    pub(crate) fn finish(self, blocks: Vec<Vec<Across>>, store: &FeatureStore) -> Result<()> {
+    pub(crate) fn finish(
+        self,
+        blocks: Vec<Vec<Across>>,
+        store: &FeatureStore,
+        connectivity: &Connectivity,
+    ) -> Result<()> {
         let Self {
             first_layer,
             coverage,
@@ -1393,7 +1394,7 @@ impl Extension {
         drop(junctions);
 
         let t = Instant::now();
-        let count = derive_tiles(&tiles, store, first_layer, &heights, &shifts)?;
+        let count = derive_tiles(&tiles, store, first_layer, &heights, &shifts, connectivity)?;
         info!(tiles = count, elapsed = ?t.elapsed(), "streets: tiles");
         Ok(())
     }
@@ -1620,5 +1621,104 @@ mod tests {
         assert_eq!(tiles.len(), 4);
         tiles.dedup();
         assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn short_merge_and_split_match_across_a_tile_boundary() -> Result<()> {
+        // A 13 m five-lane way straddles the equator's central tile column boundary.
+        // Each tile derives its own joins. Check both joins in the shared buffer
+        // as well as the road between them, after clipping and rounding.
+        let dir =
+            std::env::temp_dir().join(format!("rustile-street-border-{}", std::process::id()));
+        let budget = 1 << 20;
+        let ext = Extension::new(0, None, &dir, budget)?;
+        let store = FeatureStore::create(
+            &dir.join("features"),
+            rustile_sort::Backend::Spill { budget },
+        )?;
+        let point = |[x, y]: [f64; 2]| {
+            [
+                0.5 + x / WORLD_METERS,
+                0.5 + 0.5 / f64::from(1u32 << ZOOM) - y / WORLD_METERS,
+            ]
+        };
+        let a = [-6.5, 0.];
+        let b = [6.5, 0.];
+        let mut writer = ext.ways.writer();
+        for (id, refs, points, lanes) in [
+            (10, [1, 2], [a, b], "5"),
+            (11, [3, 1], [[-65., 17.], a], "3"),
+            (12, [4, 1], [[-65., -10.], a], "2"),
+            (13, [2, 5], [b, [65., 10.]], "2"),
+            (14, [2, 6], [b, [65., -17.]], "3"),
+        ] {
+            let way = Way {
+                id,
+                refs: refs.to_vec(),
+                line: points.map(point).to_vec(),
+                path: false,
+                section: CrossSection::read(&[
+                    ("highway", "residential"),
+                    ("oneway", "yes"),
+                    ("lanes", lanes),
+                ])
+                .unwrap(),
+            };
+            for node in refs {
+                ext.shared.add(node);
+            }
+            let mut buf = Vec::new();
+            way.encode(&mut buf);
+            writer.add(id as u64, 0, &buf);
+        }
+        drop(writer);
+        let mut c = Connectivity::default();
+        c.insert(2, 10, 13, "1:1|2:2");
+        c.insert(2, 10, 14, "3:1|4:2|5:3");
+        ext.finish(vec![], &store, &c)?;
+        let mut seen = Vec::new();
+        for part in store.parts()? {
+            for group in part?.load()?.tiles() {
+                let mut cuts = [vec![], vec![], vec![]];
+                for data in group.features() {
+                    let feature = rustile_core::decode_feature(data)?;
+                    if feature.layer != LayerId(Layer::Marking as u8) {
+                        continue;
+                    }
+                    let TileGeom::Lines(lines) = feature.geom else {
+                        panic!("expected lane lines")
+                    };
+                    let edge = if feature.tile.x == 1 << (ZOOM - 1) {
+                        0
+                    } else {
+                        STREET_EXTENT as i32
+                    };
+                    for line in lines {
+                        for pair in line.windows(2) {
+                            let [[x, y], [u, v]] = [pair[0], pair[1]];
+                            for (cut, dx) in cuts.iter_mut().zip([-67, 0, 67]) {
+                                if (x.min(u)..x.max(u)).contains(&(edge + dx)) {
+                                    assert_eq!(y, v);
+                                    cut.push(y - STREET_EXTENT as i32 / 2);
+                                }
+                            }
+                        }
+                    }
+                }
+                for mut cut in cuts {
+                    cut.sort_unstable();
+                    // Three metres per lane at the equator is 20.1 tile units.
+                    assert_eq!(cut, [-30, -10, 10, 30]);
+                }
+                seen.push(group.tile_id);
+            }
+        }
+        drop(store);
+        std::fs::remove_dir_all(dir)?;
+        seen.sort_unstable();
+        let mut expected = [16383, 16384].map(|x| TileCoord::new(ZOOM, x, 16384).tile_id());
+        expected.sort_unstable();
+        assert_eq!(seen, expected);
+        Ok(())
     }
 }

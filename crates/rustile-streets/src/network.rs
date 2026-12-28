@@ -3,7 +3,10 @@
 
 use crate::{
     Approaches, Arm, Beyond, CrossSection, Crossing, Frame, Junction, Signal, StreetShapes,
-    Stripes, crossings::Bounds, junction, markings::sample,
+    Stripes,
+    crossings::Bounds,
+    junction::at_split,
+    markings::{project, sample},
 };
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -12,9 +15,9 @@ use i_overlay::{
 };
 use rustile_core::WorldPoint;
 use rustile_geom::{Polygon, Ring, line_length};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RoadSegment<'a> {
     pub nodes: [i64; 2],
     pub line: &'a [WorldPoint],
@@ -58,6 +61,16 @@ pub fn render_network_with_crossings(
     segments: &[RoadSegment<'_>],
     crossings: &[Crossing],
 ) -> Network {
+    render_network_with_connectivity(segments, crossings, &crate::Connectivity::default(), |_| 0)
+}
+
+/// The way lookup follows the segment order, including pieces split at slip roads.
+pub fn render_network_with_connectivity(
+    segments: &[RoadSegment<'_>],
+    crossings: &[Crossing],
+    connectivity: &crate::Connectivity,
+    way: impl Fn(usize) -> i64,
+) -> Network {
     let mut ends = Ends::new();
     let mut contexts = Vec::new();
     for (i, s) in segments.iter().enumerate() {
@@ -73,6 +86,11 @@ pub fn render_network_with_crossings(
             ..Approaches::default()
         });
     }
+    let groups = connectivity.at_nodes(&ends, segments, &way);
+    let (mut splits, mut lines) = crate::divided::align(segments, &ends);
+    crate::divided::pair_forks(segments, &ends, &groups, &mut splits, &mut lines);
+    let crossings = follow(crossings, segments, &lines);
+    let segments = &*with_lines(segments, &lines);
     let mut junctions = BTreeMap::new();
     for (&node, roads) in &ends {
         if roads.len() < 2 {
@@ -90,7 +108,7 @@ pub fn render_network_with_crossings(
         for &(i, end) in roads {
             contexts[i].arms[end] = arms.len();
         }
-        let Some(j) = junction(&arms) else {
+        let Some(j) = at_split(&arms, splits.get(&node), groups.get(&node)) else {
             continue;
         };
         for (&(i, end), &trim) in roads.iter().zip(&j.trims) {
@@ -146,6 +164,73 @@ pub fn render_network_with_crossings(
         crossings,
         junctions,
     }
+}
+
+/// The segments with the axes that moved aside for a median.
+fn with_lines<'a, 'b>(
+    segments: &'b [RoadSegment<'a>],
+    lines: &'a BTreeMap<usize, Ring>,
+) -> Cow<'b, [RoadSegment<'a>]> {
+    let mut result = Cow::Borrowed(segments);
+    for (&i, line) in lines {
+        result.to_mut()[i].line = line;
+    }
+    result
+}
+
+/// A crossing is found by its node on the road. Where the road moved aside for a
+/// median, the node has to move with it, or the stripes would disappear.
+fn follow<'a>(
+    crossings: &'a [Crossing],
+    segments: &[RoadSegment<'_>],
+    lines: &BTreeMap<usize, Ring>,
+) -> Cow<'a, [Crossing]> {
+    if lines.is_empty() {
+        return Cow::Borrowed(crossings);
+    }
+    let mut result = Cow::Borrowed(crossings);
+    for (i, crossing) in crossings.iter().enumerate() {
+        let Some(at) = crossing.at else { continue };
+        let frame = Frame::new(at);
+        let bounds = Bounds::new(&[at], 0.1 / frame.scale);
+        let local = |line: &[WorldPoint]| line.iter().map(|&p| frame.local(p)).collect::<Ring>();
+        let mut moved = None;
+        let mut fixed = false;
+        for (index, road) in segments.iter().enumerate() {
+            if crossing.structure.level() != road.section.structure.level()
+                || !bounds.meets(road.line)
+                // The path over the crossing shares its node, but never moves.
+                || !road.section.parts.iter().any(|p| p.kind.travel())
+            {
+                continue;
+            }
+            let old = local(road.line);
+            let (off, along) = project(&old, [0., 0.]);
+            if off > 0.05 {
+                continue;
+            }
+            let Some(line) = lines.get(&index) else {
+                // Another road still runs through the node, as at the fork itself.
+                fixed = true;
+                break;
+            };
+            // Two pieces of a moved road still share their end, so keep a node there on it.
+            let new = local(line);
+            let point = if along < 0.05 {
+                new[0]
+            } else if along > line_length(&old) - 0.05 {
+                new[new.len() - 1]
+            } else {
+                let (_, along) = project(&new, [0., 0.]);
+                sample(&new, along).0
+            };
+            moved.get_or_insert(frame.world(point));
+        }
+        if !fixed && moved.is_some() {
+            result.to_mut()[i].at = moved;
+        }
+    }
+    result
 }
 
 /// The road that goes straight on from the far end of a segment too short for the corners

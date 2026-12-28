@@ -132,7 +132,7 @@ pub(super) fn stretch(line: &[[f64; 2]], from: f64, to: f64) -> Ring {
 }
 
 impl End {
-    fn new(index: usize, arm: Arm<'_>, frame: &Frame) -> Option<Self> {
+    fn new(index: usize, arm: Arm<'_>, frame: &Frame, angle: Option<f64>) -> Option<Self> {
         let mut line: Ring = arm.line.iter().map(|&p| frame.local(p)).collect();
         let mut parts = arm.section.parts.clone();
         let width = parts.iter().map(|p| p.width).sum::<f64>();
@@ -144,7 +144,10 @@ impl End {
         }
         line.dedup_by(|a, b| distance(*a, *b) < 1e-6);
         let length = line_length(&line);
-        if length < 0.05 || parts.is_empty() || distance(line[0], [0., 0.]) > 0.01 {
+        if length < 0.05
+            || parts.is_empty()
+            || (angle.is_none() && distance(line[0], [0., 0.]) > 0.01)
+        {
             return None;
         }
         let p = sample(&line, 5_f64.min(length / 2.)).0;
@@ -187,7 +190,7 @@ impl End {
             index,
             axis,
             length,
-            angle: p[1].atan2(p[0]),
+            angle: angle.unwrap_or_else(|| p[1].atan2(p[0])),
             trim: 0.,
             limit: length * 0.45,
             outer,
@@ -270,7 +273,7 @@ fn opposite(a: &End, b: &End) -> bool {
 
 /// A cubic between two points, leaving against `u` and arriving along `v`. The handles
 /// are fractions of the distance.
-fn bezier(
+pub(super) fn bezier(
     (p, u): ([f64; 2], [f64; 2]),
     (q, v): ([f64; 2], [f64; 2]),
     first: f64,
@@ -447,6 +450,28 @@ fn center(lines: &[(MarkingKind, f64)]) -> Option<isize> {
     centers.next().is_none().then_some(i as isize)
 }
 
+/// If both sides widen by unequal amounts, neither curb anchors the through
+/// lanes. Match their dividers in local metres before comparing curb shifts.
+/// The two arms face opposite ways, so their offsets have opposite signs.
+fn matching_dividers(a: &[(MarkingKind, f64)], b: &[(MarkingKind, f64)]) -> Option<isize> {
+    let (narrow, wide, sign) = if a.len() <= b.len() {
+        (a, b, 1)
+    } else {
+        (b, a, -1)
+    };
+    if narrow.is_empty() || wide.len() < narrow.len() + 2 {
+        return None;
+    }
+    wide.windows(narrow.len())
+        .position(|window| {
+            window
+                .iter()
+                .zip(narrow)
+                .all(|(&(k, x), &(l, y))| k == l && (x + y).abs() < 0.01)
+        })
+        .map(|i| sign * i as isize)
+}
+
 fn width_step(a: &End, b: &End) -> f64 {
     let left = (a.curb[0] - b.curb[1]).abs();
     let right = (a.curb[1] - b.curb[0]).abs();
@@ -491,6 +516,8 @@ fn continuation(a: &mut End, b: &mut End, bend: f64, frame: &Frame) -> Option<Ju
     let diff = b.markings.len() as isize - a.markings.len() as isize;
     let shift = if let (Some(i), Some(j)) = (center(&a.markings), center(&b.markings)) {
         j - i
+    } else if let Some(aligned) = matching_dividers(&a.markings, &b.markings) {
+        aligned
     } else if (left - right).abs() < 0.2 {
         diff / 2
     } else if left < right {
@@ -609,23 +636,42 @@ fn cut_corners(ends: &mut [End], corners: [&Corners; 2]) {
 /// carriageway. On closely spaced junctions the corner curves can cross and
 /// leave separate pieces of asphalt, in which case the roads keep their ends.
 pub fn junction(arms: &[Arm<'_>]) -> Option<Junction> {
+    at_split(arms, None, None)
+}
+
+pub(super) fn at_split(
+    arms: &[Arm<'_>],
+    split: Option<&crate::divided::Split>,
+    groups: Option<&crate::connectivity::Groups>,
+) -> Option<Junction> {
     let structure = crate::Structure::shared(arms.iter().map(|arm| &arm.section.structure));
-    let mut result = build_junction(arms, structure.kind == crate::StructureKind::Bridge)?;
+    let mut result = build_junction(
+        arms,
+        structure.kind == crate::StructureKind::Bridge,
+        split,
+        groups,
+    )?;
     result.structure = structure;
     Some(result)
 }
 
-fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
+fn build_junction(
+    arms: &[Arm<'_>],
+    bridge: bool,
+    split: Option<&crate::divided::Split>,
+    groups: Option<&crate::connectivity::Groups>,
+) -> Option<Junction> {
     let first = arms.first()?;
-    let frame = Frame::new(*if first.at_start {
+    let origin = *if first.at_start {
         first.line.first()
     } else {
         first.line.last()
-    }?);
+    }?;
+    let frame = Frame::new(split.map_or(origin, |s| s.origin));
     let mut ends = arms
         .iter()
         .enumerate()
-        .map(|(i, &arm)| End::new(i, arm, &frame))
+        .map(|(i, &arm)| End::new(i, arm, &frame, split.map(|s| s.angles[i])))
         .collect::<Option<Vec<_>>>()?;
     if ends.len() < 2 {
         return None;
@@ -644,7 +690,17 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
         }
     }
     ends.sort_by(|a, b| a.angle.total_cmp(&b.angle));
+    // At a median the two inner edges already meet. Keep the join on the
+    // parallel stretch, or its cubic pulls both sets of lanes back together.
+    if let Some(split) = split {
+        for end in &mut ends {
+            end.limit = end.limit.min(split.straight - 0.01);
+        }
+    }
     let corners = |ends: &[End], outer| -> Corners {
+        if split.is_some() {
+            return vec![None; ends.len()];
+        }
         (0..ends.len())
             .map(|i| corner(&ends[i], &ends[(i + 1) % ends.len()], outer))
             .collect()
@@ -663,7 +719,15 @@ fn build_junction(arms: &[Arm<'_>], bridge: bool) -> Option<Junction> {
             .iter()
             .position(|a| ends.iter().all(|b| a.index == b.index || opposite(a, b)))
     {
-        fork(&mut ends, single, &frame, bridge, [&curbs, &outers])?
+        fork(
+            &mut ends,
+            single,
+            &frame,
+            bridge,
+            [&curbs, &outers],
+            groups,
+            split.map_or(&[][..], |s| &s.seam),
+        )?
     } else {
         intersection(&ends, &frame, bridge, [&curbs, &outers])?
     };
@@ -960,7 +1024,7 @@ struct Share {
 /// Give each branch the lanes it continues, from left to right. When the counts do not add
 /// up, the widest and straightest branch is the main road and the others leave or join at
 /// its side.
-fn shares(a: &End, branches: &[&End]) -> Vec<Share> {
+fn shares(a: &End, branches: &[&End], groups: Option<&crate::connectivity::Groups>) -> Vec<Share> {
     let total = a.lanes.len();
     let counts = branches
         .iter()
@@ -973,12 +1037,27 @@ fn shares(a: &End, branches: &[&End]) -> Vec<Share> {
         })
         .unwrap_or(0);
     let exact = counts.iter().sum::<usize>() == total;
+    // A lane can feed either branch. Keep the two outside curbs and reject
+    // assignments with gaps or overlapping interior dividers.
+    let groups = groups.filter(|g| {
+        g.trunk == a.index
+            && g.starts[branches[0].index] == 0
+            && g.starts[branches[branches.len() - 1].index] + counts[counts.len() - 1] == total
+            && branches.windows(2).all(|pair| {
+                let [b, c] = [pair[0], pair[1]];
+                let end = g.starts[b.index] + b.lanes.len();
+                let next = g.starts[c.index];
+                next == end || (!exact && next + 1 == end)
+            })
+    });
     let mut next = 0;
     counts
         .iter()
         .enumerate()
         .map(|(i, &n)| {
-            let first = if exact {
+            let first = if let Some(g) = groups {
+                g.starts[branches[i].index]
+            } else if exact {
                 next
             } else if i < main || (i == main && main == 0) {
                 0
@@ -1016,12 +1095,14 @@ fn fork(
     frame: &Frame,
     bridge: bool,
     [curbs, outers]: [&Corners; 2],
+    groups: Option<&crate::connectivity::Groups>,
+    seam: &[[f64; 2]],
 ) -> Option<Junction> {
     let count = ends.len();
     let order = (1..count).map(|i| (single + i) % count).collect::<Vec<_>>();
     let shares = {
         let branches = order.iter().map(|&i| &ends[i]).collect::<Vec<_>>();
-        shares(&ends[single], &branches)
+        shares(&ends[single], &branches, groups)
     };
     // Taper over the distance each branch has to move sideways or change its width.
     let mut taper = 0_f64;
@@ -1111,7 +1192,7 @@ fn fork(
         },
         carriageway: world(frame, carriageway),
         sidewalk: world(frame, sidewalk),
-        markings: fork_markings(a, ends, &order, &shares)
+        markings: fork_markings(a, ends, &order, &shares, seam)
             .into_iter()
             .map(|(kind, line)| (kind, frame.line(&line)))
             .collect(),
@@ -1125,6 +1206,7 @@ fn fork_markings(
     ends: &[End],
     order: &[usize],
     shares: &[Share],
+    seam: &[[f64; 2]],
 ) -> Vec<(MarkingKind, Ring)> {
     let mut result = Vec::new();
     for (&i, share) in order.iter().zip(shares) {
@@ -1157,6 +1239,13 @@ fn fork_markings(
             continue;
         };
         let mut line = vec![a.endpoint(x).0];
+        // Branch trims can differ when a driveway cuts just one of the ways.
+        // Their shared edge already follows the divider from the trunk node.
+        if !seam.is_empty() {
+            line.extend_from_slice(seam);
+            result.push((kind, line));
+            continue;
+        }
         line.extend(
             left.iter()
                 .zip(&right)

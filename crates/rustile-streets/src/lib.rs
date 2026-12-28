@@ -4,14 +4,20 @@ mod bridge;
 pub use bridge::{BridgeHeights, BridgeNode, DeckSample};
 mod codec;
 pub use codec::{Decoder, Encoder};
+mod connectivity;
+pub use connectivity::Connectivity;
 mod crossings;
 pub use crossings::{Crossing, Stripes};
+mod divided;
 mod junction;
 mod lanes;
-pub use lanes::{PocketArm, Road, add_slip_lanes, pocket_shifts};
+pub use lanes::{PocketArm, PocketShifts, Road, add_slip_lanes, pocket_shifts};
 mod markings;
 mod network;
-pub use network::{Network, RoadSegment, render_network, render_network_with_crossings};
+pub use network::{
+    Network, RoadSegment, render_network, render_network_with_connectivity,
+    render_network_with_crossings,
+};
 mod offset;
 mod parking;
 pub use parking::round_parking_lot;

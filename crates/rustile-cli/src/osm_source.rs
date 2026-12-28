@@ -60,15 +60,17 @@ pub(crate) fn read<P: Profile>(
                     }
                 },
                 |(_, nodes)| nodes,
-                |tags| renderer.profile.keep_relation(tags),
+                keep_relation(renderer.profile, ext.is_some()),
             )
         },
     )
     .with_context(|| format!("reading nodes from {}", path.display()))?;
     let nodes = pass1.nodes;
-    let relations = pass1.relations;
+    let mut relations = pass1.relations;
+    let mut connectivity = rustile_streets::Connectivity::default();
     if let Some(ext) = ext {
         ext.nodes_read(pass1.results);
+        connectivity = take_connectivity(&mut relations);
     }
     info!(
         nodes = nodes.len(),
@@ -137,10 +139,9 @@ pub(crate) fn read<P: Profile>(
     let bounds = nodes.bounds();
     if let Some(ext) = streets {
         // The street stage needs neither: free their memory and page cache first.
-        drop(areas);
-        drop(index);
+        drop((areas, index));
         drop((members, nodes, relations));
-        ext.finish(blocks, store)?;
+        ext.finish(blocks, store, &connectivity)?;
     }
     Ok(bounds)
 }
@@ -215,6 +216,48 @@ fn find_buildings(
     });
     let relations: Vec<Building> = relations.collect();
     Ok(ways.into_iter().flatten().chain(relations).collect())
+}
+
+fn keep_relation(profile: &impl Profile, streets: bool) -> impl Fn(&[(&str, &str)]) -> bool {
+    move |tags| profile.keep_relation(tags) || (streets && tags.contains(&("type", "connectivity")))
+}
+
+/// Keep street movements out of the profile and the multipolygon member index.
+fn take_connectivity(relations: &mut Vec<OsmRelation>) -> rustile_streets::Connectivity {
+    let mut connectivity = rustile_streets::Connectivity::default();
+    let mut kept = 0;
+    relations.retain(|rel| {
+        if rel.tag("type") != Some("connectivity") {
+            return true;
+        }
+        if let Some((via, from, to, text)) = movement(rel)
+            && connectivity.insert(via, from, to, text)
+        {
+            kept += 1;
+        }
+        false
+    });
+    info!(kept, "streets: connectivity relations");
+    connectivity
+}
+
+/// A via way can span several junctions and cannot be assigned to one node.
+fn movement(rel: &OsmRelation) -> Option<(i64, i64, i64, &str)> {
+    if rel.members.len() != 3 {
+        return None;
+    }
+    let member = |role: &str, kind| {
+        rel.members
+            .iter()
+            .find(|m| &*m.role == role && m.kind == kind)
+            .map(|m| m.id)
+    };
+    Some((
+        member("via", MemberKind::Node)?,
+        member("from", MemberKind::Way)?,
+        member("to", MemberKind::Way)?,
+        rel.tag("connectivity")?,
+    ))
 }
 
 fn is_area_relation(rel: &OsmRelation) -> bool {
@@ -471,4 +514,38 @@ impl Geometry for RelationGeometry<'_> {
             GeomKind::Line => None,
         }
     }
+}
+
+#[test]
+fn only_streets_keep_via_node_movements_separate_from_area_members() {
+    use rustile_osm::Member;
+    let profile = rustile_shortbread::Shortbread::default();
+    let tags = [("type", "connectivity"), ("connectivity", "1:2")];
+    assert!(!keep_relation(&profile, false)(&tags));
+    assert!(keep_relation(&profile, true)(&tags));
+    let mut rel = OsmRelation {
+        id: 1,
+        tags: tags.map(|(k, v)| (k.into(), v.into())).to_vec(),
+        members: [
+            ("to", MemberKind::Way, 33),
+            ("via", MemberKind::Node, 22),
+            ("from", MemberKind::Way, 11),
+        ]
+        .map(|(role, kind, id)| Member {
+            kind,
+            id,
+            role: role.into(),
+        })
+        .to_vec(),
+    };
+    assert_eq!(movement(&rel), Some((22, 11, 33, "1:2")));
+    let mut relations = vec![rel.clone()];
+    rel.members[1].kind = MemberKind::Way;
+    assert_eq!(movement(&rel), None);
+    relations.push(rel.clone());
+    rel.tags = vec![("type".into(), "multipolygon".into())];
+    relations.push(rel);
+    take_connectivity(&mut relations);
+    assert_eq!(relations.len(), 1);
+    assert!(is_area_relation(&relations[0]));
 }
