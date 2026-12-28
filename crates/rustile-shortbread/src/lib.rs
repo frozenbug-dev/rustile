@@ -7,7 +7,8 @@
 //! seas, mountain ranges, ...) and `bathymetry`. A third, `land_cover`, is filled by the pipeline.
 //! A fourth, `timezones`, holds
 //! [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder) polygons
-//! when they are given (see [`TIMEZONES`]). Five more hold the interiors of buildings, when asked
+//! when they are given (see [`TIMEZONES`]). Five draw ski pistes and golf courses in detail (see
+//! `sports.rs`). Five more hold the interiors of buildings, when asked
 //! for (see [`Shortbread::indoor`]).
 
 use rustile_core::{
@@ -21,6 +22,7 @@ mod indoor;
 mod lines;
 pub mod natural_earth;
 mod points;
+mod sports;
 mod tables;
 
 pub use importance::Importance;
@@ -139,7 +141,13 @@ layer!(street_labels_points, 17, "street_labels_points", [
 ]);
 layer!(bridges, 18, "bridges", [KIND = "kind": Str]);
 layer!(buildings, 19, "buildings", [DUMMY = "dummy": I32]);
-layer!(aerialways, 20, "aerialways", [KIND = "kind": Str]);
+layer!(aerialways, 20, "aerialways", [
+    KIND = "kind": Str,
+    // Not in Shortbread.
+    NAME = "name": Str,
+    NAME_EN = "name_en": Str,
+    NAME_DE = "name_de": Str,
+]);
 layer!(ferries, 21, "ferries", [
     KIND = "kind": Str,
     NAME = "name": Str,
@@ -211,9 +219,20 @@ layer!(bathymetry, 27, "bathymetry", [DEPTH = "depth": I64]);
 layer!(land_cover, 28, "land_cover", [KIND = "kind": Str]);
 // Not in Shortbread: time zone polygons, for looking up a place's time zone (`--timezones`).
 layer!(timezones, 29, "timezones", [TZID = "tzid": Str]);
+// Not in Shortbread: ski pistes and golf courses (see `sports.rs`).
+layer!(piste_areas, 30, "piste_areas", [KIND = "kind": Str, DIFFICULTY = "difficulty": Str]);
+layer!(piste_lines, 31, "piste_lines", [
+    KIND = "kind": Str,
+    DIFFICULTY = "difficulty": Str,
+    NAME = "name": Str,
+    REF = "ref": Str,
+]);
+layer!(golf_areas, 32, "golf_areas", [KIND = "kind": Str]);
+layer!(golf_holes, 33, "golf_holes", [REF = "ref": Str, NAME = "name": Str, PAR = "par": I32]);
+layer!(golf_pins, 34, "golf_pins", [REF = "ref": Str]);
 // Not in Shortbread: interiors, only with [`Shortbread::indoor`] (see [`indoor`]).
 // `building` is the [`building_id`] around the feature, which the pipeline adds.
-layer!(indoor_areas, 30, "indoor_areas", [
+layer!(indoor_areas, 35, "indoor_areas", [
     KIND = "kind": Str,
     ROOM = "room": Str,
     NAME = "name": Str,
@@ -221,13 +240,13 @@ layer!(indoor_areas, 30, "indoor_areas", [
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_lines, 31, "indoor_lines", [
+layer!(indoor_lines, 36, "indoor_lines", [
     KIND = "kind": Str,
     CONVEYING = "conveying": Str,
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_points, 32, "indoor_points", [
+layer!(indoor_points, 37, "indoor_points", [
     KIND = "kind": Str,
     SUBKIND = "subkind": Str,
     NAME = "name": Str,
@@ -237,7 +256,7 @@ layer!(indoor_points, 32, "indoor_points", [
     LEVEL = "level": F64,
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
-layer!(indoor_labels, 33, "indoor_labels", [
+layer!(indoor_labels, 38, "indoor_labels", [
     KIND = "kind": Str,
     ROOM = "room": Str,
     NAME = "name": Str,
@@ -248,7 +267,7 @@ layer!(indoor_labels, 33, "indoor_labels", [
     BUILDING = "building": F64,
 ], INDOOR_ZOOM, INDOOR_EXTENT);
 // The buildings with an interior, filled by the pipeline (see [`indoor_building`]).
-layer!(indoor_buildings, 34, "indoor_buildings", [
+layer!(indoor_buildings, 39, "indoor_buildings", [
     BUILDING = "building": F64,
     NAME = "name": Str,
     NAME_EN = "name_en": Str,
@@ -300,6 +319,11 @@ const LAYERS: &[LayerSchema] = &[
     bathymetry::SCHEMA,
     land_cover::SCHEMA,
     timezones::SCHEMA,
+    piste_areas::SCHEMA,
+    piste_lines::SCHEMA,
+    golf_areas::SCHEMA,
+    golf_holes::SCHEMA,
+    golf_pins::SCHEMA,
     indoor_areas::SCHEMA,
     indoor_lines::SCHEMA,
     indoor_points::SCHEMA,
@@ -357,6 +381,7 @@ impl Profile for Shortbread {
                 matches!(tag("boundary"), Some("administrative" | "disputed"))
                     || tables::is_reserve(tag)
             }
+            Some("route") => sports::is_piste_route(tag),
             _ => false,
         }
     }
@@ -364,7 +389,7 @@ impl Profile for Shortbread {
     /// Below z14, merge features whose attributes repeat a lot: areas by kind, line networks.
     /// Not `water_polygons` (`way_area` differs per feature), labels and points.
     fn merge(&self, layer: LayerId, zoom: u8) -> Option<f64> {
-        const MERGED: [LayerId; 16] = [
+        const MERGED: [LayerId; 18] = [
             ocean::ID,
             bathymetry::ID,
             land::ID,
@@ -381,6 +406,8 @@ impl Profile for Shortbread {
             bridges::ID,
             aerialways::ID,
             ferries::ID,
+            piste_areas::ID,
+            piste_lines::ID,
         ];
         if !MERGED.contains(&layer) {
             return None;
@@ -432,6 +459,8 @@ impl Profile for Shortbread {
         if self.indoor {
             indoor::indoor(f, is_area, out);
         }
+        sports::pistes(f, is_area, out);
+        sports::golf(f, is_area, out);
         if f.kind == ElementKind::Node {
             let poi = points::pois(f, out, self.importance.as_ref(), self.indoor);
             points::public_transport(f, out);

@@ -188,14 +188,20 @@ pub(crate) fn aerialways(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
     let kind = match f.tag("aerialway") {
         Some(
             k @ ("cable_car" | "gondola" | "goods" | "chair_lift" | "drag_lift" | "t-bar" | "j-bar"
-            | "platter"),
+            | "platter" | "mixed_lift" | "magic_carpet"),
         ) => k,
         Some("rope_tow") => "rope-tow",
         _ => return,
     };
-    out.line(aerialways::ID)
+    let aerialway = out
+        .line(aerialways::ID)
         .min_zoom(12)
         .attr(aerialways::KIND, kind);
+    names(
+        f,
+        aerialway,
+        [aerialways::NAME, aerialways::NAME_EN, aerialways::NAME_DE],
+    );
 }
 
 pub(crate) fn ferries(f: &SourceFeature<'_>, out: &mut FeatureCollector) {
